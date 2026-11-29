@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- The Explorer and the Bridge's transactions leave out GLDT to NFT swaps and transfers to Ethereum or Base that gldt_swap refused before anything moved, because the account had not approved the GLDT or did not hold it. The Explorer's pages and kind counts leave them out too
 - Internet Identity and NFID derive principals from https://gldt.org, which lists the app's canister URL and the preprod canister as alternative origins. Principals on gldt.org stay the same, and the canister URL now gives the same principal as gldt.org. A login on the canister URL while 2.0.0 was live had that URL's own principal, which this version no longer gives
 
 ### Removed

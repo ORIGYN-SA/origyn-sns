@@ -8,6 +8,7 @@ import gldtLogo from "../assets/gldt.svg";
 import { useAuth } from "@auth/index";
 import { ArrowDown, Chevron, CopySm, NavBridge } from "../icons";
 import type { Operation } from "../data/api";
+import { isRejected } from "../data/rejected";
 import type { EvmNet } from "../evm/chains";
 import { TxReplaced, TxReverted, confirmed, isUserRejection } from "../evm/send";
 import { parseIcrcAccount } from "../icp/accounts";
@@ -124,7 +125,8 @@ const BridgePage = () => {
   };
 
   const history = useBridgeHistory([principal?.toText(), evm].filter((x): x is string => !!x));
-  const ops = history.data?.data ?? [];
+  // Transfers gldt_swap refused before anything burned are not shown.
+  const ops = (history.data?.data ?? []).filter((o) => !isRejected(o));
   const claims = ops.filter((o) => o.step === "awaiting_claim");
 
   // A recipient stays when the destination keeps its kind (an ICP account or an EVM address).
