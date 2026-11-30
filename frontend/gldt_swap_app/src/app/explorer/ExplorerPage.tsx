@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAtomValue } from "jotai";
 import { isAddress } from "viem";
 
 import "../styles/explorer.css";
 import NavbarTop from "@components/shared/navbars/NavbarTop";
-import { fetchExplorer, fetchExplorerStats, fetchGoldBacking, fetchPrice, fetchWallet, type Operation } from "../data/api";
+import { fetchExplorerStats, fetchGoldBacking, fetchPrice, fetchWallet, type Operation } from "../data/api";
+import { countShown, fetchShown } from "../data/rejected";
 import { parseIcrcAccount } from "../icp/accounts";
 import { fmt, toNumber, usd } from "../lib/format";
 import { toastAtom, useCopy, useMedia } from "../lib/ui";
@@ -87,20 +88,22 @@ const ExplorerPage = () => {
   const usdOf = (u: bigint) => (price === null ? "" : `≈ ${usd(toNumber(u, 8) * price)}`);
   const stats = useQuery({ queryKey: ["explorer-stats"], queryFn: fetchExplorerStats, staleTime: 30_000, retry: false }).data;
 
+  // The feed and its counts leave out the calls gldt_swap refused before anything moved.
+  const qc = useQueryClient();
   const filter = filterOf(kind, sub);
   // The API serves at most 100 rows a page; on phones the list grows to that.
   const limit = phone ? Math.min(100, 20 * more) : per;
   const offset = phone ? 0 : page * per;
   const feed = useQuery({
     queryKey: ["explorer", q, chips.join(","), kind, sub, offset, limit],
-    queryFn: () => fetchExplorer({ q: q || undefined, address: chips, ...filter, offset, limit }),
+    queryFn: () => fetchShown(qc, { q: q || undefined, address: chips, ...filter, offset, limit }),
     placeholderData: keepPreviousData,
     refetchInterval: !q && !chips.length ? 10_000 : false,
   });
   const counts = useQueries({
     queries: KINDS.map((k) => ({
       queryKey: ["explorer-count", q, chips.join(","), k.key],
-      queryFn: async () => (await fetchExplorer({ q: q || undefined, address: chips, ...k.filter, offset: 0, limit: 1 })).total_count,
+      queryFn: () => countShown(qc, { q: q || undefined, address: chips, ...k.filter }),
       staleTime: 30_000,
     })),
   });
