@@ -1,4 +1,5 @@
-//! Ports of v3-periphery `LiquidityAmounts.spec.ts`, plus our own checks. The gas tests do not
+//! Ports of v3-periphery `LiquidityAmounts.spec.ts`, plus our own checks. The gas tests run the
+//! calls they measure and check v3-periphery's results, from the oracle; gas itself does not
 //! apply.
 
 use alloy_primitives::{U160, U256};
@@ -358,4 +359,74 @@ proptest! {
             prop_assert!(l_small <= l_large);
         }
     }
+}
+
+// Gas tests, each with its snapshot entry. The cases for `getAmountsForLiquidity` pass other
+// liquidities than the value tests at the same prices.
+
+#[test]
+fn v3_get_liquidity_for_amount0_gas() {
+    let (a, b) = range();
+    assert_eq!(get_liquidity_for_amount0(a, b, U256::from(100)), Ok(1048));
+}
+
+#[test]
+fn v3_get_liquidity_for_amount1_gas() {
+    let (a, b) = range();
+    assert_eq!(get_liquidity_for_amount1(a, b, U256::from(100)), Ok(1048));
+}
+
+#[test]
+fn v3_get_liquidity_for_amounts_gas_for_price_below() {
+    assert_eq!(liquidity_for_amounts(encode(99, 110), 100, 200), Ok(1048));
+}
+
+#[test]
+fn v3_get_liquidity_for_amounts_gas_for_price_above() {
+    assert_eq!(liquidity_for_amounts(encode(111, 100), 100, 200), Ok(2097));
+}
+
+#[test]
+fn v3_get_liquidity_for_amounts_gas_for_price_inside() {
+    assert_eq!(liquidity_for_amounts(encode(1, 1), 100, 200), Ok(2148));
+}
+
+#[test]
+fn v3_get_amount0_for_liquidity_gas() {
+    let (a, b) = range();
+    assert_eq!(get_amount0_for_liquidity(a, b, 100), Ok(U256::from(9)));
+}
+
+/// v3's second `#getLiquidityForAmount1` block, which measures `getAmount1ForLiquidity`.
+#[test]
+fn v3_get_amount1_for_liquidity_gas() {
+    let (a, b) = range();
+    assert_eq!(get_amount1_for_liquidity(a, b, 100), Ok(U256::from(9)));
+}
+
+#[test]
+fn v3_get_amounts_for_liquidity_gas_for_price_below() {
+    let (a, b) = range();
+    assert_eq!(
+        get_amounts_for_liquidity(encode(99, 110), a, b, 2148),
+        Ok(amounts(204, 0))
+    );
+}
+
+#[test]
+fn v3_get_amounts_for_liquidity_gas_for_price_above() {
+    let (a, b) = range();
+    assert_eq!(
+        get_amounts_for_liquidity(encode(111, 100), a, b, 1048),
+        Ok(amounts(0, 99))
+    );
+}
+
+#[test]
+fn v3_get_amounts_for_liquidity_gas_for_price_inside() {
+    let (a, b) = range();
+    assert_eq!(
+        get_amounts_for_liquidity(encode(1, 1), a, b, 2097),
+        Ok(amounts(97, 97))
+    );
 }

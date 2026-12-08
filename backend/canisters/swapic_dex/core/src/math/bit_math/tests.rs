@@ -1,5 +1,6 @@
 //! Ports of v4 `BitMath.t.sol`, v3 `BitMath.spec.ts` and `BitMathEchidnaTest.sol`, plus our own
-//! checks. The gas tests do not apply.
+//! checks. The gas tests run the calls they measure and check v4's results, from the oracle;
+//! gas itself does not apply.
 
 use alloy_primitives::U256;
 use proptest::prelude::*;
@@ -241,4 +242,22 @@ proptest! {
         prop_assume!(!x.is_zero());
         prop_assert!(least_significant_bit(x).unwrap() <= most_significant_bit(x).unwrap());
     }
+}
+
+// Gas tests: v4 `test_mostSignificantBit_gas` and `test_leastSignificantBit_gas`, and v3's
+// "gas cost of smaller number", "of max uint128" and "of max uint256" with their snapshot
+// entries, which measure the same three calls.
+
+#[test]
+fn test_most_significant_bit_gas() {
+    assert_eq!(most_significant_bit(U256::from(3568)), Ok(11));
+    assert_eq!(most_significant_bit(U256::from(u128::MAX)), Ok(127));
+    assert_eq!(most_significant_bit(U256::MAX), Ok(255));
+}
+
+#[test]
+fn test_least_significant_bit_gas() {
+    assert_eq!(least_significant_bit(U256::from(3568)), Ok(4));
+    assert_eq!(least_significant_bit(U256::from(u128::MAX)), Ok(0));
+    assert_eq!(least_significant_bit(U256::MAX), Ok(0));
 }

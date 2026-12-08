@@ -1,5 +1,6 @@
 //! Ports of v4 `LiquidityMath.t.sol` and v3 `LiquidityMath.spec.ts`, plus our own checks. The
-//! gas tests do not apply.
+//! gas tests run the calls they measure and check v4's results, from the oracle; gas itself
+//! does not apply.
 
 use proptest::prelude::*;
 
@@ -123,4 +124,16 @@ proptest! {
         };
         prop_assert_eq!(add_delta(x, y), expected);
     }
+}
+
+// Gas tests: v3 "gas add" and "gas sub", with their snapshot entries.
+
+#[test]
+fn v3_add_delta_gas_add() {
+    assert_eq!(add_delta(15, 4), Ok(19));
+}
+
+#[test]
+fn v3_add_delta_gas_sub() {
+    assert_eq!(add_delta(15, -4), Ok(11));
 }

@@ -17,6 +17,7 @@
 //! ```
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -471,17 +472,17 @@ macro_rules! fixture_tests {
 
 fixture_tests! {
     fixtures_mul_div => "mul_div": 2125 rows of 4,
-    fixtures_uint256_unary => "uint256_unary": 2518 rows of 6,
+    fixtures_uint256_unary => "uint256_unary": 2519 rows of 6,
     fixtures_signed_casts => "signed_casts": 2045 rows of 2,
-    fixtures_add_delta => "add_delta": 2054 rows of 1,
-    fixtures_tick => "tick": 2061 rows of 3,
-    fixtures_sqrt_price => "sqrt_price": 2036 rows of 1,
-    fixtures_next_sqrt_price => "next_sqrt_price": 2180 rows of 4,
-    fixtures_amount_deltas => "amount_deltas": 2036 rows of 5,
-    fixtures_swap_step => "swap_step": 2045 rows of 2,
+    fixtures_add_delta => "add_delta": 2056 rows of 1,
+    fixtures_tick => "tick": 2174 rows of 3,
+    fixtures_sqrt_price => "sqrt_price": 2143 rows of 1,
+    fixtures_next_sqrt_price => "next_sqrt_price": 2182 rows of 4,
+    fixtures_amount_deltas => "amount_deltas": 2040 rows of 5,
+    fixtures_swap_step => "swap_step": 2053 rows of 2,
     fixtures_compress => "compress": 2065 rows of 2,
-    fixtures_flip_next => "flip_next": 2092 rows of 3,
-    fixtures_liquidity_amounts => "liquidity_amounts": 2216 rows of 6,
+    fixtures_flip_next => "flip_next": 2101 rows of 3,
+    fixtures_liquidity_amounts => "liquidity_amounts": 2220 rows of 6,
 }
 
 #[test]
@@ -613,4 +614,92 @@ fn tick_at_sqrt_price_is_the_exact_tick() {
         let ours = tick_math::get_tick_at_sqrt_price(uint(price)).unwrap();
         assert_eq!(ours, small(reference), "price {price}");
     }
+}
+
+// TickMath's gas tests: gas does not apply, so these run the measured calls and expect the
+// oracle's results for those very inputs, which the oracle adds to the tick and sqrt_price
+// groups.
+
+const V3_TICKS: [i32; 14] = [
+    50, 100, 250, 500, 1_000, 2_500, 3_000, 4_000, 5_000, 50_000, 150_000, 250_000, 500_000,
+    738_203,
+];
+
+/// The oracle's first result for each input of a one-input group, by the input's text.
+fn first_results(name: &str) -> HashMap<String, String> {
+    let group: Group = read_json(&fixtures_dir().join(format!("{name}.json")));
+    group
+        .rows
+        .iter()
+        .map(|row| {
+            let (input, outputs) = row.split_once('|').expect("a row is inputs|outputs");
+            let first = outputs.split(' ').next().expect("a result");
+            (input.to_string(), first.to_string())
+        })
+        .collect()
+}
+
+/// Each tick's price succeeds and equals the oracle's.
+fn check_prices_at_ticks(ticks: impl IntoIterator<Item = i32>) {
+    let oracle = first_results("tick");
+    for tick in ticks {
+        let ours = tick_math::get_sqrt_price_at_tick(tick).expect("a tick in range");
+        assert_eq!(
+            Some(&hex(ours)),
+            oracle.get(&signed(tick.into())),
+            "tick {tick}"
+        );
+    }
+}
+
+/// Each price's tick succeeds and equals the oracle's.
+fn check_ticks_at_prices(prices: impl IntoIterator<Item = U160>) {
+    let oracle = first_results("sqrt_price");
+    for price in prices {
+        let ours = tick_math::get_tick_at_sqrt_price(price).expect("a price in range");
+        assert_eq!(
+            Some(&signed(ours.into())),
+            oracle.get(&hex(price)),
+            "price {price}"
+        );
+    }
+}
+
+/// v4 `test_getSqrtPriceAtTick_gasCost`: ticks -50 to 49.
+#[test]
+fn test_get_sqrt_price_at_tick_gas_cost() {
+    check_prices_at_ticks(-50..50);
+}
+
+/// v4 `test_getTickAtSqrtPrice_gasCost`: the prices 2^33 to 2^132.
+#[test]
+fn test_get_tick_at_sqrt_price_gas_cost() {
+    check_ticks_at_prices((33..133usize).map(|bits| U160::ONE << bits));
+}
+
+/// v3 "tick ${tick}" "gas" with its 28 snapshot entries: each tick of v3's list, both signs.
+#[test]
+fn v3_get_sqrt_ratio_at_tick_gas() {
+    check_prices_at_ticks(V3_TICKS.iter().flat_map(|&tick| [-tick, tick]));
+}
+
+/// v3 "ratio ${ratio}" "gas" with its 13 snapshot entries, which name these ratios.
+#[test]
+fn v3_get_tick_at_sqrt_ratio_gas() {
+    let ratios = [
+        "4295128739",
+        "79228162514264337593543",
+        "79228162514264337593543950",
+        "9903520314283042199192993792",
+        "28011385487393069959365969113",
+        "56022770974786139918731938227",
+        "79228162514264337593543950336",
+        "112045541949572279837463876454",
+        "224091083899144559674927752909",
+        "633825300114114700748351602688",
+        "79228162514264337593543950336000",
+        "79228162514264337593543950336000000",
+        "1461446703485210103287273052203988822378723970341",
+    ];
+    check_ticks_at_prices(ratios.map(|ratio| ratio.parse().expect("a decimal ratio")));
 }

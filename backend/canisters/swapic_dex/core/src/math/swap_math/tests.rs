@@ -1,5 +1,6 @@
 //! Ports of v4 `SwapMath.t.sol`, v3 `SwapMath.spec.ts` and `SwapMathEchidnaTest.sol`, plus our
-//! own checks. The gas tests do not apply.
+//! own checks. The gas tests run the calls they measure and check v4's results, from the
+//! oracle; gas itself does not apply.
 //!
 //! v3 values that differ under v4, checked here with v4's results instead:
 //! - "entire input amount taken as fee": v3 gives `amountIn = 0, feeAmount = 10`. v4 keeps the
@@ -771,4 +772,135 @@ fn check_step_invariants(
         prop_assert!(result.sqrt_price_next_x96 <= target);
     }
     Ok(())
+}
+
+// Gas tests: v4's eight cases, which v3's eight cases and their snapshot entries repeat. v3
+// marks exact input with a positive amount, the opposite of v4; its two "exact out partial"
+// cases pass a positive 1000, so they run the "exact in partial" calls.
+
+/// One step from price 1 with 2 ether of liquidity and a 0.06% fee, as every gas test runs.
+fn gas_step(target: U160, amount: AmountRemaining) -> Result<SwapStep, MathError> {
+    compute_swap_step(encode(1, 1), target, e18_u128(2), amount, 600)
+}
+
+fn gas_result(price: &str, amount_in: &str, amount_out: &str, fee_amount: &str) -> SwapStep {
+    SwapStep {
+        sqrt_price_next_x96: u160(price),
+        amount_in: u256(amount_in),
+        amount_out: u256(amount_out),
+        fee_amount: u256(fee_amount),
+    }
+}
+
+#[test]
+fn test_compute_swap_step_swap_one_for_zero_exact_in_capped() {
+    assert_eq!(
+        gas_step(encode(101, 100), AmountRemaining::ExactIn(e18(1))),
+        Ok(gas_result(
+            "79623317895830914510639640423",
+            "9975124224178055",
+            "9925619580021728",
+            "5988667735148"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_zero_for_one_exact_in_capped() {
+    assert_eq!(
+        gas_step(encode(99, 100), AmountRemaining::ExactIn(e18(1))),
+        Ok(gas_result(
+            "78831026366734652303669917531",
+            "10075630518424151",
+            "10025125786760090",
+            "6049007715684"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_one_for_zero_exact_out_capped() {
+    assert_eq!(
+        gas_step(encode(101, 100), AmountRemaining::ExactOut(e18(1))),
+        Ok(gas_result(
+            "79623317895830914510639640423",
+            "9975124224178055",
+            "9925619580021728",
+            "5988667735148"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_zero_for_one_exact_out_capped() {
+    assert_eq!(
+        gas_step(encode(99, 100), AmountRemaining::ExactOut(e18(1))),
+        Ok(gas_result(
+            "78831026366734652303669917531",
+            "10075630518424151",
+            "10025125786760090",
+            "6049007715684"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_one_for_zero_exact_in_partial() {
+    assert_eq!(
+        gas_step(
+            encode(1010, 100),
+            AmountRemaining::ExactIn(U256::from(1000))
+        ),
+        Ok(gas_result(
+            "79228162514264377168011126211",
+            "999",
+            "998",
+            "1"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_zero_for_one_exact_in_partial() {
+    assert_eq!(
+        gas_step(encode(99, 1000), AmountRemaining::ExactIn(U256::from(1000))),
+        Ok(gas_result(
+            "79228162514264298019076774461",
+            "999",
+            "998",
+            "1"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_one_for_zero_exact_out_partial() {
+    assert_eq!(
+        gas_step(
+            encode(1010, 100),
+            AmountRemaining::ExactOut(U256::from(1000))
+        ),
+        Ok(gas_result(
+            "79228162514264377207625207469",
+            "1001",
+            "1000",
+            "1"
+        ))
+    );
+}
+
+#[test]
+fn test_compute_swap_step_swap_zero_for_one_exact_out_partial() {
+    assert_eq!(
+        gas_step(
+            encode(99, 1000),
+            AmountRemaining::ExactOut(U256::from(1000))
+        ),
+        Ok(gas_result(
+            "79228162514264297979462693203",
+            "1001",
+            "1000",
+            "1"
+        ))
+    );
 }

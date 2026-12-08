@@ -1,7 +1,7 @@
 //! Ports of v4 `TickMath.t.sol`, v3 `TickMath.spec.ts` (with its snapshot results) and
-//! `TickMathEchidnaTest.sol`, plus our own checks. The gas tests do not apply. The two v4 tests
-//! that compare with a JavaScript implementation read reference vectors in
-//! `tests/math_fixtures.rs`.
+//! `TickMathEchidnaTest.sol`, plus our own checks. The two v4 tests that compare with a
+//! JavaScript implementation, and the gas tests (their calls checked against the oracle's
+//! results), read vectors in `tests/math_fixtures.rs`.
 
 use alloy_primitives::{U160, U256};
 use proptest::prelude::*;

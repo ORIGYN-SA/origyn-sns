@@ -1,5 +1,6 @@
 //! Ports of v4 `TickBitmap.t.sol`, v3 `TickBitmap.spec.ts` and `TickBitmapEchidnaTest.sol`, plus
-//! our own checks. The gas tests do not apply.
+//! our own checks. The gas tests run the calls they measure and check v4's results, from the
+//! oracle; gas itself does not apply.
 //!
 //! The Uniswap tests keep the bitmap in contract storage. Here `Bitmap` keeps the words in a
 //! map and drives the pure functions the way a pool's store does.
@@ -802,4 +803,129 @@ fn check_next_tick(
     }
     prop_assert_eq!(bitmap.is_initialized(next), initialized);
     Ok(())
+}
+
+// Gas tests: the measured calls on the same bitmaps, at tick spacing 1. A flip's result is the
+// word's position and its new value; a search's is the tick found.
+
+/// A word with the given bits set.
+fn bits(positions: &[usize]) -> U256 {
+    positions
+        .iter()
+        .fold(U256::ZERO, |word, &bit| word | (U256::ONE << bit))
+}
+
+fn gas_flip(bitmap: &mut Bitmap, tick: i32) -> Result<(i16, U256), TickBitmapError> {
+    let (word_pos, _) = tick_position(tick, 1)?;
+    bitmap.flip_spaced(tick, 1)?;
+    Ok((word_pos, bitmap.word(word_pos)))
+}
+
+fn gas_next(bitmap: &Bitmap, tick: i32, lte: bool) -> Result<NextTick, TickBitmapError> {
+    next_initialized_tick_within_one_word(tick, 1, lte, |word_pos| bitmap.word(word_pos))
+}
+
+fn found(tick: i32, initialized: bool) -> Result<NextTick, TickBitmapError> {
+    Ok(NextTick { tick, initialized })
+}
+
+#[test]
+fn test_flip_tick_flipping_first_tick_in_word_to_initialized_gas() {
+    assert_eq!(gas_flip(&mut set_up(), 10_000), Ok((39, bits(&[16]))));
+}
+
+#[test]
+fn test_flip_tick_flipping_second_tick_in_word_to_initialized_gas() {
+    assert_eq!(
+        gas_flip(&mut set_up(), 71),
+        Ok((0, bits(&[70, 71, 78, 84, 139, 240])))
+    );
+}
+
+#[test]
+fn test_flip_tick_flipping_a_tick_that_results_in_deleting_a_word_gas() {
+    assert_eq!(gas_flip(&mut set_up(), -10_000), Ok((-40, U256::ZERO)));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_false_on_boundary_gas() {
+    assert_eq!(gas_next(&set_up(), 255, false), found(511, false));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_false_just_below_boundary_gas() {
+    assert_eq!(gas_next(&set_up(), 254, false), found(255, false));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_false_for_entire_word_gas() {
+    assert_eq!(gas_next(&set_up(), 768, false), found(1023, false));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_true_on_boundary_gas() {
+    assert_eq!(gas_next(&set_up(), 256, true), found(256, false));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_true_just_below_boundary_gas() {
+    assert_eq!(gas_next(&set_up(), 255, true), found(240, true));
+}
+
+#[test]
+fn test_next_initialized_tick_within_one_word_lte_true_for_entire_word_gas() {
+    assert_eq!(gas_next(&set_up(), 1024, true), found(1024, false));
+}
+
+// v3's gas cases, each with its snapshot entry.
+
+#[test]
+fn v3_flip_tick_gas_cost_of_flipping_first_tick_in_word_to_initialized() {
+    assert_eq!(gas_flip(&mut Bitmap::default(), 1), Ok((0, bits(&[1]))));
+}
+
+#[test]
+fn v3_flip_tick_gas_cost_of_flipping_second_tick_in_word_to_initialized() {
+    assert_eq!(
+        gas_flip(&mut Bitmap::with_ticks(&[0]), 1),
+        Ok((0, bits(&[0, 1])))
+    );
+}
+
+#[test]
+fn v3_flip_tick_gas_cost_of_flipping_a_tick_that_results_in_deleting_a_word() {
+    assert_eq!(
+        gas_flip(&mut Bitmap::with_ticks(&[0]), 0),
+        Ok((0, U256::ZERO))
+    );
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_false_gas_cost_on_boundary() {
+    assert_eq!(gas_next(&v3_set_up(), 255, false), found(511, false));
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_false_gas_cost_just_below_boundary() {
+    assert_eq!(gas_next(&v3_set_up(), 254, false), found(255, false));
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_false_gas_cost_for_entire_word() {
+    assert_eq!(gas_next(&v3_set_up(), 768, false), found(1023, false));
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_true_gas_cost_on_boundary() {
+    assert_eq!(gas_next(&v3_set_up(), 256, true), found(256, false));
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_true_gas_cost_just_below_boundary() {
+    assert_eq!(gas_next(&v3_set_up(), 255, true), found(240, true));
+}
+
+#[test]
+fn v3_next_initialized_tick_within_one_word_lte_true_gas_cost_for_entire_word() {
+    assert_eq!(gas_next(&v3_set_up(), 1024, true), found(1024, false));
 }

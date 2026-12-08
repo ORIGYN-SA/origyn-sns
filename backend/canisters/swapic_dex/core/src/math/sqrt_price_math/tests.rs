@@ -1,5 +1,6 @@
 //! Ports of v4 `SqrtPriceMath.t.sol`, v3 `SqrtPriceMath.spec.ts` and
-//! `SqrtPriceMathEchidnaTest.sol`, plus our own checks. The gas tests do not apply.
+//! `SqrtPriceMathEchidnaTest.sol`, plus our own checks. The gas tests run the calls they measure
+//! and check v4's results, from the oracle; gas itself does not apply.
 //!
 //! v3 values that differ under v4, checked here with v4's results instead:
 //! - Echidna `getAmount0DeltaSignedInvariants`, `getAmount1DeltaSignedInvariants`,
@@ -1124,4 +1125,95 @@ fn check_signed_amount(
         prop_assert!(amount.is_zero());
     }
     Ok(())
+}
+
+// Gas tests. v4 and v3 measure the next prices with the same inputs; each test also stands for
+// v3's case and its snapshot entry. For the amount deltas v3 uses other prices, below.
+
+/// v4 `test_getNextSqrtPriceFromInput_zeroForOneEqualsTrueGas`, v3 "zeroForOne = true gas".
+#[test]
+fn test_get_next_sqrt_price_from_input_zero_for_one_equals_true_gas() {
+    assert_eq!(
+        get_next_sqrt_price_from_input(sqrt_price_1_1(), e18_u128(1), tenth(), true),
+        Ok(u160("72025602285694852357767227579"))
+    );
+}
+
+/// v4 `test_getNextSqrtPriceFromInput_zeroForOneEqualsFalseGas`, v3 "zeroForOne = false gas".
+#[test]
+fn test_get_next_sqrt_price_from_input_zero_for_one_equals_false_gas() {
+    assert_eq!(
+        get_next_sqrt_price_from_input(sqrt_price_1_1(), e18_u128(1), tenth(), false),
+        Ok(u160("87150978765690771352898345369"))
+    );
+}
+
+/// v4 `test_getNextSqrtPriceFromOutput_zeroForOneEqualsTrueGas`, v3 "zeroForOne = true gas".
+#[test]
+fn test_get_next_sqrt_price_from_output_zero_for_one_equals_true_gas() {
+    assert_eq!(
+        get_next_sqrt_price_from_output(sqrt_price_1_1(), e18_u128(1), tenth(), true),
+        Ok(u160("71305346262837903834189555302"))
+    );
+}
+
+/// v4 `test_getNextSqrtPriceFromOutput_zeroForOneEqualsFalseGas`, v3 "zeroForOne = false gas".
+#[test]
+fn test_get_next_sqrt_price_from_output_zero_for_one_equals_false_gas() {
+    assert_eq!(
+        get_next_sqrt_price_from_output(sqrt_price_1_1(), e18_u128(1), tenth(), false),
+        Ok(u160("88031291682515930659493278152"))
+    );
+}
+
+#[test]
+fn test_get_amount0_delta_gas_cost_for_amount0_where_round_up_is_true() {
+    assert_eq!(
+        get_amount0_delta(sqrt_price_121_100(), sqrt_price_1_1(), e18_u128(1), true),
+        Ok(u256("90909090909090910"))
+    );
+}
+
+#[test]
+fn test_get_amount0_delta_gas_cost_for_amount0_where_round_up_is_false() {
+    assert_eq!(
+        get_amount0_delta(sqrt_price_121_100(), sqrt_price_1_1(), e18_u128(1), false),
+        Ok(u256("90909090909090909"))
+    );
+}
+
+#[test]
+fn test_get_amount1_delta_gas_cost_for_amount1_where_round_up_is_true() {
+    assert_eq!(
+        get_amount1_delta(sqrt_price_121_100(), sqrt_price_1_1(), e18_u128(1), true),
+        Ok(u256("100000000000000000"))
+    );
+}
+
+#[test]
+fn test_get_amount1_delta_gas_cost_for_amount1_where_round_up_is_false() {
+    assert_eq!(
+        get_amount1_delta(sqrt_price_121_100(), sqrt_price_1_1(), e18_u128(1), false),
+        Ok(u256("99999999999999999"))
+    );
+}
+
+/// v3 measures `getAmount0Delta` from `encodePriceSqrt(100, 121)`, in four cases: under
+/// `#getAmount0Delta`, "roundUp = true" twice (the second passes false); under
+/// `#getAmount1Delta`, "for amount0 where roundUp = true" and "= false". This one rounds up.
+#[test]
+fn v3_get_amount0_delta_gas_cost_for_amount0_where_round_up_is_true() {
+    assert_eq!(
+        get_amount0_delta(encode(100, 121), sqrt_price_1_1(), e18_u128(1), true),
+        Ok(u256("100000000000000001"))
+    );
+}
+
+/// The two v3 cases above that round down.
+#[test]
+fn v3_get_amount0_delta_gas_cost_for_amount0_where_round_up_is_false() {
+    assert_eq!(
+        get_amount0_delta(encode(100, 121), sqrt_price_1_1(), e18_u128(1), false),
+        Ok(u256("100000000000000000"))
+    );
 }
