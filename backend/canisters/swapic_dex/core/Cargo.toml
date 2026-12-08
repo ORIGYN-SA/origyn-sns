@@ -14,3 +14,7 @@ sha2 = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+
+[features]
+# Exposes the store conformance checks (store::suite) so the canister can run them on its stable store.
+store-suite = []

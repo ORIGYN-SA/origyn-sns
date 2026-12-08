@@ -1,1 +1,239 @@
 //! Invariants checked after every operation in tests and by the check tool.
+//!
+//! These need no pool math: the tick bitmap matches the tick rows, every derived index
+//! matches its primary rows, every stored id was allocated, and no zero amount is stored.
+//! Pool math invariants (collateral, active liquidity) belong to the engine.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use alloy_primitives::U256;
+use candid::Principal;
+
+use crate::journal::Owner;
+use crate::store::{tick_bit, StoreScan};
+use crate::types::{
+    Account, IdKind, PoolId, PoolKey, PositionId, TickSpacing, TokenId, TransferId,
+};
+
+/// One broken invariant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Violation {
+    /// A tick row of a pool that does not exist.
+    TickWithoutPool { pool: PoolId, tick: i32 },
+    /// A tick that is not a multiple of its pool's spacing, or whose word does not fit.
+    TickNotAligned { pool: PoolId, tick: i32 },
+    /// A tick row whose bitmap bit is clear.
+    TickWithoutBit { pool: PoolId, tick: i32 },
+    /// A set bitmap bit with no tick row.
+    BitWithoutTick { pool: PoolId, word: i16, bit: usize },
+    /// A stored word that is zero or belongs to no pool.
+    StrayWord { pool: PoolId, word: i16 },
+    /// The ledger index and the token rows disagree about this ledger.
+    TokenIndex { ledger: Principal },
+    /// The pool key index and the pool rows disagree about this key.
+    PoolIndex { key: PoolKey },
+    /// The position owner index and the position rows disagree about this entry.
+    PositionIndex {
+        owner: Account,
+        position: PositionId,
+    },
+    /// The transfer owner index and the transfer rows disagree about this entry.
+    TransferIndex {
+        owner: Account,
+        transfer: TransferId,
+    },
+    /// A stored id that its counter has not reached.
+    IdNotAllocated { kind: IdKind, id: u64 },
+    /// A transfer record stored under another id.
+    TransferIdMismatch { key: TransferId, record: TransferId },
+    /// A position of a pool that does not exist.
+    PositionWithoutPool { position: PositionId, pool: PoolId },
+    /// A stored balance row of zero.
+    ZeroBalance { account: Account, token: TokenId },
+    /// A stored protocol fee row of zero.
+    ZeroProtocolFees { token: TokenId },
+}
+
+/// Every broken invariant of the state, empty when it is sound.
+pub fn check<S: StoreScan>(store: &S) -> Vec<Violation> {
+    let mut found = check_bitmap(store);
+    found.extend(check_indexes(store));
+    found.extend(check_ids(store));
+    found.extend(check_rows(store));
+    found
+}
+
+/// Each tick row has its bit set, and each set bit has its tick row.
+pub fn check_bitmap<S: StoreScan>(store: &S) -> Vec<Violation> {
+    let spacings: BTreeMap<PoolId, TickSpacing> = store
+        .scan_pools()
+        .into_iter()
+        .map(|(id, pool)| (id, pool.tick_spacing))
+        .collect();
+    let words: BTreeMap<(PoolId, i16), U256> = store
+        .scan_words()
+        .into_iter()
+        .map(|(pool, word, value)| ((pool, word), value))
+        .collect();
+    let mut found = Vec::new();
+    let mut expected: BTreeMap<(PoolId, i16), U256> = BTreeMap::new();
+    for (pool, tick, _) in store.scan_ticks() {
+        let Some(spacing) = spacings.get(&pool) else {
+            found.push(Violation::TickWithoutPool { pool, tick });
+            continue;
+        };
+        let Some((word, bit)) = tick_bit(tick, *spacing) else {
+            found.push(Violation::TickNotAligned { pool, tick });
+            continue;
+        };
+        expected.entry((pool, word)).or_default().set_bit(bit, true);
+        if !words.get(&(pool, word)).is_some_and(|value| value.bit(bit)) {
+            found.push(Violation::TickWithoutBit { pool, tick });
+        }
+    }
+    for ((pool, word), value) in words {
+        if value.is_zero() || !spacings.contains_key(&pool) {
+            found.push(Violation::StrayWord { pool, word });
+        }
+        let wanted = expected.get(&(pool, word)).copied().unwrap_or_default();
+        found.extend(
+            (0..256)
+                .filter(|bit| value.bit(*bit) && !wanted.bit(*bit))
+                .map(|bit| Violation::BitWithoutTick { pool, word, bit }),
+        );
+    }
+    found
+}
+
+/// Each derived index holds exactly the entries its primary rows imply.
+pub fn check_indexes<S: StoreScan>(store: &S) -> Vec<Violation> {
+    let tokens = mismatch(
+        store
+            .scan_tokens()
+            .into_iter()
+            .map(|(id, token)| (token.ledger, id)),
+        store.scan_token_index(),
+    )
+    .map(|(ledger, _)| Violation::TokenIndex { ledger });
+    let pools = mismatch(
+        store
+            .scan_pools()
+            .into_iter()
+            .map(|(id, pool)| (pool.key(), id)),
+        store.scan_pool_index(),
+    )
+    .map(|(key, _)| Violation::PoolIndex { key });
+    let positions = mismatch(
+        store
+            .scan_positions()
+            .into_iter()
+            .map(|(id, position)| (position.owner, id)),
+        store.scan_position_index(),
+    )
+    .map(|(owner, position)| Violation::PositionIndex { owner, position });
+    let transfers = mismatch(
+        store
+            .scan_transfers()
+            .into_iter()
+            .filter_map(|(id, record)| match record.owner {
+                Owner::Account(owner) => Some((owner, id)),
+                Owner::Protocol => None,
+            }),
+        store.scan_transfer_index(),
+    )
+    .map(|(owner, transfer)| Violation::TransferIndex { owner, transfer });
+    tokens
+        .chain(pools)
+        .chain(positions)
+        .chain(transfers)
+        .collect()
+}
+
+/// Every stored id is below its counter, so no id can be handed out twice.
+pub fn check_ids<S: StoreScan>(store: &S) -> Vec<Violation> {
+    let counters = store.counters();
+    let tokens = store.scan_tokens().into_iter().map(|(id, _)| {
+        (
+            IdKind::Token,
+            u64::from(id.0),
+            u64::from(counters.next_token_id.0),
+        )
+    });
+    let pools = store.scan_pools().into_iter().map(|(id, _)| {
+        (
+            IdKind::Pool,
+            u64::from(id.0),
+            u64::from(counters.next_pool_id.0),
+        )
+    });
+    let positions = store
+        .scan_positions()
+        .into_iter()
+        .map(|(id, _)| (IdKind::Position, id.0, counters.next_position_id.0));
+    let transfers = store
+        .scan_transfers()
+        .into_iter()
+        .map(|(id, _)| (IdKind::Transfer, id.0, counters.next_transfer_id.0));
+    tokens
+        .chain(pools)
+        .chain(positions)
+        .chain(transfers)
+        .filter(|(_, id, next)| id >= next)
+        .map(|(kind, id, _)| Violation::IdNotAllocated { kind, id })
+        .collect()
+}
+
+/// Rows point where they should, and zero amounts are deleted rather than stored.
+pub fn check_rows<S: StoreScan>(store: &S) -> Vec<Violation> {
+    let pools: BTreeSet<PoolId> = store.scan_pools().into_iter().map(|(id, _)| id).collect();
+    let transfers = store
+        .scan_transfers()
+        .into_iter()
+        .filter(|(key, record)| record.id != *key)
+        .map(|(key, record)| Violation::TransferIdMismatch {
+            key,
+            record: record.id,
+        });
+    let positions = store
+        .scan_positions()
+        .into_iter()
+        .filter(|(_, position)| !pools.contains(&position.pool))
+        .map(|(id, position)| Violation::PositionWithoutPool {
+            position: id,
+            pool: position.pool,
+        });
+    let balances = store
+        .scan_balances()
+        .into_iter()
+        .filter(|(_, _, amount)| *amount == 0)
+        .map(|(account, token, _)| Violation::ZeroBalance { account, token });
+    let fees = store
+        .scan_protocol_fees()
+        .into_iter()
+        .filter(|(_, amount)| *amount == 0)
+        .map(|(token, _)| Violation::ZeroProtocolFees { token });
+    transfers
+        .chain(positions)
+        .chain(balances)
+        .chain(fees)
+        .collect()
+}
+
+/// The entries in exactly one of the two lists: first those missing from `actual`, then
+/// those `actual` should not hold.
+fn mismatch<T: Ord>(
+    expected: impl IntoIterator<Item = T>,
+    actual: Vec<T>,
+) -> impl Iterator<Item = T> {
+    let mut missing: BTreeSet<T> = expected.into_iter().collect();
+    let mut extra = Vec::new();
+    for entry in actual {
+        if !missing.remove(&entry) {
+            extra.push(entry);
+        }
+    }
+    missing.into_iter().chain(extra)
+}
+
+#[cfg(test)]
+mod tests;
