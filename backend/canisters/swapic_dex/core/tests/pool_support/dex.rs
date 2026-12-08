@@ -12,7 +12,7 @@ use swapic_dex_core::events::{
     RefundReason, Source, Swapped, GENESIS_PARENT,
 };
 use swapic_dex_core::invariants;
-use swapic_dex_core::journal::{Purpose, TransferRecord};
+use swapic_dex_core::journal::{Owner, Purpose, PushAmounts, TransferRecord};
 use swapic_dex_core::ops::{
     self, AddLiquidityArgs, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
     Destination, FundingFailure, FundingRefund, LiquidityAmounts, LiquidityFailure,
@@ -294,6 +294,40 @@ impl Dex {
         })
     }
 
+    /// A withdrawal of `gross` from the DEX balance of `account` to its own wallet: the
+    /// balance is debited and a push recorded; `settle_push` closes it.
+    pub fn withdraw(&mut self, account: Account, token: TokenId, gross: u128) -> TransferId {
+        let commit = self.next_commit();
+        let fee = self.live.token(token).unwrap().fee;
+        let mut ov = Overlay::new(&self.live);
+        ov.sub_balance(&account, token, gross).unwrap();
+        let id = ov.alloc_transfer_id().unwrap();
+        let amounts = PushAmounts { gross, fee };
+        let owner = Owner::Account(account);
+        let record = TransferRecord::push(
+            id,
+            token,
+            account,
+            owner,
+            amounts,
+            Purpose::Withdraw,
+            commit.now,
+        )
+        .unwrap();
+        ov.set_transfer(id, Some(record));
+        let changes = ov.into_changes();
+        let kind = EventKind::WithdrawStarted {
+            transfer: id,
+            token,
+            from: account,
+            to: account,
+            gross,
+            fee,
+        };
+        self.push(account.owner, kind, changes);
+        id
+    }
+
     /// A push the ledger executed: its record closes and its gross has left the DEX.
     pub fn settle_push(&mut self, transfer: TransferId) {
         let record = self.live.transfer(transfer).unwrap();
@@ -444,6 +478,17 @@ impl Dex {
     /// Every check on the state and the log: the invariants, books that hold exactly what came
     /// in, a rebuild equal to the live state, and a re-run with no divergence.
     pub fn check(&self) {
+        self.check_state();
+        let rebuilt = replay::rebuild(self.events.iter().cloned()).unwrap();
+        assert!(replay::diff(&rebuilt, &self.live).is_empty());
+        let report = replay::rerun(&self.events).unwrap();
+        assert_eq!(report.events, self.events.len());
+        assert_eq!(report.divergences, Vec::new());
+    }
+
+    /// The checks on the state alone: the invariants, and books that hold exactly what came
+    /// in.
+    pub fn check_state(&self) {
         assert_eq!(invariants::check(&self.live), Vec::new());
         assert_eq!(invariants::check_pools(&self.live), Vec::new());
         let holdings = invariants::holdings(&self.live).unwrap();
@@ -458,11 +503,6 @@ impl Dex {
             .filter(|(_, amount)| *amount > 0)
             .collect();
         assert_eq!(held, expected, "the books must hold exactly what came in");
-        let rebuilt = replay::rebuild(self.events.iter().cloned()).unwrap();
-        assert!(replay::diff(&rebuilt, &self.live).is_empty());
-        let report = replay::rerun(&self.events).unwrap();
-        assert_eq!(report.events, self.events.len());
-        assert_eq!(report.divergences, Vec::new());
     }
 }
 
