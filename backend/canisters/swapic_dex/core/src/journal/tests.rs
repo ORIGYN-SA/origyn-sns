@@ -467,19 +467,35 @@ fn other_ledger_uses_the_first_column_before_a_lost_reply() {
 }
 
 #[test]
-fn other_ledger_after_a_lost_reply_is_always_stuck() {
-    let replies = [
-        LedgerReply::Executed { block_index: 1 },
-        refused(LedgerError::Duplicate { duplicate_of: 1 }),
+fn other_ledger_after_a_lost_reply_is_stuck_unless_it_executed() {
+    let executed = LedgerReply::Executed { block_index: 12 };
+    let duplicate = refused(LedgerError::Duplicate { duplicate_of: 13 });
+    let mut unproven = other_errors();
+    unproven.extend([
         refused(LedgerError::InsufficientFunds { balance: 0 }),
+        refused(LedgerError::InsufficientAllowance { allowance: 0 }),
+        refused(LedgerError::TooOld),
         lost(),
-    ];
-    for reply in replies {
+    ]);
+    for record in [after_lost(pull()), after_lost(push())] {
+        // Proof of execution settles even here: the record must not wait for an upgrade.
         assert_eq!(
-            other(&after_lost(pull()), &reply),
-            Settlement::Stuck,
-            "{reply:?}"
+            other(&record, &executed),
+            Settlement::Settled {
+                block_index: 12,
+                duplicate: false
+            }
         );
+        assert_eq!(
+            other(&record, &duplicate),
+            Settlement::Settled {
+                block_index: 13,
+                duplicate: true
+            }
+        );
+        for reply in &unproven {
+            assert_eq!(other(&record, reply), Settlement::Stuck, "{reply:?}");
+        }
     }
 }
 
@@ -516,6 +532,183 @@ fn finding_c3_unknown_keeps_debit() {
         }
     ));
     assert_eq!(resent.closing_credit(true), None);
+}
+
+/// What one cell of the reply table settles to.
+#[derive(Clone, Copy, Debug)]
+enum Cell {
+    Settled,
+    Duplicate,
+    Failed,
+    FailedAndPause,
+    Unknown,
+    Stuck,
+    RetryTooOld,
+    RetryInFuture,
+    RefreshFee,
+}
+
+impl Cell {
+    fn settlement(self, reply: &LedgerReply) -> Settlement {
+        let failed = |pause_withdrawals| Settlement::Failed {
+            cause: FailCause::Reply(reply.clone()),
+            pause_withdrawals,
+        };
+        match self {
+            Cell::Settled => Settlement::Settled {
+                block_index: 5,
+                duplicate: false,
+            },
+            Cell::Duplicate => Settlement::Settled {
+                block_index: 6,
+                duplicate: true,
+            },
+            Cell::Failed => failed(false),
+            Cell::FailedAndPause => failed(true),
+            Cell::Unknown => Settlement::Unknown,
+            Cell::Stuck => Settlement::Stuck,
+            Cell::RetryTooOld => Settlement::Retry {
+                reason: RetryReason::TooOld,
+            },
+            Cell::RetryInFuture => Settlement::Retry {
+                reason: RetryReason::CreatedInFuture,
+            },
+            Cell::RefreshFee => Settlement::RefreshFee,
+        }
+    }
+}
+
+/// Every reply a ledger call can get, in the order of the rows of the table below.
+fn every_reply() -> [LedgerReply; 12] {
+    [
+        LedgerReply::Executed { block_index: 5 },
+        refused(LedgerError::Duplicate { duplicate_of: 6 }),
+        refused(LedgerError::InsufficientFunds { balance: 0 }),
+        refused(LedgerError::InsufficientAllowance { allowance: 0 }),
+        refused(LedgerError::BadFee { expected_fee: 20 }),
+        refused(LedgerError::TooOld),
+        refused(LedgerError::CreatedInFuture { ledger_time: NOW }),
+        refused(LedgerError::BadBurn { min_burn_amount: 5 }),
+        refused(LedgerError::TemporarilyUnavailable),
+        refused(LedgerError::GenericError {
+            error_code: 7,
+            message: ErrorText::new("throttled"),
+        }),
+        rejected(),
+        lost(),
+    ]
+}
+
+/// The whole reply table at once: every reply, before and after a lost reply, for a push and
+/// a pull, on a DFINITY ledger and on another one. A lost reply must never give tokens back
+/// unless a reply proves that no attempt executed.
+#[test]
+fn finding_c3_on_reply_table() {
+    use Cell::*;
+    // Each row is one reply of `every_reply`; its cells are, in order: DFINITY push,
+    // DFINITY pull, other push, other pull.
+    let first_reply = [
+        [Settled, Settled, Settled, Settled],
+        [Duplicate, Duplicate, Duplicate, Duplicate],
+        [FailedAndPause, Failed, FailedAndPause, Failed], // InsufficientFunds
+        [Failed, Failed, Failed, Failed],                 // InsufficientAllowance
+        [RefreshFee, Failed, RefreshFee, Failed],         // BadFee
+        [RetryTooOld, RetryTooOld, RetryTooOld, RetryTooOld],
+        [RetryInFuture, RetryInFuture, RetryInFuture, RetryInFuture],
+        [Failed, Failed, Failed, Failed], // BadBurn
+        [Failed, Failed, Failed, Failed], // TemporarilyUnavailable
+        [Failed, Failed, Failed, Failed], // GenericError
+        [Failed, Failed, Failed, Failed], // Rejected
+        [Unknown, Unknown, Stuck, Stuck], // lost
+    ];
+    // Still the first column, but the record was rebuilt once already: no second rebuild.
+    let after_a_rebuild = [
+        [Settled, Settled, Settled, Settled],
+        [Duplicate, Duplicate, Duplicate, Duplicate],
+        [FailedAndPause, Failed, FailedAndPause, Failed], // InsufficientFunds
+        [Failed, Failed, Failed, Failed],                 // InsufficientAllowance
+        [Failed, Failed, Failed, Failed],                 // BadFee
+        [Failed, Failed, Failed, Failed],                 // TooOld
+        [Failed, Failed, Failed, Failed],                 // CreatedInFuture
+        [Failed, Failed, Failed, Failed],                 // BadBurn
+        [Failed, Failed, Failed, Failed],                 // TemporarilyUnavailable
+        [Failed, Failed, Failed, Failed],                 // GenericError
+        [Failed, Failed, Failed, Failed],                 // Rejected
+        [Unknown, Unknown, Stuck, Stuck],                 // lost
+    ];
+    // The second column: an earlier reply was lost.
+    let after_a_lost_reply = [
+        [Settled, Settled, Settled, Settled],
+        [Duplicate, Duplicate, Duplicate, Duplicate],
+        [FailedAndPause, Failed, Stuck, Stuck], // InsufficientFunds
+        [Unknown, Failed, Stuck, Stuck],        // InsufficientAllowance
+        [Unknown, Unknown, Stuck, Stuck],       // BadFee
+        [Stuck, Stuck, Stuck, Stuck],           // TooOld
+        [Unknown, Unknown, Stuck, Stuck],       // CreatedInFuture
+        [Unknown, Unknown, Stuck, Stuck],       // BadBurn
+        [Unknown, Unknown, Stuck, Stuck],       // TemporarilyUnavailable
+        [Unknown, Unknown, Stuck, Stuck],       // GenericError
+        [Unknown, Unknown, Stuck, Stuck],       // Rejected
+        [Unknown, Unknown, Stuck, Stuck],       // lost
+    ];
+    // The second column once DFINITY's 24 hours are over: what would wait is Stuck.
+    let after_the_window = [
+        [Settled, Settled, Settled, Settled],
+        [Duplicate, Duplicate, Duplicate, Duplicate],
+        [FailedAndPause, Failed, Stuck, Stuck], // InsufficientFunds
+        [Stuck, Failed, Stuck, Stuck],          // InsufficientAllowance
+        [Stuck, Stuck, Stuck, Stuck],           // BadFee
+        [Stuck, Stuck, Stuck, Stuck],           // TooOld
+        [Stuck, Stuck, Stuck, Stuck],           // CreatedInFuture
+        [Stuck, Stuck, Stuck, Stuck],           // BadBurn
+        [Stuck, Stuck, Stuck, Stuck],           // TemporarilyUnavailable
+        [Stuck, Stuck, Stuck, Stuck],           // GenericError
+        [Stuck, Stuck, Stuck, Stuck],           // Rejected
+        [Stuck, Stuck, Stuck, Stuck],           // lost
+    ];
+    let too_old = refused(LedgerError::TooOld);
+    let window_end = NOW + DEDUP_WINDOW_NANOS;
+    let columns = [
+        ("first reply", push(), pull(), LATER, first_reply),
+        (
+            "after a rebuild",
+            push().rebuilt(&too_old, NOW),
+            pull().rebuilt(&too_old, NOW),
+            LATER,
+            after_a_rebuild,
+        ),
+        (
+            "after a lost reply",
+            after_lost(push()),
+            after_lost(pull()),
+            LATER,
+            after_a_lost_reply,
+        ),
+        (
+            "after the window",
+            after_lost(push()),
+            after_lost(pull()),
+            window_end,
+            after_the_window,
+        ),
+    ];
+    for (column, push_record, pull_record, now, table) in columns {
+        for (reply, row) in every_reply().iter().zip(table) {
+            let cells = [
+                (LedgerKind::Dfinity, &push_record, "push"),
+                (LedgerKind::Dfinity, &pull_record, "pull"),
+                (LedgerKind::Other, &push_record, "push"),
+                (LedgerKind::Other, &pull_record, "pull"),
+            ];
+            for ((ledger, record, kind), cell) in cells.into_iter().zip(row) {
+                assert_eq!(
+                    on_reply(record, ledger, reply, now),
+                    cell.settlement(reply),
+                    "{column}: {ledger:?} {kind}, {reply:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
