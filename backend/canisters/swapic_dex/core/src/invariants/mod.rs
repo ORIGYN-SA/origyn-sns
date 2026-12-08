@@ -4,7 +4,8 @@
 //! matches its primary rows, every stored id and every token id a row names was allocated,
 //! no zero amount is stored, and every scan returns its rows in strictly increasing key
 //! order.
-//! Pool math invariants (collateral, active liquidity) belong to the engine.
+//! The pool invariants (`check_pools`: tick and active liquidity, collateral) need the
+//! engine's math and hold only for states the engine built, so `check` leaves them out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +17,10 @@ use crate::store::{tick_bit, StoreScan};
 use crate::types::{
     Account, IdKind, PoolId, PoolKey, PositionId, TickSpacing, TokenId, TransferId,
 };
+
+mod pools;
+
+pub use pools::{check_pools, holdings};
 
 /// One of the store's scans, named after its `StoreScan` method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,6 +97,31 @@ pub enum Violation {
     /// A scan whose rows are not in strictly increasing key order: a row out of place, or a
     /// key that comes twice. The other checks read the scans as sets and cannot see this.
     ScanOrder { scan: Scan },
+    /// A stored position without liquidity; a position at zero is deleted.
+    PositionWithoutLiquidity { position: PositionId },
+    /// A position whose range is not a valid range of its pool.
+    PositionRange { position: PositionId },
+    /// A tick whose gross or net liquidity is not the sum of the positions using it, or a
+    /// tick a position uses without a row.
+    TickLiquidity { pool: PoolId, tick: i32 },
+    /// A pool's active liquidity is not the sum over the positions whose range holds the
+    /// current tick.
+    ActiveLiquidity {
+        pool: PoolId,
+        stored: u128,
+        expected: u128,
+    },
+    /// A pool's reserve of `token` is less than its positions would get if fully removed now.
+    PoolCollateral {
+        pool: PoolId,
+        token: TokenId,
+        reserve: u128,
+        owed: U256,
+    },
+    /// The math cannot value a position.
+    PositionValue { position: PositionId },
+    /// The books of a token pass `u128`.
+    HoldingsOverflow { token: TokenId },
 }
 
 /// Every broken invariant of the state, empty when it is sound.
