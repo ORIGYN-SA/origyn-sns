@@ -526,7 +526,10 @@ fn v3_get_next_sqrt_price_from_output_output_amount_of_0_1_token1_zero_for_one()
 #[test]
 fn v3_get_next_sqrt_price_from_output_reverts_if_amount_out_is_impossible_in_zero_for_one_direction(
 ) {
-    assert!(get_next_sqrt_price_from_output(sqrt_price_1_1(), 1, U256::MAX, true).is_err());
+    assert_eq!(
+        get_next_sqrt_price_from_output(sqrt_price_1_1(), 1, U256::MAX, true),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
@@ -723,8 +726,28 @@ fn amount1_errors() {
         Err(MathError::MulDivOverflow)
     );
     assert_eq!(
+        get_next_sqrt_price_from_amount1_rounding_down(U160::MAX, 1, U256::MAX, false),
+        Err(MathError::MulDivOverflow)
+    );
+    assert_eq!(
         get_next_sqrt_price_from_amount1_rounding_down(U160::MAX, u128::MAX, big, false),
         Ok(u160("1461501636990620551282746369252908412224164331517"))
+    );
+}
+
+#[test]
+fn input_and_output_pass_mul_div_overflows_on() {
+    // Token1 in: past 160 bits the amount goes through mul_div, whose result does not fit.
+    assert_eq!(
+        get_next_sqrt_price_from_input(sqrt_price_1_1(), 1, U256::MAX, false),
+        Err(MathError::MulDivOverflow)
+    );
+    // Token0 out: the new price does not fit in 256 bits, as in `amount0_removing_errors`.
+    let price = u160("1461501637330902918045228507687754344481729544191");
+    let amount = u256("18446744073709551618");
+    assert_eq!(
+        get_next_sqrt_price_from_output(price, u128::MAX, amount, false),
+        Err(MathError::MulDivOverflow)
     );
 }
 

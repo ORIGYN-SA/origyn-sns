@@ -95,7 +95,10 @@ fn test_least_significant_bit_max_uint256() {
 
 #[test]
 fn v3_most_significant_bit_0() {
-    assert!(most_significant_bit(U256::ZERO).is_err());
+    assert_eq!(
+        most_significant_bit(U256::ZERO),
+        Err(MathError::ZeroHasNoBits)
+    );
 }
 
 #[test]
@@ -123,7 +126,10 @@ fn v3_most_significant_bit_uint256_minus_1() {
 
 #[test]
 fn v3_least_significant_bit_0() {
-    assert!(least_significant_bit(U256::ZERO).is_err());
+    assert_eq!(
+        least_significant_bit(U256::ZERO),
+        Err(MathError::ZeroHasNoBits)
+    );
 }
 
 #[test]

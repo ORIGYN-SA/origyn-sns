@@ -184,23 +184,35 @@ fn test_result_overflows_helper() {
 
 #[test]
 fn v3_mul_div_reverts_if_denominator_is_0() {
-    assert!(mul_div(q128(), n(5), U256::ZERO).is_err());
+    assert_eq!(
+        mul_div(q128(), n(5), U256::ZERO),
+        Err(MathError::MulDivByZero)
+    );
 }
 
 #[test]
 fn v3_mul_div_reverts_if_denominator_is_0_and_numerator_overflows() {
-    assert!(mul_div(q128(), q128(), U256::ZERO).is_err());
+    assert_eq!(
+        mul_div(q128(), q128(), U256::ZERO),
+        Err(MathError::MulDivByZero)
+    );
 }
 
 /// v3 has this test twice under the same name.
 #[test]
 fn v3_mul_div_reverts_if_output_overflows_uint256() {
-    assert!(mul_div(q128(), q128(), U256::ONE).is_err());
+    assert_eq!(
+        mul_div(q128(), q128(), U256::ONE),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
 fn v3_mul_div_reverts_on_overflow_with_all_max_inputs() {
-    assert!(mul_div(U256::MAX, U256::MAX, U256::MAX - U256::ONE).is_err());
+    assert_eq!(
+        mul_div(U256::MAX, U256::MAX, U256::MAX - U256::ONE),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
@@ -234,42 +246,58 @@ fn v3_mul_div_accurate_with_phantom_overflow_and_repeating_decimal() {
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_if_denominator_is_0() {
-    assert!(mul_div_rounding_up(q128(), n(5), U256::ZERO).is_err());
+    assert_eq!(
+        mul_div_rounding_up(q128(), n(5), U256::ZERO),
+        Err(MathError::MulDivByZero)
+    );
 }
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_if_denominator_is_0_and_numerator_overflows() {
-    assert!(mul_div_rounding_up(q128(), q128(), U256::ZERO).is_err());
+    assert_eq!(
+        mul_div_rounding_up(q128(), q128(), U256::ZERO),
+        Err(MathError::MulDivByZero)
+    );
 }
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_if_output_overflows_uint256() {
-    assert!(mul_div_rounding_up(q128(), q128(), U256::ONE).is_err());
+    assert_eq!(
+        mul_div_rounding_up(q128(), q128(), U256::ONE),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_on_overflow_with_all_max_inputs() {
-    assert!(mul_div_rounding_up(U256::MAX, U256::MAX, U256::MAX - U256::ONE).is_err());
+    assert_eq!(
+        mul_div_rounding_up(U256::MAX, U256::MAX, U256::MAX - U256::ONE),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_if_mul_div_overflows_256_bits_after_rounding_up() {
-    assert!(mul_div_rounding_up(
-        u256("535006138814359"),
-        u256("432862656469423142931042426214547535783388063929571229938474969"),
-        n(2),
-    )
-    .is_err());
+    assert_eq!(
+        mul_div_rounding_up(
+            u256("535006138814359"),
+            u256("432862656469423142931042426214547535783388063929571229938474969"),
+            n(2),
+        ),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
 fn v3_mul_div_rounding_up_reverts_if_mul_div_overflows_256_bits_after_rounding_up_case_2() {
-    assert!(mul_div_rounding_up(
-        u256("115792089237316195423570985008687907853269984659341747863450311749907997002549"),
-        u256("115792089237316195423570985008687907853269984659341747863450311749907997002550"),
-        u256("115792089237316195423570985008687907853269984653042931687443039491902864365164"),
-    )
-    .is_err());
+    assert_eq!(
+        mul_div_rounding_up(
+            u256("115792089237316195423570985008687907853269984659341747863450311749907997002549"),
+            u256("115792089237316195423570985008687907853269984659341747863450311749907997002550"),
+            u256("115792089237316195423570985008687907853269984653042931687443039491902864365164"),
+        ),
+        Err(MathError::MulDivOverflow)
+    );
 }
 
 #[test]
@@ -438,14 +466,21 @@ proptest! {
         d in any_u256(),
     ) {
         if d.is_zero() {
-            prop_assert!(mul_div(x, y, d).is_err());
-            prop_assert!(mul_div_rounding_up(x, y, d).is_err());
+            prop_assert_eq!(mul_div(x, y, d), Err(MathError::MulDivByZero));
+            prop_assert_eq!(mul_div_rounding_up(x, y, d), Err(MathError::MulDivByZero));
         } else if x.is_zero() || y.is_zero() {
             prop_assert_eq!(mul_div(x, y, d), Ok(U256::ZERO));
             prop_assert_eq!(mul_div_rounding_up(x, y, d), Ok(U256::ZERO));
         } else {
-            prop_assert_eq!(mul_div(x, y, d).ok(), reference(x, y, d, false));
-            prop_assert_eq!(mul_div_rounding_up(x, y, d).ok(), reference(x, y, d, true));
+            // A result past 256 bits is the only other error.
+            prop_assert_eq!(
+                mul_div(x, y, d),
+                reference(x, y, d, false).ok_or(MathError::MulDivOverflow)
+            );
+            prop_assert_eq!(
+                mul_div_rounding_up(x, y, d),
+                reference(x, y, d, true).ok_or(MathError::MulDivOverflow)
+            );
         }
     }
 

@@ -159,6 +159,15 @@ fn liquidity_above_u128_is_refused() {
         get_liquidity_for_amounts(q96, q96 - U160::ONE, q96 + U160::ONE, U256::ONE, max),
         Err(MathError::LiquidityTooLarge)
     );
+    // Below the range only token0 counts, above it only token1.
+    assert_eq!(
+        get_liquidity_for_amounts(q96, q96, q96 + U160::ONE, max, U256::ZERO),
+        Err(MathError::LiquidityTooLarge)
+    );
+    assert_eq!(
+        get_liquidity_for_amounts(high, low, high, U256::ZERO, max),
+        Err(MathError::LiquidityTooLarge)
+    );
 }
 
 #[test]
@@ -169,6 +178,37 @@ fn liquidity_above_u256_is_refused() {
     );
     assert_eq!(
         get_liquidity_for_amount0(U160::MAX - U160::ONE, U160::MAX, U256::MAX),
+        Err(MathError::MulDivOverflow)
+    );
+    // The same overflows through each side of `get_liquidity_for_amounts`: below the range,
+    // inside it on the token0 side and on the token1 side, and above it.
+    let two = U160::from(2);
+    assert_eq!(
+        get_liquidity_for_amounts(
+            U160::MAX - U160::ONE,
+            U160::MAX - U160::ONE,
+            U160::MAX,
+            U256::MAX,
+            U256::ZERO
+        ),
+        Err(MathError::MulDivOverflow)
+    );
+    assert_eq!(
+        get_liquidity_for_amounts(
+            U160::MAX - U160::ONE,
+            U160::MAX - two,
+            U160::MAX,
+            U256::MAX,
+            U256::ZERO
+        ),
+        Err(MathError::MulDivOverflow)
+    );
+    assert_eq!(
+        get_liquidity_for_amounts(U160::ONE, U160::ZERO, two, U256::ZERO, U256::MAX),
+        Err(MathError::MulDivOverflow)
+    );
+    assert_eq!(
+        get_liquidity_for_amounts(U160::ONE, U160::ZERO, U160::ONE, U256::ZERO, U256::MAX),
         Err(MathError::MulDivOverflow)
     );
 }
@@ -187,6 +227,10 @@ fn a_zero_price_bound_holds_no_valued_token0() {
     assert_eq!(
         get_amounts_for_liquidity(U160::ZERO, U160::ZERO, U160::ONE, 1),
         Err(MathError::DivisionByZero)
+    );
+    assert_eq!(
+        get_amounts_for_liquidity(U160::ZERO, U160::ZERO, U160::ZERO, 1),
+        Err(MathError::MulDivByZero)
     );
     // Token1 needs no division.
     assert_eq!(
