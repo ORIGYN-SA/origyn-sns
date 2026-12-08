@@ -294,8 +294,10 @@ pub fn apply_derives_the_bitmap<S: StoreMut + StoreScan>(
         ..sample_pool(PoolId(0))?
     };
     let info = sample_tick();
+    // The pool names tokens 0 and 1, so their ids must be handed out.
     let open = Changes {
         counters: Some(IdCounters {
+            next_token_id: TokenId(2),
             next_pool_id: PoolId(1),
             ..IdCounters::default()
         }),
@@ -323,6 +325,10 @@ pub fn refused_apply_writes_nothing<S: StoreMut + StoreScan>(
     let account = Account::new(CANISTER, None);
     let refused = Changes {
         config: Some(sample_config()?),
+        counters: Some(IdCounters {
+            next_token_id: TokenId(1),
+            ..IdCounters::default()
+        }),
         balances: vec![(account, TokenId(0), 5)],
         ticks: vec![(PoolId(7), 0, Some(sample_tick()))],
         ..Changes::default()

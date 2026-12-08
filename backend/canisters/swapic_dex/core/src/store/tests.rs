@@ -6,7 +6,7 @@ use super::testing::{
 };
 use super::*;
 use crate::events::DecodeError;
-use crate::invariants::{self, Violation};
+use crate::invariants::{self, Scan, Violation};
 use crate::journal::{Owner, Purpose, PushAmounts};
 use crate::replay::diff;
 use crate::types::{EventId, IdKind, PauseSwitch};
@@ -855,6 +855,188 @@ fn apply_refuses_a_transfer_under_another_id_or_owner() {
     assert_eq!(store.transfer(TransferId(0)), None);
 }
 
+/// A deleted row leaves nothing to compare a new row with, so the number of a closed
+/// position or a settled transfer is never written again: not with another owner, pool or
+/// range, and not even with the same ones.
+#[test]
+fn apply_refuses_a_closed_position_or_settled_transfer_coming_back() {
+    let mut store = base();
+    let close = Changes {
+        positions: vec![(PositionId(0), None)],
+        transfers: vec![(TransferId(0), None)],
+        ..Changes::default()
+    };
+    apply(&mut store, &close).unwrap();
+    let reused_position = ApplyError::IdReused {
+        kind: IdKind::Position,
+        id: 0,
+    };
+    let reused_transfer = ApplyError::IdReused {
+        kind: IdKind::Transfer,
+        id: 0,
+    };
+    let positions = [
+        position(account(0), PoolId(0)),
+        position(account(1), PoolId(0)),
+        PositionState {
+            tick_upper: 120,
+            ..position(account(0), PoolId(0))
+        },
+    ];
+    for position in positions {
+        let reopened = Changes {
+            positions: vec![(PositionId(0), Some(position))],
+            ..Changes::default()
+        };
+        assert_eq!(refused(&mut store, reopened), reused_position);
+    }
+    let records = [
+        pull_record(0, account(0)),
+        pull_record(0, account(1)),
+        push_record(0, Owner::Protocol),
+    ];
+    for record in records {
+        let reopened = Changes {
+            transfers: vec![(TransferId(0), Some(record))],
+            ..Changes::default()
+        };
+        assert_eq!(refused(&mut store, reopened), reused_transfer);
+    }
+    // Moving the counters on does not make an old number new.
+    let counters = Some(IdCounters {
+        next_position_id: PositionId(2),
+        next_transfer_id: TransferId(2),
+        ..store.counters()
+    });
+    let moved = Changes {
+        counters,
+        positions: vec![(PositionId(0), Some(position(account(1), PoolId(0))))],
+        ..Changes::default()
+    };
+    assert_eq!(refused(&mut store, moved), reused_position);
+    let moved = Changes {
+        counters,
+        transfers: vec![(TransferId(0), Some(pull_record(0, account(1))))],
+        ..Changes::default()
+    };
+    assert_eq!(refused(&mut store, moved), reused_transfer);
+    // A number that this change hands out is new.
+    let opened = Changes {
+        counters,
+        positions: vec![(PositionId(1), Some(position(account(1), PoolId(0))))],
+        transfers: vec![(TransferId(1), Some(pull_record(1, account(1))))],
+        ..Changes::default()
+    };
+    apply(&mut store, &opened).unwrap();
+    // A number handed out earlier and never written is not new either.
+    let skip = Changes {
+        counters: Some(IdCounters {
+            next_position_id: PositionId(3),
+            next_transfer_id: TransferId(3),
+            ..store.counters()
+        }),
+        ..Changes::default()
+    };
+    apply(&mut store, &skip).unwrap();
+    let late = Changes {
+        positions: vec![(PositionId(2), Some(position(account(1), PoolId(0))))],
+        ..Changes::default()
+    };
+    assert_eq!(
+        refused(&mut store, late),
+        ApplyError::IdReused {
+            kind: IdKind::Position,
+            id: 2
+        }
+    );
+    let late = Changes {
+        transfers: vec![(TransferId(2), Some(pull_record(2, account(1))))],
+        ..Changes::default()
+    };
+    assert_eq!(
+        refused(&mut store, late),
+        ApplyError::IdReused {
+            kind: IdKind::Transfer,
+            id: 2
+        }
+    );
+}
+
+/// Balance, protocol fee, pool and transfer rows name tokens by id, and each id must have
+/// been handed out, by an earlier change or by the same one.
+#[test]
+fn apply_refuses_rows_that_name_a_token_never_allocated() {
+    let mut store = base();
+    // `base` hands out tokens 0 and 1.
+    let unknown = TokenId(2);
+    let new_pool = Some(IdCounters {
+        next_pool_id: PoolId(2),
+        ..store.counters()
+    });
+    let new_transfer = Some(IdCounters {
+        next_transfer_id: TransferId(2),
+        ..store.counters()
+    });
+    let cases = [
+        Changes {
+            counters: new_pool,
+            pools: vec![(PoolId(1), pool_state(0, 2, 60))],
+            ..Changes::default()
+        },
+        Changes {
+            counters: new_pool,
+            pools: vec![(PoolId(1), pool_state(2, 1, 60))],
+            ..Changes::default()
+        },
+        Changes {
+            balances: vec![(account(0), unknown, 5)],
+            ..Changes::default()
+        },
+        Changes {
+            balances: vec![(account(1), unknown, 0)],
+            ..Changes::default()
+        },
+        Changes {
+            protocol_fees: vec![(unknown, 5)],
+            ..Changes::default()
+        },
+        Changes {
+            counters: new_transfer,
+            transfers: vec![(
+                TransferId(1),
+                Some(TransferRecord {
+                    token: unknown,
+                    ..pull_record(1, account(0))
+                }),
+            )],
+            ..Changes::default()
+        },
+    ];
+    for changes in cases {
+        assert_eq!(
+            refused(&mut store, changes),
+            ApplyError::IdNotAllocated {
+                kind: IdKind::Token,
+                id: 2
+            }
+        );
+    }
+    // A token handed out in the same change can be named in it.
+    let approved = Changes {
+        counters: Some(IdCounters {
+            next_token_id: TokenId(3),
+            ..store.counters()
+        }),
+        tokens: vec![(unknown, token_info(ledger(3)))],
+        balances: vec![(account(0), unknown, 5)],
+        protocol_fees: vec![(unknown, 1)],
+        ..Changes::default()
+    };
+    apply(&mut store, &approved).unwrap();
+    assert_eq!(store.balance(&account(0), unknown), 5);
+    assert_eq!(invariants::check(&store), Vec::new());
+}
+
 #[test]
 fn apply_handles_a_tick_written_twice_in_one_batch() {
     let mut store = base();
@@ -1194,6 +1376,8 @@ fn a_snapshot_shows_a_store_that_keeps_rows_wrong() {
     let decoded = Snapshot::decode(&reversed.encode()).unwrap();
     assert_eq!(decoded.scan_tokens(), reversed.tokens);
     assert_ne!(decoded.scan_tokens(), store.scan_tokens());
+    assert_eq!(diff(&store, &decoded).right_unordered, vec![Scan::Tokens]);
+    assert!(invariants::check(&decoded).contains(&Violation::ScanOrder { scan: Scan::Tokens }));
 }
 
 #[test]

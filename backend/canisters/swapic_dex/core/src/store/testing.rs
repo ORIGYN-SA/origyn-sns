@@ -11,7 +11,8 @@ use crate::types::{
     PositionId, PositionState, TickInfo, TickSpacing, TokenId, TokenInfo, TransferId,
 };
 
-use super::{apply, Changes, MemStore, Overlay, Store, StoreMut, StoreScan};
+use super::{apply, Changes, MemStore, Overlay, Snapshot, Store, StoreMut, StoreScan};
+use crate::invariants::Scan;
 
 pub(crate) const NOW: u64 = 1_700_000_000_000_000_000;
 
@@ -662,6 +663,114 @@ impl Tampered {
         }
         rows
     }
+}
+
+/// A sound store with two rows or more in every scan, so any scan can be put out of order.
+pub(crate) fn two_of_each() -> MemStore {
+    let ops = [
+        Op::ApproveToken { ledger: 1 },
+        Op::ApproveToken { ledger: 2 },
+        Op::CreatePool {
+            a: 0,
+            b: 1,
+            tier: 0,
+        },
+        Op::CreatePool {
+            a: 0,
+            b: 1,
+            tier: 1,
+        },
+        Op::SetTick {
+            pool: 0,
+            index: 4,
+            info: Some(1),
+        },
+        Op::SetTick {
+            pool: 0,
+            index: 8,
+            info: Some(2),
+        },
+        Op::OpenPosition {
+            owner: 0,
+            pool: 0,
+            liquidity: 1,
+        },
+        Op::OpenPosition {
+            owner: 1,
+            pool: 1,
+            liquidity: 2,
+        },
+        Op::Credit {
+            account: 0,
+            token: 0,
+            amount: 3,
+        },
+        Op::Credit {
+            account: 1,
+            token: 1,
+            amount: 4,
+        },
+        Op::AddProtocolFees {
+            token: 0,
+            amount: 5,
+        },
+        Op::AddProtocolFees {
+            token: 1,
+            amount: 6,
+        },
+        Op::StartTransfer {
+            owner: Some(0),
+            token: 0,
+            amount: 7,
+            push: false,
+        },
+        Op::StartTransfer {
+            owner: Some(2),
+            token: 1,
+            amount: 8,
+            push: true,
+        },
+    ];
+    build(&ops).0
+}
+
+/// How `spoiled` breaks one scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spoil {
+    /// The first row comes twice.
+    Repeat,
+    /// The first two rows trade places.
+    Swap,
+}
+
+impl Spoil {
+    fn rows<T: Clone>(self, rows: &mut Vec<T>) {
+        match self {
+            Spoil::Repeat => rows.insert(1, rows[0].clone()),
+            Spoil::Swap => rows.swap(0, 1),
+        }
+    }
+}
+
+/// A snapshot of `store` with one scan broken by `how`: a `StoreScan` that reads like a
+/// store with that one bug.
+pub(crate) fn spoiled(store: &MemStore, scan: Scan, how: Spoil) -> Snapshot {
+    let mut snapshot = Snapshot::of(store);
+    match scan {
+        Scan::Tokens => how.rows(&mut snapshot.tokens),
+        Scan::TokenIndex => how.rows(&mut snapshot.token_index),
+        Scan::Pools => how.rows(&mut snapshot.pools),
+        Scan::PoolIndex => how.rows(&mut snapshot.pool_index),
+        Scan::Ticks => how.rows(&mut snapshot.ticks),
+        Scan::Words => how.rows(&mut snapshot.words),
+        Scan::Positions => how.rows(&mut snapshot.positions),
+        Scan::PositionIndex => how.rows(&mut snapshot.position_index),
+        Scan::Balances => how.rows(&mut snapshot.balances),
+        Scan::ProtocolFees => how.rows(&mut snapshot.protocol_fees),
+        Scan::Transfers => how.rows(&mut snapshot.transfers),
+        Scan::TransferIndex => how.rows(&mut snapshot.transfer_index),
+    }
+    snapshot
 }
 
 /// Decodes damaged copies of `value`'s bytes and checks that each one is refused: every copy

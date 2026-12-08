@@ -38,31 +38,32 @@ pub enum Settlement {
 
 /// Decides what `reply` means for `record`, on a token whose ledger is `ledger`.
 ///
-/// Before any lost reply, a definite refusal proves the attempt did not execute, so a retry
-/// is safe on any ledger. After a lost reply, only Executed or Duplicate prove it executed,
-/// and only InsufficientFunds or InsufficientAllowance prove no attempt did: DFINITY's ledger
-/// checks duplicates before balances and allowances and keeps every transaction for 24 hours.
-/// Other ledgers make no such promise, so for them a lost reply means Stuck at once.
+/// Executed and Duplicate prove the transfer executed, on any ledger and after any number of
+/// lost replies. Before any lost reply, a definite refusal proves the attempt did not
+/// execute, so a retry is safe on any ledger. After a lost reply, only InsufficientFunds or
+/// InsufficientAllowance prove no attempt did: DFINITY's ledger checks duplicates before
+/// balances and allowances and keeps every transaction for 24 hours. Other ledgers make no
+/// such promise, so for them a lost reply means Stuck at once, and so does every later reply
+/// that does not prove execution.
 pub fn on_reply(
     record: &TransferRecord,
     ledger: LedgerKind,
     reply: &LedgerReply,
     now: u64,
 ) -> Settlement {
-    match ledger {
-        LedgerKind::Other if record.any_unknown => Settlement::Stuck,
-        LedgerKind::Other => match by_table(record, reply) {
-            Settlement::Unknown => Settlement::Stuck,
-            settlement => settlement,
-        },
-        LedgerKind::Dfinity => match by_table(record, reply) {
-            Settlement::Unknown if window_ended(record, now) => Settlement::Stuck,
-            settlement => settlement,
-        },
+    match (ledger, by_table(record, reply)) {
+        (_, settled @ Settlement::Settled { .. }) => settled,
+        (LedgerKind::Other, _) if record.any_unknown => Settlement::Stuck,
+        (LedgerKind::Other, Settlement::Unknown) => Settlement::Stuck,
+        (LedgerKind::Dfinity, Settlement::Unknown) if window_ended(record, now) => {
+            Settlement::Stuck
+        }
+        (_, settlement) => settlement,
     }
 }
 
-/// The settlement table for DFINITY ledgers.
+/// The settlement table, as DFINITY's ledger answers. `on_reply` makes it stricter for other
+/// ledgers and once the 24 hours are over.
 fn by_table(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
     let push = record.is_push();
     let failed = |pause_withdrawals| Settlement::Failed {
