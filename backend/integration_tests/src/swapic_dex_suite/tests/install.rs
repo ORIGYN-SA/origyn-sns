@@ -4,7 +4,7 @@ use ic_management_canister_types::CanisterInstallMode;
 use swapic_dex_api_canister::{Args, ConfigRecord, EventKindView, PauseState};
 use swapic_dex_core::events::{self, EventKind};
 
-use crate::swapic_dex_suite::invariants::{certifies, download_event_log};
+use crate::swapic_dex_suite::invariants::{certified_data, download_event_log};
 use crate::swapic_dex_suite::setup::{
     guardian, init_args, upgrade_args, wasm_hash, with_registered_dex, DexEnv,
 };
@@ -38,11 +38,20 @@ fn the_sns_installs_the_empty_dex_by_proposal() {
 
         // The one event is the install, made by SNS root: the caller of `install_code`.
         let log = download_event_log(env);
-        // The certificate check of `invariants` tells the tip from any other hash.
-        let mut other = log.tip;
-        other[0] ^= 1;
-        assert!(certifies(&log.certificate, &log.tip));
-        assert!(!certifies(&log.certificate, &other));
+        // The certificate check of `invariants` reads the DEX's certified data, the tip, from a
+        // certificate whose signature it checks: a certificate with any other data fails.
+        assert_eq!(certified_data(env, &log.certificate), Ok(log.tip.to_vec()));
+        let at = log
+            .certificate
+            .windows(32)
+            .position(|window| window == log.tip)
+            .expect("the certificate holds the tip");
+        let mut forged = log.certificate.clone();
+        forged[at] ^= 1;
+        assert_eq!(
+            certified_data(env, &forged),
+            Err("Signature verification failed".to_string())
+        );
         let installed = events::decode(&log.blocks[0]).unwrap();
         assert_eq!(installed.caller, env.sns.root_id);
         assert!(matches!(installed.kind, EventKind::Installed { .. }));

@@ -1,9 +1,16 @@
 //! The checks every swapic_dex test ends with, on the installed DEX:
 //! - the whole event log, downloaded with `get_event_bytes`, is one hash chain from the first
-//!   event to the tip hash, and the IC certificate of the reply holds that tip hash;
+//!   event to the tip hash, and the IC certificate of the reply, signed for this PocketIC
+//!   instance, holds that tip hash as the DEX's certified data;
 //! - the state rebuilt from the events is the canister's state (`debug_state_dump`), row for row;
 //! - that state keeps every invariant of `swapic_dex_core::invariants`.
 
+use std::time::Duration;
+
+use ic_agent::hash_tree::LookupResult;
+use ic_agent::Certificate;
+use ic_cbor::CertificateToCbor;
+use ic_certificate_verification::VerifyCertificate;
 use swapic_dex_core::events::{self, GENESIS_PARENT};
 use swapic_dex_core::invariants;
 use swapic_dex_core::replay;
@@ -27,9 +34,10 @@ pub fn check(env: &DexEnv) {
     );
     replay::verify_chain(&log.blocks, GENESIS_PARENT, log.tip)
         .expect("the event log is not one hash chain ending at the tip hash");
-    assert!(
-        certifies(&log.certificate, &log.tip),
-        "the certificate does not hold the tip hash"
+    assert_eq!(
+        certified_data(env, &log.certificate),
+        Ok(log.tip.to_vec()),
+        "the certificate does not certify the tip hash"
     );
 
     let events = log
@@ -73,11 +81,31 @@ pub fn download_event_log(env: &DexEnv) -> EventLog {
     }
 }
 
-/// Whether `certificate` holds `hash` as a leaf of its hash tree, the CBOR `[3, h'<hash>']`.
-/// The tree of a query certificate holds the canister's certified data and the time; the time
-/// is not 32 bytes long, so a 32-byte leaf equal to the tip hash is the certified data.
-pub fn certifies(certificate: &[u8], hash: &[u8; 32]) -> bool {
-    let mut leaf = vec![0x82, 0x03, 0x58, 0x20];
-    leaf.extend_from_slice(hash);
-    certificate.windows(leaf.len()).any(|window| window == leaf)
+/// How far the time of a query certificate may be from the PocketIC time.
+const CERTIFICATE_TIME_OFFSET: Duration = Duration::from_secs(300);
+
+/// The certified data of the DEX in `certificate`, the certificate of one of its query
+/// replies: the value at `/canister/<dex>/certified_data`, once the certificate is known to be
+/// signed for this PocketIC instance (its BLS signature, through the subnet's delegation from
+/// the root key, with the DEX inside the subnet's canister ranges) and recent.
+pub fn certified_data(env: &DexEnv, certificate: &[u8]) -> Result<Vec<u8>, String> {
+    let certificate = Certificate::from_cbor(certificate).map_err(|error| error.to_string())?;
+    let (root_key, now) = {
+        let pic = env.pic.borrow();
+        let root_key = pic.root_key().ok_or("PocketIC has no root key")?;
+        (root_key, pic.get_time().as_nanos_since_unix_epoch())
+    };
+    certificate
+        .verify(
+            env.dex.as_slice(),
+            &root_key,
+            &u128::from(now),
+            &CERTIFICATE_TIME_OFFSET.as_nanos(),
+        )
+        .map_err(|error| error.to_string())?;
+    let path: [&[u8]; 3] = [b"canister", env.dex.as_slice(), b"certified_data"];
+    match certificate.tree.lookup_path(path) {
+        LookupResult::Found(data) => Ok(data.to_vec()),
+        other => Err(format!("no certified data for the DEX: {other:?}")),
+    }
 }
