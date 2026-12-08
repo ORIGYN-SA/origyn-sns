@@ -1,6 +1,8 @@
+use std::collections::BTreeSet;
+
 use alloy_primitives::U256;
 use candid::Principal;
-use ic_stable_structures::memory_manager::MemoryManager;
+use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
 use ic_stable_structures::VectorMemory;
 use swapic_dex_core::journal::{Owner, Purpose, TransferKind, TransferRecord, TransferState};
 use swapic_dex_core::store::{Store, StoreMut};
@@ -388,4 +390,117 @@ fn the_positions_of_an_account_list_in_opening_order() {
     assert!(store
         .position_ids_of(&account(owner, 2), None, 10)
         .is_empty());
+}
+
+/// Every memory id the DEX has ever used, with the structure it holds. An id is never reused:
+/// a retired structure keeps its row here, and a new structure takes the next free id.
+fn memory_ids() -> [(MemoryId, u8, &'static str); 16] {
+    [
+        (memory::CONFIG, 0, "config"),
+        (memory::COUNTERS, 1, "counters"),
+        (memory::TOKENS, 2, "tokens"),
+        (memory::TOKEN_BY_LEDGER, 3, "token by ledger"),
+        (memory::POOLS, 4, "pools"),
+        (memory::POOL_BY_KEY, 5, "pool by key"),
+        (memory::TICKS, 6, "ticks"),
+        (memory::BITMAP, 7, "bitmap"),
+        (memory::POSITIONS, 8, "positions"),
+        (memory::BALANCES, 9, "balances"),
+        (memory::PROTOCOL_FEES, 10, "protocol fees"),
+        (memory::TRANSFERS, 11, "transfers"),
+        (memory::TRANSFERS_BY_OWNER, 12, "transfers by owner"),
+        (memory::EVENTS_INDEX, 13, "event log"),
+        (memory::EVENTS_DATA, 14, "event log"),
+        (memory::POSITIONS_BY_OWNER, 15, "positions by owner"),
+    ]
+}
+
+/// The bytes of every memory the manager hands out, by id.
+fn memory_contents(manager: &MemoryManager<VectorMemory>) -> Vec<Vec<u8>> {
+    (0..u8::MAX)
+        .map(|id| {
+            let memory = manager.get(MemoryId::new(id));
+            let mut bytes = vec![0; memory.size() as usize * 65_536];
+            memory.read(0, &mut bytes);
+            bytes
+        })
+        .collect()
+}
+
+#[test]
+fn hardening_48_each_memory_id_holds_one_structure_and_none_is_reused() {
+    let listed = memory_ids();
+    for (id, number, name) in listed {
+        assert_eq!(id, MemoryId::new(number), "{name}");
+    }
+    let numbers: BTreeSet<u8> = listed.iter().map(|(_, number, _)| *number).collect();
+    assert_eq!(numbers.len(), listed.len(), "an id is listed twice");
+
+    // Opening the state sets up exactly the listed memories.
+    let manager = MemoryManager::init(VectorMemory::default());
+    let mut store = StableStore::init(&manager);
+    let mut log = crate::event_log::EventLog::init(&manager);
+    let opened: BTreeSet<u8> = (0..u8::MAX)
+        .filter(|id| manager.get(MemoryId::new(*id)).size() > 0)
+        .collect();
+    assert_eq!(opened, numbers);
+
+    // A row written into one structure changes only that structure's memories.
+    let mut owners: Vec<(u8, &str)> = Vec::new();
+    let mut before = memory_contents(&manager);
+    let mut changed = |name: &'static str| {
+        let after = memory_contents(&manager);
+        for (id, (old, new)) in before.iter().zip(&after).enumerate() {
+            if old != new {
+                owners.push((u8::try_from(id).unwrap(), name));
+            }
+        }
+        before = after;
+    };
+    let owner = account(Principal::from_slice(&[7; 10]), 0);
+    store.config.set(CellRow::new(Config {
+        layout_version: 9,
+        ..Config::default()
+    }));
+    changed("config");
+    store.counters.set(CellRow::new(StoredCounters {
+        tip: [9; 32],
+        ..StoredCounters::default()
+    }));
+    changed("counters");
+    store.tokens.insert(0, StoredToken(token(owner.owner)));
+    changed("tokens");
+    store.token_by_ledger.insert([1; 30], 0);
+    changed("token by ledger");
+    store.pools.insert(0, StoredPool(pool(0, 1)));
+    changed("pools");
+    store.pool_by_key.insert([1; 12], 0);
+    changed("pool by key");
+    store.ticks.insert([1; 8], StoredTick(tick_info(5)));
+    changed("ticks");
+    store.bitmap.insert([1; 6], [1; 32]);
+    changed("bitmap");
+    store.positions.insert(0, StoredPosition(position(owner)));
+    changed("positions");
+    store.balances.insert([1; 66], 5);
+    changed("balances");
+    store.protocol_fees.insert(0, 5);
+    changed("protocol fees");
+    store
+        .transfers
+        .insert(0, StoredTransfer(transfer(0, Owner::Protocol)));
+    changed("transfers");
+    store.transfers_by_owner.insert([1; 70], ());
+    changed("transfers by owner");
+    log.append(&vec![1, 2, 3]).unwrap();
+    changed("event log");
+    store.positions_by_owner.insert([1; 70], ());
+    changed("positions by owner");
+
+    owners.sort();
+    let expected: Vec<(u8, &str)> = listed
+        .iter()
+        .map(|(_, number, name)| (*number, *name))
+        .collect();
+    assert_eq!(owners, expected);
 }

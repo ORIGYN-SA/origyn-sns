@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use ic_stable_structures::VectorMemory;
+use swapic_dex_core::store::StoreMut;
+
 use alloy_primitives::U256;
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister::get_balances::BalanceCursor;
@@ -17,8 +20,8 @@ use swapic_dex_core::types::{Account, EventId, PoolId, TickInfo, TokenId, Transf
 use super::*;
 use crate::state::config::default_limits;
 use crate::testing::{
-    add_pool, add_token, init_args, installed_state, ledger, user, TestEnv, TestState, GOVERNANCE,
-    GUARDIANS, START,
+    add_pool, add_token, init_args, installed_state, ledger, reads_of, state_on, user, TestEnv,
+    TestState, GOVERNANCE, GUARDIANS, START,
 };
 use crate::wire::{account_to_wire, limits_to_wire};
 
@@ -733,6 +736,29 @@ fn an_event_page_stops_before_its_views_pass_the_byte_cap() {
 }
 
 #[test]
+fn hardening_47_a_page_that_starts_past_the_log_is_empty() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    add_token(&mut state, &env, ledger(1));
+    let log_length = state.log.len();
+    assert_eq!(log_length, 2);
+    for start in [log_length, log_length + 1, 1 << 32, u64::MAX - 1, u64::MAX] {
+        let args = GetEventsArgs {
+            start,
+            length: u32::MAX,
+        };
+        let page = events_page(&state, &args);
+        assert!(page.events.is_empty(), "start {start}");
+        assert_eq!(page.log_length, log_length);
+        let page = event_bytes_page(&state, &env, &args);
+        assert!(page.blocks.is_empty(), "start {start}");
+        assert_eq!((page.start, page.log_length), (start, log_length));
+        assert_eq!(page.tip_hash, state.store.tip().to_vec());
+        assert!(state.log.page(start, usize::MAX, usize::MAX).is_empty());
+    }
+}
+
+#[test]
 fn the_candid_size_of_a_value_leaves_out_its_type_table() {
     assert_eq!(candid_size(&42u64), 8);
     assert_eq!(candid_size(&"abc".to_string()), 4);
@@ -784,4 +810,193 @@ fn the_installed_fee_tiers_show_as_the_install_argument_gave_them() {
         }
     );
     assert_eq!(state.store.pool(PoolId(0)), None);
+}
+
+/// An installed state stored in `memory`, with tokens of ledgers 1 and 2.
+fn installed_on(memory: &VectorMemory, env: &TestEnv) -> (TestState, TokenId, TokenId) {
+    let mut state = state_on(memory);
+    crate::lifecycle::install(&mut state, env, crate::lifecycle::Args::Init(init_args())).unwrap();
+    let token0 = add_token(&mut state, env, ledger(1));
+    let token1 = add_token(&mut state, env, ledger(2));
+    (state, token0, token1)
+}
+
+/// The owner the range queries ask about.
+const OWNER: Principal = user(0x80);
+
+/// Other principal number `i`, 29 bytes like `OWNER`: the even ones sort before it, the odd
+/// ones after it.
+fn other(i: u32) -> Principal {
+    let mut bytes = [if i.is_multiple_of(2) { 0x10 } else { 0xF0 }; 29];
+    bytes[1..5].copy_from_slice(&i.to_be_bytes());
+    Principal::from_slice(&bytes)
+}
+
+/// Rows of others, on both sides of the rows a range query asks about: first a few, then ten
+/// times as many.
+const FEW: u32 = 1_000;
+const MANY: u32 = 10_000;
+
+/// Checks that a query costs about the same among many rows of others as among few. A query
+/// that went through the rows of others would read each of them, so ten times the rows would
+/// cost about ten times the reads; a query that walks its own key range only reads a few more
+/// tree nodes on the way down, and stays under twice the reads.
+fn assert_reads_only_its_range(reads: impl Fn(u32) -> u64) {
+    let (few, many) = (reads(FEW), reads(MANY));
+    assert!(
+        few > 0 && many < 2 * few,
+        "{few} reads among {FEW} rows of others, {many} among {MANY}"
+    );
+}
+
+#[test]
+fn finding_16_queries_touch_only_own_range_balances_of_one_owner() {
+    let reads = |others: u32| {
+        let env = TestEnv::new();
+        let memory = VectorMemory::default();
+        let (mut state, token0, token1) = installed_on(&memory, &env);
+        for i in 0..others {
+            state
+                .store
+                .write_balance(Account::new(other(i), None), token0, 1);
+        }
+        for subaccount in [None, Some([3; 32])] {
+            for token in [token0, token1] {
+                let account = Account::new(OWNER, subaccount);
+                state.store.write_balance(account, token, 5);
+            }
+        }
+        let args = GetBalancesArgs {
+            owner: OWNER,
+            start_after: None,
+            limit: None,
+        };
+        reads_of(&memory, |state| {
+            assert_eq!(balances_page(state, &args).len(), 4);
+        })
+    };
+    assert_reads_only_its_range(reads);
+}
+
+#[test]
+fn finding_16_queries_touch_only_own_range_ticks_of_one_pool() {
+    let reads = |others: u32| {
+        let env = TestEnv::new();
+        let memory = VectorMemory::default();
+        let (mut state, token0, token1) = installed_on(&memory, &env);
+        let below = add_pool(&mut state, &env, (token0, token1), 500, 10);
+        let asked = add_pool(&mut state, &env, (token0, token1), 3_000, 60);
+        let above = add_pool(&mut state, &env, (token0, token1), 10_000, 200);
+        for i in 0..others {
+            let pool = if i.is_multiple_of(2) { below } else { above };
+            let tick = i32::try_from(i).unwrap();
+            state.store.write_tick(pool, tick, Some(tick_info(1, 1)));
+        }
+        for tick in [-120, -60, 60, 120] {
+            state.store.write_tick(asked, tick, Some(tick_info(5, -5)));
+        }
+        let args = GetTicksArgs {
+            pool: wire_pool(3_000),
+            start_after: None,
+            limit: None,
+        };
+        reads_of(&memory, |state| {
+            assert_eq!(ticks_page(state, &args).len(), 4);
+        })
+    };
+    assert_reads_only_its_range(reads);
+}
+
+#[test]
+fn finding_16_queries_touch_only_own_range_transfers_of_one_owner() {
+    let reads = |others: u32| {
+        let env = TestEnv::new();
+        let memory = VectorMemory::default();
+        let (mut state, token0, _) = installed_on(&memory, &env);
+        let others = u64::from(others);
+        for i in 0..others {
+            let owner = Owner::Account(Account::new(other(i as u32), None));
+            let id = TransferId(i);
+            state
+                .store
+                .write_transfer(id, Some(transfer(id, token0, owner)));
+        }
+        for i in 0..3 {
+            let owner = Owner::Account(Account::new(OWNER, Some([i as u8; 32])));
+            let id = TransferId(others + i);
+            state
+                .store
+                .write_transfer(id, Some(transfer(id, token0, owner)));
+        }
+        let args = GetTransfersArgs {
+            owner: Some(OWNER),
+            start_after: None,
+            limit: None,
+        };
+        reads_of(&memory, |state| {
+            assert_eq!(transfers_page(state, &args).len(), 3);
+        })
+    };
+    assert_reads_only_its_range(reads);
+}
+
+#[test]
+fn finding_16_queries_touch_only_own_range_positions_of_one_owner() {
+    let position = |owner: Principal| swapic_dex_core::types::PositionState {
+        owner: Account::new(owner, None),
+        pool: PoolId(0),
+        tick_lower: -60,
+        tick_upper: 60,
+        liquidity: 1,
+        fee_growth_inside0_last_x128: U256::ZERO,
+        fee_growth_inside1_last_x128: U256::ZERO,
+        tokens_owed0: 0,
+        tokens_owed1: 0,
+    };
+    let reads = |others: u32| {
+        let env = TestEnv::new();
+        let memory = VectorMemory::default();
+        let (mut state, _, _) = installed_on(&memory, &env);
+        let others = u64::from(others);
+        for i in 0..others {
+            let id = swapic_dex_core::types::PositionId(i);
+            state
+                .store
+                .write_position(id, Some(position(other(i as u32))));
+        }
+        for i in 0..3 {
+            let id = swapic_dex_core::types::PositionId(others + i);
+            state.store.write_position(id, Some(position(OWNER)));
+        }
+        reads_of(&memory, |state| {
+            let ids = state
+                .store
+                .position_ids_of(&Account::new(OWNER, None), None, 100);
+            assert_eq!(ids.len(), 3);
+        })
+    };
+    assert_reads_only_its_range(reads);
+}
+
+#[test]
+fn finding_16_queries_touch_only_own_range_tokens_after_one_token() {
+    let reads = |others: u32| {
+        let env = TestEnv::new();
+        let memory = VectorMemory::default();
+        let (mut state, _, _) = installed_on(&memory, &env);
+        for i in 0..others {
+            let id = TokenId(2 + i);
+            state
+                .store
+                .write_token(id, crate::testing::token_info(other(i)));
+        }
+        let args = GetTokensArgs {
+            start_after: Some(ledger(1)),
+            limit: Some(1),
+        };
+        reads_of(&memory, |state| {
+            assert_eq!(tokens_page(state, &args).len(), 1);
+        })
+    };
+    assert_reads_only_its_range(reads);
 }

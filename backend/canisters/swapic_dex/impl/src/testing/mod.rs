@@ -246,6 +246,57 @@ impl Memory for CappedMemory {
     }
 }
 
+/// In-memory stable memory that counts its reads, to show which rows a query touches.
+/// Clones share their bytes and their count.
+#[derive(Clone)]
+pub struct CountingMemory {
+    inner: VectorMemory,
+    reads: Rc<Cell<u64>>,
+}
+
+impl CountingMemory {
+    /// Counts the reads of `memory`, whose bytes it shares.
+    pub fn over(memory: &VectorMemory) -> Self {
+        Self {
+            inner: memory.clone(),
+            reads: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn reads(&self) -> u64 {
+        self.reads.get()
+    }
+}
+
+impl Memory for CountingMemory {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn grow(&self, pages: u64) -> i64 {
+        self.inner.grow(pages)
+    }
+
+    fn read(&self, offset: u64, dst: &mut [u8]) {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read(offset, dst);
+    }
+
+    fn write(&self, offset: u64, src: &[u8]) {
+        self.inner.write(offset, src);
+    }
+}
+
+/// The reads of stable memory that `query` makes on the state stored in `memory`, opened the
+/// way an upgraded canister opens it.
+pub fn reads_of(memory: &VectorMemory, query: impl FnOnce(&State<CountingMemory>)) -> u64 {
+    let counting = CountingMemory::over(memory);
+    let state = State::init(&MemoryManager::init(counting.clone()));
+    let opened = counting.reads();
+    query(&state);
+    counting.reads() - opened
+}
+
 /// A scripted IC. Clones share the same state, so a task can hold one.
 #[derive(Clone)]
 pub struct TestEnv(Rc<EnvState>);
