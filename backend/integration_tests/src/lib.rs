@@ -8,6 +8,7 @@ pub mod origyn_nft_test_env;
 pub mod sns_neuron_controller_suite;
 pub mod sns_rewards_suite;
 pub mod sns_test_env;
+pub mod swapic_dex_suite;
 pub mod test_env;
 pub mod utils;
 pub mod wasms;
