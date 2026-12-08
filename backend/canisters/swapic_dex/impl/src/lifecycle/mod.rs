@@ -16,8 +16,8 @@ pub use swapic_dex_api_canister::Args;
 
 use crate::env::Env;
 use crate::state::config::{
-    check_fee_tiers, check_guardians, check_limits, default_limits, FeeTierListError,
-    GuardianListError, LimitError, LAYOUT_VERSION,
+    check_commit_hash, check_fee_tiers, check_guardians, check_limits, default_limits,
+    CommitHashTooLong, FeeTierListError, GuardianListError, LimitError, LAYOUT_VERSION,
 };
 use crate::state::{CommitError, State};
 use crate::wire::{build_version_from_wire, fee_tier_from_wire, limits_from_wire, FeeTierError};
@@ -31,6 +31,7 @@ pub enum InstallError {
     GovernanceNotOrigyn {
         given: Principal,
     },
+    CommitHash(CommitHashTooLong),
     FeeTier(FeeTierError),
     FeeTiers(FeeTierListError),
     Guardians(GuardianListError),
@@ -51,6 +52,7 @@ pub enum UpgradeError {
     UnknownLayout {
         found: Option<u32>,
     },
+    CommitHash(CommitHashTooLong),
     /// This version has no journal to resolve, so it refuses every resolution.
     TransferResolutionUnsupported {
         count: usize,
@@ -76,6 +78,7 @@ pub fn install<M: Memory>(
             given: args.sns_governance,
         });
     }
+    check_commit_hash(&args.commit_hash).map_err(InstallError::CommitHash)?;
     let fee_tiers = args
         .fee_tiers
         .iter()
@@ -123,6 +126,7 @@ pub fn upgrade<M: Memory>(
     if found != Some(LAYOUT_VERSION) {
         return Err(UpgradeError::UnknownLayout { found });
     }
+    check_commit_hash(&args.commit_hash).map_err(UpgradeError::CommitHash)?;
     let config = state.store.config();
     let resolutions = args.resolve_transfers.as_deref().unwrap_or_default();
     if !resolutions.is_empty() {

@@ -1,5 +1,8 @@
 //! The rules on settings that install and the governance actions share: the stored layout,
-//! the default limits and their ranges, and the checks on fee tiers and guardians.
+//! the default limits and their ranges, and the checks on fee tiers, guardians and the commit
+//! hash. The caps on lists and text keep every `Installed` and `Upgraded` event small: a
+//! page of events always holds its first event, so one huge event would block every page
+//! that starts at it.
 
 use std::collections::BTreeSet;
 
@@ -11,6 +14,13 @@ pub const LAYOUT_VERSION: u32 = 1;
 
 /// The most guardian keys.
 pub const MAX_GUARDIANS: usize = 3;
+
+/// The most fee tiers.
+pub const MAX_FEE_TIERS: usize = 16;
+
+/// The longest commit hash an install or upgrade records, in bytes: a SHA-256 git hash in
+/// hex.
+pub const MAX_COMMIT_HASH_BYTES: usize = 64;
 
 /// The page size of a listing that names no limit.
 pub const DEFAULT_PAGE_LIMIT: u32 = 100;
@@ -100,16 +110,22 @@ pub fn check_limits(limits: &Limits) -> Result<(), LimitError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeeTierListError {
     Empty,
+    TooMany {
+        count: usize,
+    },
     /// Two tiers with the same fee would make a pool key name two tick spacings.
     RepeatedFee {
         pips: u32,
     },
 }
 
-/// Checks the fee tiers of an install: at least one, each fee once.
+/// Checks the fee tiers of an install: at least one, at most `MAX_FEE_TIERS`, each fee once.
 pub fn check_fee_tiers(tiers: &[FeeTier]) -> Result<(), FeeTierListError> {
     if tiers.is_empty() {
         return Err(FeeTierListError::Empty);
+    }
+    if tiers.len() > MAX_FEE_TIERS {
+        return Err(FeeTierListError::TooMany { count: tiers.len() });
     }
     let mut seen = BTreeSet::new();
     match tiers.iter().find(|tier| !seen.insert(tier.fee)) {
@@ -117,6 +133,20 @@ pub fn check_fee_tiers(tiers: &[FeeTier]) -> Result<(), FeeTierListError> {
             pips: tier.fee.pips(),
         }),
         None => Ok(()),
+    }
+}
+
+/// A commit hash longer than `MAX_COMMIT_HASH_BYTES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommitHashTooLong {
+    pub bytes: usize,
+}
+
+/// Checks the commit hash of an install or upgrade: at most `MAX_COMMIT_HASH_BYTES` bytes.
+pub fn check_commit_hash(commit_hash: &str) -> Result<(), CommitHashTooLong> {
+    match commit_hash.len() {
+        bytes if bytes > MAX_COMMIT_HASH_BYTES => Err(CommitHashTooLong { bytes }),
+        _ => Ok(()),
     }
 }
 

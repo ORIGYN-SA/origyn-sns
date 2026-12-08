@@ -125,6 +125,25 @@ fn fee_tiers_with_distinct_fees_pass() {
     );
 }
 
+/// `count` tiers with distinct fees: 1, 2, 3, ... pips, each with spacing 1.
+fn tiers(count: u32) -> Vec<FeeTier> {
+    (1..=count).map(|pips| tier(pips, 1)).collect()
+}
+
+#[test]
+fn up_to_sixteen_fee_tiers_pass_and_a_seventeenth_is_refused() {
+    assert_eq!(MAX_FEE_TIERS, 16);
+    assert_eq!(check_fee_tiers(&tiers(16)), Ok(()));
+    assert_eq!(
+        check_fee_tiers(&tiers(17)),
+        Err(FeeTierListError::TooMany { count: 17 })
+    );
+    assert_eq!(
+        check_fee_tiers(&tiers(1_000)),
+        Err(FeeTierListError::TooMany { count: 1_000 })
+    );
+}
+
 #[test]
 fn a_fee_given_twice_is_refused_even_with_another_spacing() {
     assert_eq!(
@@ -163,5 +182,30 @@ fn a_guardian_given_twice_is_refused() {
     assert_eq!(
         check_guardians(&[user(1), user(2), user(1)]),
         Err(GuardianListError::Repeated(user(1)))
+    );
+}
+
+#[test]
+fn a_commit_hash_of_up_to_64_bytes_passes() {
+    assert_eq!(MAX_COMMIT_HASH_BYTES, 64);
+    for hash in [String::new(), "a".repeat(40), "f".repeat(64)] {
+        assert_eq!(check_commit_hash(&hash), Ok(()), "{} bytes", hash.len());
+    }
+}
+
+#[test]
+fn a_commit_hash_over_64_bytes_is_refused_with_its_length() {
+    assert_eq!(
+        check_commit_hash(&"f".repeat(65)),
+        Err(CommitHashTooLong { bytes: 65 })
+    );
+    // The cap counts bytes, not characters: 33 two-byte characters are 66 bytes.
+    assert_eq!(
+        check_commit_hash(&"\u{e9}".repeat(33)),
+        Err(CommitHashTooLong { bytes: 66 })
+    );
+    assert_eq!(
+        check_commit_hash(&"x".repeat(400_000)),
+        Err(CommitHashTooLong { bytes: 400_000 })
     );
 }

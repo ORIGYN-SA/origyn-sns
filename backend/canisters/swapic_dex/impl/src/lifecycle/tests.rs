@@ -9,6 +9,7 @@ use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{BuildVersion, EventId, PauseState};
 
 use super::*;
+use crate::state::config::{MAX_COMMIT_HASH_BYTES, MAX_FEE_TIERS};
 use crate::state::storable::{decode_counters, StoredCountersRow};
 use crate::testing::{
     add_token, fresh_state, init_args, installed_state, ledger, state_on, user, TestEnv, TestState,
@@ -157,6 +158,56 @@ fn the_install_refuses_invalid_fee_tiers() {
             pips: 500
         }))
     );
+}
+
+#[test]
+fn the_install_takes_up_to_sixteen_fee_tiers() {
+    let with_tiers = |count: u32| swapic_dex_api_canister::InitArgs {
+        fee_tiers: (1..=count)
+            .map(|fee| FeeTier {
+                fee,
+                tick_spacing: 1,
+            })
+            .collect(),
+        ..init_args()
+    };
+    assert_eq!(MAX_FEE_TIERS, 16);
+    let env = TestEnv::new();
+    let mut state = fresh_state();
+    assert_eq!(
+        install(&mut state, &env, Args::Init(with_tiers(16))),
+        Ok(EventId(0))
+    );
+    assert_eq!(state.store.config().fee_tiers.len(), 16);
+    assert_eq!(
+        install_with(with_tiers(17)),
+        Err(InstallError::FeeTiers(FeeTierListError::TooMany {
+            count: 17
+        }))
+    );
+}
+
+#[test]
+fn the_install_takes_a_commit_hash_of_up_to_64_bytes() {
+    let with_hash = |commit_hash: String| swapic_dex_api_canister::InitArgs {
+        commit_hash,
+        ..init_args()
+    };
+    assert_eq!(MAX_COMMIT_HASH_BYTES, 64);
+    let env = TestEnv::new();
+    let mut state = fresh_state();
+    let hash = "f".repeat(64);
+    assert_eq!(
+        install(&mut state, &env, Args::Init(with_hash(hash.clone()))),
+        Ok(EventId(0))
+    );
+    assert_eq!(state.store.config().commit_hash, hash);
+    let mut state = fresh_state();
+    assert_eq!(
+        install(&mut state, &env, Args::Init(with_hash("f".repeat(65)))),
+        Err(InstallError::CommitHash(CommitHashTooLong { bytes: 65 }))
+    );
+    assert!(state.log.is_empty());
 }
 
 #[test]
@@ -381,6 +432,30 @@ fn an_upgrade_over_a_damaged_config_of_this_layout_is_a_bug() {
     let env = TestEnv::new();
     let (_, mut state) = reopened_with_config(&env, config_of_another_layout(LAYOUT_VERSION));
     let _ = upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1)));
+}
+
+#[test]
+fn an_upgrade_takes_a_commit_hash_of_up_to_64_bytes() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    let args = UpgradeArgs {
+        commit_hash: "f".repeat(65),
+        ..upgrade_args(2)
+    };
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(args)),
+        Err(UpgradeError::CommitHash(CommitHashTooLong { bytes: 65 }))
+    );
+    assert_eq!(state.log.len(), 1);
+    let args = UpgradeArgs {
+        commit_hash: "f".repeat(64),
+        ..upgrade_args(2)
+    };
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(args)),
+        Ok(EventId(1))
+    );
+    assert_eq!(state.store.config().commit_hash, "f".repeat(64));
 }
 
 #[test]
