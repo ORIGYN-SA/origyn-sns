@@ -8,8 +8,13 @@
 //! `tick_math_decimal.json` holds the reference values of v4's two TickMath ffi tests,
 //! computed with Python's decimal module at 100 digits.
 //!
-//! `deep_math_fixtures` runs the same checks on a larger set when the env var
-//! `SWAPIC_DEX_DEEP_FIXTURES` names its folder, and does nothing otherwise.
+//! `deep_math_fixtures` runs the same checks on a larger set from the same oracle. It is ignored
+//! by default and fails without its folder, so a green run never stands for a deep run:
+//!
+//! ```text
+//! SWAPIC_DEX_DEEP_FIXTURES=<folder> cargo test -p swapic_dex_core --release \
+//!     --test math_fixtures deep_math_fixtures -- --ignored
+//! ```
 
 use std::cell::Cell;
 use std::fs;
@@ -54,6 +59,7 @@ struct Meta {
 #[derive(Deserialize)]
 struct Group {
     meta: Meta,
+    inputs: Vec<String>,
     outputs: Vec<String>,
     rows: Vec<String>,
 }
@@ -398,8 +404,8 @@ fn compute(group: &str) -> fn(&[&str]) -> Vec<String> {
     }
 }
 
-/// Checks every row of one group file; returns the number of function results compared.
-fn check_group(dir: &Path, name: &str) -> usize {
+/// Checks every row of one group file; returns the number of rows and of results compared.
+fn check_group(dir: &Path, name: &str) -> (usize, usize) {
     let group: Group = read_json(&dir.join(format!("{name}.json")));
     assert_eq!(group.meta.group, name);
     assert_eq!(group.meta.source, SOURCE);
@@ -415,8 +421,19 @@ fn check_group(dir: &Path, name: &str) -> usize {
         let (inputs, outputs) = row.split_once('|').expect("a row is inputs|outputs");
         let inputs: Vec<&str> = inputs.split(' ').collect();
         let expected: Vec<&str> = outputs.split(' ').collect();
+        assert_eq!(
+            inputs.len(),
+            group.inputs.len(),
+            "{name} row {index}: inputs"
+        );
+        assert_eq!(
+            expected.len(),
+            group.outputs.len(),
+            "{name} row {index}: Uniswap's results"
+        );
         let got = ours(&inputs);
-        assert_eq!(expected.len(), group.outputs.len(), "{name} row {index}");
+        // One result per function on both sides, checked before `zip` could stop at the shorter.
+        assert_eq!(got.len(), expected.len(), "{name} row {index}: our results");
         for (column, (want, got)) in expected.iter().zip(&got).enumerate() {
             cases += 1;
             if want != got {
@@ -433,33 +450,38 @@ fn check_group(dir: &Path, name: &str) -> usize {
         failures.len(),
         failures.join("\n")
     );
-    cases
+    (group.rows.len(), cases)
 }
 
+/// One test per group file, with its exact size: the rows the oracle wrote and the functions
+/// each row checks. A row or a function missing on either side fails the count.
 macro_rules! fixture_tests {
-    ($($test:ident => $group:literal),* $(,)?) => {
+    ($($test:ident => $group:literal: $rows:literal rows of $columns:literal),* $(,)?) => {
         $(
             #[test]
             fn $test() {
-                assert!(check_group(&fixtures_dir(), $group) > 2_000);
+                assert_eq!(
+                    check_group(&fixtures_dir(), $group),
+                    ($rows, $rows * $columns)
+                );
             }
         )*
     };
 }
 
 fixture_tests! {
-    fixtures_mul_div => "mul_div",
-    fixtures_uint256_unary => "uint256_unary",
-    fixtures_signed_casts => "signed_casts",
-    fixtures_add_delta => "add_delta",
-    fixtures_tick => "tick",
-    fixtures_sqrt_price => "sqrt_price",
-    fixtures_next_sqrt_price => "next_sqrt_price",
-    fixtures_amount_deltas => "amount_deltas",
-    fixtures_swap_step => "swap_step",
-    fixtures_compress => "compress",
-    fixtures_flip_next => "flip_next",
-    fixtures_liquidity_amounts => "liquidity_amounts",
+    fixtures_mul_div => "mul_div": 2125 rows of 4,
+    fixtures_uint256_unary => "uint256_unary": 2518 rows of 6,
+    fixtures_signed_casts => "signed_casts": 2045 rows of 2,
+    fixtures_add_delta => "add_delta": 2054 rows of 1,
+    fixtures_tick => "tick": 2061 rows of 3,
+    fixtures_sqrt_price => "sqrt_price": 2036 rows of 1,
+    fixtures_next_sqrt_price => "next_sqrt_price": 2180 rows of 4,
+    fixtures_amount_deltas => "amount_deltas": 2036 rows of 5,
+    fixtures_swap_step => "swap_step": 2045 rows of 2,
+    fixtures_compress => "compress": 2065 rows of 2,
+    fixtures_flip_next => "flip_next": 2092 rows of 3,
+    fixtures_liquidity_amounts => "liquidity_amounts": 2216 rows of 6,
 }
 
 #[test]
@@ -488,16 +510,21 @@ fn fixtures_are_complete_and_small() {
     assert!(total <= MAX_FIXTURE_BYTES, "fixtures take {total} bytes");
 }
 
-/// The larger set named by `SWAPIC_DEX_DEEP_FIXTURES`, if any.
+/// The larger oracle set in the folder named by `SWAPIC_DEX_DEEP_FIXTURES`; see the module doc.
 #[test]
+#[ignore = "needs the deep oracle set: set SWAPIC_DEX_DEEP_FIXTURES to its folder and run with --ignored"]
 fn deep_math_fixtures() {
-    let Ok(dir) = std::env::var("SWAPIC_DEX_DEEP_FIXTURES") else {
-        return;
-    };
+    let dir = std::env::var("SWAPIC_DEX_DEEP_FIXTURES")
+        .expect("set SWAPIC_DEX_DEEP_FIXTURES to the folder of the deep oracle set");
     let dir = PathBuf::from(dir);
-    let cases: usize = GROUPS.iter().map(|name| check_group(&dir, name)).sum();
+    let mut cases = 0;
+    for name in GROUPS {
+        let (rows, group_cases) = check_group(&dir, name);
+        // The oracle's deep mode writes 5,000 random rows per group unless told otherwise.
+        assert!(rows > 5_000, "{name}: only {rows} rows, not a deep set");
+        cases += group_cases;
+    }
     println!("deep_math_fixtures: {cases} cases from {}", dir.display());
-    assert!(cases >= 100_000, "only {cases} cases");
 }
 
 // v4 TickMath.t.sol's two ffi tests, with the 100-digit references instead of decimal.js.
