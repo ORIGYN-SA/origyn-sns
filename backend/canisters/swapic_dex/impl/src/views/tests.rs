@@ -692,6 +692,46 @@ fn an_event_page_stops_before_it_passes_the_byte_cap() {
     assert_eq!(bytes.blocks.len(), 4);
 }
 
+/// Events whose views are about eight times their stored size: each holds a thousand transfer
+/// numbers, one byte each stored and eight each in candid.
+fn state_with_wide_events(env: &TestEnv) -> TestState {
+    let mut state = installed_state(env);
+    for _ in 0..3 {
+        let kind = EventKind::PullStarted {
+            transfers: vec![TransferId(1); 1_000],
+            funding_of: events::FundingOf::Swap,
+        };
+        commit_kind(&mut state, env, kind);
+    }
+    state
+}
+
+#[test]
+fn an_event_page_stops_before_its_views_pass_the_byte_cap() {
+    let env = TestEnv::new();
+    let state = state_with_wide_events(&env);
+    let stored: usize = (1..4)
+        .map(|id| state.log.get(EventId(id)).unwrap().len())
+        .sum();
+    // The three stored events fit the cap together.
+    assert_eq!(state.log.page(1, 100, stored).len(), 3);
+    let page = events_page_within(
+        &state,
+        &GetEventsArgs {
+            start: 1,
+            length: 100,
+        },
+        stored,
+    );
+    // The first view alone is larger than the cap and still comes; the second does not fit.
+    assert!(candid_size(&page.events[0]) > stored);
+    assert_eq!(
+        page.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(page.log_length, 4);
+}
+
 #[test]
 fn the_candid_size_of_a_value_leaves_out_its_type_table() {
     assert_eq!(candid_size(&42u64), 8);

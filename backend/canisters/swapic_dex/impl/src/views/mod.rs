@@ -237,14 +237,25 @@ fn events_limit(requested: u32, max_events_per_page: u32) -> usize {
 /// size). An event whose kind this version cannot decode shows its kind as `None`; one whose
 /// envelope does not decode also shows time 0 and the anonymous caller.
 pub fn events_page<M: Memory>(state: &State<M>, args: &GetEventsArgs) -> GetEventsResult {
+    events_page_within(state, args, PAGE_BYTE_CAP)
+}
+
+/// `events_page` with `byte_cap` in place of `PAGE_BYTE_CAP`. A view can be larger than the
+/// event it shows (a transfer number takes one byte stored and eight in candid), so the cap
+/// applies to the stored bytes and again to the views.
+fn events_page_within<M: Memory>(
+    state: &State<M>,
+    args: &GetEventsArgs,
+    byte_cap: usize,
+) -> GetEventsResult {
     let store = &state.store;
     let limit = events_limit(args.length, store.config().limits.max_events_per_page);
     let mut events = Vec::new();
     let mut size = 0usize;
-    for (id, bytes) in state.log.page(args.start, limit, PAGE_BYTE_CAP) {
+    for (id, bytes) in state.log.page(args.start, limit, byte_cap) {
         let view = event_view(id, &bytes, store);
         size = size.saturating_add(candid_size(&view));
-        if size > PAGE_BYTE_CAP && !events.is_empty() {
+        if size > byte_cap && !events.is_empty() {
             break;
         }
         events.push(view);

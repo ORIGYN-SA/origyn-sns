@@ -121,6 +121,18 @@ fn plain_value_replies_decode() {
 }
 
 #[test]
+fn a_standard_record_reads_back_as_written() {
+    let standards = vec![StandardRecord {
+        name: "ICRC-2".to_string(),
+        url: "https://github.com/dfinity/ICRC-1/tree/main/standards/ICRC-2".to_string(),
+    }];
+    assert_eq!(
+        value_outcome::<Vec<StandardRecord>>(&encode(&standards)),
+        LedgerOutcome::Ok(standards.clone())
+    );
+}
+
+#[test]
 fn an_unknown_field_of_a_standard_record_is_skipped() {
     #[derive(CandidType)]
     struct NewerRecord {
