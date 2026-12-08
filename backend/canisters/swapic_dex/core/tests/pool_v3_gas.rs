@@ -57,10 +57,20 @@ fn measured_swap(pool: &mut Engine, amount: u128) -> HopOutcome {
 }
 
 fn two_ranges_below(pool: &mut Engine) {
-    pool.mint(wallet(), START_TICK - 3 * SPACING, START_TICK - SPACING, E18)
-        .unwrap();
-    pool.mint(wallet(), START_TICK - 4 * SPACING, START_TICK - 2 * SPACING, E18)
-        .unwrap();
+    pool.mint(
+        wallet(),
+        START_TICK - 3 * SPACING,
+        START_TICK - SPACING,
+        E18,
+    )
+    .unwrap();
+    pool.mint(
+        wallet(),
+        START_TICK - 4 * SPACING,
+        START_TICK - 2 * SPACING,
+        E18,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -186,7 +196,11 @@ fn check_sides(range: (i32, i32), amounts: (u128, u128)) {
     let (lower, upper) = range;
     let expect0 = upper > START_TICK;
     let expect1 = lower <= START_TICK;
-    assert_eq!((amounts.0 > 0, amounts.1 > 0), (expect0, expect1), "{range:?}");
+    assert_eq!(
+        (amounts.0 > 0, amounts.1 > 0),
+        (expect0, expect1),
+        "{range:?}"
+    );
 }
 
 /// Runs `scenario` on every range, with the protocol fee off and on.
@@ -211,7 +225,10 @@ fn add_to_position_existing() {
         let first = pool.mint(wallet(), lower, upper, E18).unwrap();
         let second = pool.mint(wallet(), lower, upper, E18).unwrap();
         assert_eq!(second, first);
-        assert_eq!(pool.position(wallet(), lower, upper).unwrap().liquidity, expand(2));
+        assert_eq!(
+            pool.position(wallet(), lower, upper).unwrap().liquidity,
+            expand(2)
+        );
     });
 }
 
@@ -220,7 +237,10 @@ fn second_position_in_same_range() {
     each_range(|pool, (lower, upper)| {
         pool.mint(wallet(), lower, upper, E18).unwrap();
         pool.mint(other(), lower, upper, E18).unwrap();
-        assert_ne!(pool.id(wallet(), lower, upper), pool.id(other(), lower, upper));
+        assert_ne!(
+            pool.id(wallet(), lower, upper),
+            pool.id(other(), lower, upper)
+        );
         assert_eq!(pool.gross(lower), expand(2));
         assert_eq!(pool.gross(upper), expand(2));
     });
@@ -302,6 +322,9 @@ fn close_to_worst_case() {
         let owed = pool.position(wallet(), lower, upper).unwrap().tokens_owed0;
         assert!(owed > 0);
         assert_eq!(pool.collect(wallet(), lower, upper), Ok((owed, 0)));
-        assert_eq!(pool.position(wallet(), lower, upper).unwrap().tokens_owed0, 0);
+        assert_eq!(
+            pool.position(wallet(), lower, upper).unwrap().tokens_owed0,
+            0
+        );
     });
 }

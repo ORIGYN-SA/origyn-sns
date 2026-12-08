@@ -36,7 +36,9 @@ const FIXTURE: &str = include_str!("fixtures/pool/v4_pool.json");
 
 /// A fixture number: hex with a leading '-' when negative.
 fn number(text: &str) -> (bool, U256) {
-    let (negative, digits) = text.strip_prefix('-').map_or((false, text), |rest| (true, rest));
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
     (negative, U256::from_str_radix(digits, 16).unwrap())
 }
 
@@ -70,9 +72,15 @@ fn same_error(v4: &str, error: &PoolError) -> bool {
         "TickLowerOutOfBounds" | "TickUpperOutOfBounds" => {
             error == &PoolError::InvalidTicks(InvalidTicks::OutOfRange)
         }
-        "TickMisaligned" => matches!(error, PoolError::InvalidTicks(InvalidTicks::NotAligned { .. })),
+        "TickMisaligned" => matches!(
+            error,
+            PoolError::InvalidTicks(InvalidTicks::NotAligned { .. })
+        ),
         "TickLiquidityOverflow" => {
-            matches!(error, PoolError::Tick(TickError::TickLiquidityOverflow { .. }))
+            matches!(
+                error,
+                PoolError::Tick(TickError::TickLiquidityOverflow { .. })
+            )
         }
         "CannotUpdateEmptyPosition" => matches!(error, PoolError::PositionNotFound(_)),
         "SafeCastOverflow" => matches!(
@@ -110,7 +118,10 @@ fn tick_text(info: Option<TickInfo>) -> String {
 /// The digest of the oracle: the first 16 hex digits of the SHA-256 of the state text.
 fn digest(parts: &[String]) -> String {
     let hash = Sha256::digest(parts.join(" | ").as_bytes());
-    hash.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
+    hash.iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 struct Run {
@@ -137,9 +148,9 @@ impl Run {
         match self.positions.get(&key).copied() {
             Some(id) => self.engine.run(|ov| pool::modify_liquidity(ov, id, delta)),
             None if delta > 0 => {
-                let (id, result) = self.engine.run(|ov| {
-                    pool::open_position(ov, account(owner), pool, lower, upper, delta)
-                })?;
+                let (id, result) = self
+                    .engine
+                    .run(|ov| pool::open_position(ov, account(owner), pool, lower, upper, delta))?;
                 self.positions.insert(key, id);
                 Ok(result)
             }
@@ -177,7 +188,10 @@ impl Run {
                             | "TickUpperOutOfBounds"
                             | "TickMisaligned"
                     );
-                assert!(excused || same_error(&v4, &error), "{name}: ours {error:?}, v4 {v4}");
+                assert!(
+                    excused || same_error(&v4, &error),
+                    "{name}: ours {error:?}, v4 {v4}"
+                );
             }
             (ours, V4::Ok(values)) => panic!("{name}: ours {ours:?}, v4 {values:?}"),
             (ours, V4::Err(v4)) => panic!("{name}: ours {ours:?}, v4 {v4}"),
@@ -189,7 +203,9 @@ impl Run {
             .map_or("0 0 0".to_owned(), |held| {
                 format!(
                     "{} {} {}",
-                    held.liquidity, held.fee_growth_inside0_last_x128, held.fee_growth_inside1_last_x128
+                    held.liquidity,
+                    held.fee_growth_inside0_last_x128,
+                    held.fee_growth_inside1_last_x128
                 )
             });
         vec![
@@ -215,7 +231,11 @@ impl Run {
             (Ok(outcome), V4::Ok(values)) => {
                 let paid = -i128::try_from(outcome.amount_in).unwrap();
                 let got = i128::try_from(outcome.amount_out).unwrap();
-                let ours = if zero_for_one { [paid, got] } else { [got, paid] };
+                let ours = if zero_for_one {
+                    [paid, got]
+                } else {
+                    [got, paid]
+                };
                 assert_eq!(ours.to_vec(), values, "{name}");
             }
             (Err(error), V4::Err(v4)) => {
@@ -224,7 +244,8 @@ impl Run {
             (Ok(outcome), V4::Err(v4)) => {
                 let wide = 1u128 << 127;
                 assert!(
-                    v4 == "SafeCastOverflow" && (outcome.amount_in >= wide || outcome.amount_out >= wide),
+                    v4 == "SafeCastOverflow"
+                        && (outcome.amount_in >= wide || outcome.amount_out >= wide),
                     "{name}: ours {outcome:?}, v4 {v4}"
                 );
                 self.engine.store = before;
@@ -241,7 +262,11 @@ fn run_scenario(index: usize, scenario: &Value) -> usize {
     let price = number(scenario["price"].as_str().unwrap()).1;
     let engine = Engine::new(fee, spacing, price);
     let tick = scenario["tick"].as_str().unwrap();
-    assert_eq!(engine.state().tick, i32::try_from(signed_i128(tick)).unwrap(), "scenario {index}");
+    assert_eq!(
+        engine.state().tick,
+        i32::try_from(signed_i128(tick)).unwrap(),
+        "scenario {index}"
+    );
     let mut run = Run {
         engine,
         positions: BTreeMap::new(),

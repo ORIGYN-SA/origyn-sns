@@ -156,9 +156,7 @@ impl Engine {
         upper: i32,
         liquidity: u128,
     ) -> Result<(u128, u128), PoolError> {
-        let id = self
-            .id(owner, lower, upper)
-            .unwrap_or(PositionId(u64::MAX));
+        let id = self.id(owner, lower, upper).unwrap_or(PositionId(u64::MAX));
         let delta = -i128::try_from(liquidity).unwrap();
         let result = self.run(|ov| pool::modify_liquidity(ov, id, delta))?;
         Ok((result.amount0.unsigned_abs(), result.amount1.unsigned_abs()))
@@ -176,9 +174,7 @@ impl Engine {
         lower: i32,
         upper: i32,
     ) -> Result<(u128, u128), PoolError> {
-        let id = self
-            .id(owner, lower, upper)
-            .unwrap_or(PositionId(u64::MAX));
+        let id = self.id(owner, lower, upper).unwrap_or(PositionId(u64::MAX));
         self.run(|ov| pool::take_owed(ov, id))
     }
 
@@ -202,7 +198,15 @@ impl Engine {
     ) -> Result<HopOutcome, PoolError> {
         let mut ov = Overlay::new(&self.store);
         let mut budget = StepBudget::new(BUDGET);
-        pool::swap(&mut ov, self.pool, zero_for_one, amount, limit, self.divisor, &mut budget)
+        pool::swap(
+            &mut ov,
+            self.pool,
+            zero_for_one,
+            amount,
+            limit,
+            self.divisor,
+            &mut budget,
+        )
     }
 
     pub fn swap_exact0_for1(&mut self, amount: u128) -> HopOutcome {
@@ -218,7 +222,8 @@ impl Engine {
     }
 
     pub fn swap1_for_exact0(&mut self, amount: u128) -> HopOutcome {
-        self.swap(false, SwapAmount::ExactOut(amount), None).unwrap()
+        self.swap(false, SwapAmount::ExactOut(amount), None)
+            .unwrap()
     }
 
     /// v3's `swapToLowerPrice`: as much input as it takes to reach `price`.

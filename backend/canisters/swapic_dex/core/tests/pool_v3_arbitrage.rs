@@ -16,7 +16,9 @@ mod pool_support;
 use alloy_primitives::{aliases::U160, I256, U256, U512};
 use pool_support::engine::Engine;
 use pool_support::format::{format_price, format_token_amount};
-use pool_support::{encode_price_sqrt, encode_price_sqrt_wide, expand, isqrt, max_tick, min_tick, wallet, E18};
+use pool_support::{
+    encode_price_sqrt, encode_price_sqrt_wide, expand, isqrt, max_tick, min_tick, wallet, E18,
+};
 use serde_json::{json, Value};
 use swapic_dex_core::math::tick_math::{get_sqrt_price_at_tick, get_tick_at_sqrt_price};
 use swapic_dex_core::pool::SwapAmount;
@@ -114,11 +116,19 @@ struct Simulated {
     execution_price: U256,
 }
 
-fn simulate(pool: &Engine, zero_for_one: bool, amount: SwapAmount, limit: Option<U256>) -> Simulated {
+fn simulate(
+    pool: &Engine,
+    zero_for_one: bool,
+    amount: SwapAmount,
+    limit: Option<U256>,
+) -> Simulated {
     let outcome = pool
         .simulate(zero_for_one, amount, limit.map(U160::from))
         .unwrap();
-    let (paid, got) = (U256::from(outcome.amount_in), U256::from(outcome.amount_out));
+    let (paid, got) = (
+        U256::from(outcome.amount_in),
+        U256::from(outcome.amount_out),
+    );
     if zero_for_one {
         Simulated {
             delta0: signed(outcome.amount_in),
@@ -140,7 +150,11 @@ fn value_token1(case: &Case, balance0: I256, balance1: I256) -> I256 {
     let price = U512::from(case.true_price);
     let magnitude: U512 = (price * price * U512::from(balance0.unsigned_abs())) >> 192;
     let value = I256::try_from(magnitude.to::<U256>()).unwrap();
-    let value = if balance0.is_negative() { -value } else { value };
+    let value = if balance0.is_negative() {
+        -value
+    } else {
+        value
+    };
     value + balance1
 }
 
@@ -176,15 +190,25 @@ fn not_sandwiched() {
 fn sandwiched_with_swap_to_execution_price_then_mint_max_liquidity_target_burn_max_liquidity() {
     for case in cases() {
         let mut pool = pool(&case);
-        let execution_price = simulate(&pool, true, SwapAmount::ExactIn(INPUT), None).execution_price;
+        let execution_price =
+            simulate(&pool, true, SwapAmount::ExactIn(INPUT), None).execution_price;
         let marginal = apply_sqrt_ratio_bips_hundredths_delta(execution_price, i64::from(FEE));
         let marginal_tick = get_tick_at_sqrt_price(U160::from(marginal)).unwrap();
         let first_tick_above = marginal_tick.div_euclid(SPACING) * SPACING
-            + if marginal_tick.rem_euclid(SPACING) == 0 { 0 } else { SPACING };
+            + if marginal_tick.rem_euclid(SPACING) == 0 {
+                0
+            } else {
+                SPACING
+            };
         let tick_after = first_tick_above - SPACING;
         let price_swap_start = U256::from(get_sqrt_price_at_tick(first_tick_above).unwrap());
 
-        let frontrun = simulate(&pool, true, SwapAmount::ExactIn(u128::MAX), Some(price_swap_start));
+        let frontrun = simulate(
+            &pool,
+            true,
+            SwapAmount::ExactIn(u128::MAX),
+            Some(price_swap_start),
+        );
         let mut balance0 = -frontrun.delta0;
         let mut balance1 = -frontrun.delta1;
         pool.swap_to_lower_price(U160::from(price_swap_start));
@@ -277,7 +301,12 @@ fn backrun_to_true_price_after_swap_only() {
 #[test]
 fn every_snapshot_entry_is_a_ported_case() {
     let snapshot: Value = serde_json::from_str(SNAPSHOT).unwrap();
-    let mut expected: Vec<String> = snapshot["entries"].as_object().unwrap().keys().cloned().collect();
+    let mut expected: Vec<String> = snapshot["entries"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
     expected.sort();
     let mut names: Vec<String> = Vec::new();
     for case in cases() {

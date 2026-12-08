@@ -120,7 +120,7 @@ impl From<Unexpected> for SwapFailure {
 }
 
 /// A hop's engine error as a route failure.
-fn hop_failure(error: PoolError, pool: PoolId) -> SwapFailure {
+pub(super) fn hop_failure(error: PoolError, pool: PoolId) -> SwapFailure {
     match error {
         PoolError::PriceLimitAlreadyExceeded { .. } | PoolError::PriceLimitOutOfBounds { .. } => {
             SwapFailure::NotEnoughLiquidity { pool }

@@ -21,7 +21,7 @@ use swapic_dex_core::ops::{
 use swapic_dex_core::pool::StepBudget;
 use swapic_dex_core::replay;
 use swapic_dex_core::route::{self, PathKey, RouteRequest, ValidatedRoute};
-use swapic_dex_core::store::{apply, MemStore, Overlay, Store};
+use swapic_dex_core::store::{apply, Changes, MemStore, Overlay, Store};
 use swapic_dex_core::types::{
     Account, Config, EventId, Fee, FeeTier, Limits, PoolId, PoolState, PositionId, TokenId,
     TransferId,
@@ -35,6 +35,7 @@ pub const TOKEN_FEE: u128 = 10;
 /// Steps for one swap call, and for one quote.
 pub const STEPS: u32 = 100_000;
 
+#[derive(Clone)]
 pub struct Dex {
     pub live: MemStore,
     pub events: Vec<Event>,
@@ -119,6 +120,12 @@ impl Dex {
         self.push(caller, kind, changes);
     }
 
+    /// Stores an event with exactly `changes`, then applies them: for states no operation
+    /// reaches in a test's time, such as a counter at its end.
+    pub fn record_changes(&mut self, caller: Principal, kind: EventKind, changes: Changes) {
+        self.push(caller, kind, changes);
+    }
+
     /// One call: runs `op` at the next commit. On success the event is stored and its rows
     /// applied; on failure nothing changes.
     pub fn call<T, E>(
@@ -134,7 +141,7 @@ impl Dex {
         Ok(out)
     }
 
-    fn push(&mut self, caller: Principal, kind: EventKind, changes: swapic_dex_core::store::Changes) {
+    fn push(&mut self, caller: Principal, kind: EventKind, changes: Changes) {
         let commit = self.next_commit();
         let event = Event {
             time: commit.now,
@@ -144,7 +151,11 @@ impl Dex {
             parent_hash: self.tip,
         };
         let bytes = events::encode(&event).unwrap();
-        assert_eq!(events::decode(&bytes).unwrap(), event, "an event must survive encoding");
+        assert_eq!(
+            events::decode(&bytes).unwrap(),
+            event,
+            "an event must survive encoding"
+        );
         apply(&mut self.live, &event.changes).unwrap();
         self.tip = events::hash(&bytes);
         self.events.push(event);
@@ -195,9 +206,15 @@ impl Dex {
         let commit = self.next_commit();
         let mut ov = Overlay::new(&self.live);
         let transfer = ov.alloc_transfer_id().unwrap();
-        let record =
-            TransferRecord::pull(transfer, token, account, amount, Purpose::Deposit, commit.now)
-                .unwrap();
+        let record = TransferRecord::pull(
+            transfer,
+            token,
+            account,
+            amount,
+            Purpose::Deposit,
+            commit.now,
+        )
+        .unwrap();
         ov.set_transfer(transfer, Some(record));
         let changes = ov.into_changes();
         let kind = EventKind::DepositStarted {
@@ -277,6 +294,19 @@ impl Dex {
         })
     }
 
+    /// A push the ledger executed: its record closes and its gross has left the DEX.
+    pub fn settle_push(&mut self, transfer: TransferId) {
+        let record = self.live.transfer(transfer).unwrap();
+        assert!(record.is_push());
+        let kind = EventKind::TransferSettled {
+            transfer,
+            block_index: u128::from(transfer.0) + 1_000,
+            duplicate: false,
+        };
+        self.record(dex_principal(), kind, |ov| ov.set_transfer(transfer, None));
+        *self.deposited.get_mut(&record.token).unwrap() -= record.gross;
+    }
+
     pub fn refund(
         &mut self,
         pull_event: EventId,
@@ -285,8 +315,7 @@ impl Dex {
         credited: &[Pulled],
     ) -> Result<FundingRefund, FundingFailure> {
         self.call(dex_principal(), |ov, commit| {
-            let refund =
-                ops::refund_funding(ov, pull_event, funding_of, reason, credited, commit)?;
+            let refund = ops::refund_funding(ov, pull_event, funding_of, reason, credited, commit)?;
             Ok((refund.kind(), refund))
         })
     }
@@ -323,8 +352,14 @@ impl Dex {
         amount0: u128,
         amount1: u128,
     ) -> LiquidityAdded {
-        self.open(owner, pool, range, desired(amount0, amount1), Source::DexBalance)
-            .unwrap()
+        self.open(
+            owner,
+            pool,
+            range,
+            desired(amount0, amount1),
+            Source::DexBalance,
+        )
+        .unwrap()
     }
 
     pub fn add(
@@ -347,10 +382,16 @@ impl Dex {
         })
     }
 
-    pub fn remove(&mut self, args: RemoveLiquidityArgs) -> Result<LiquidityRemoved, LiquidityFailure> {
+    pub fn remove(
+        &mut self,
+        args: RemoveLiquidityArgs,
+    ) -> Result<LiquidityRemoved, LiquidityFailure> {
         self.call(args.caller, |ov, commit| {
             let removed = ops::remove_liquidity(ov, &args, commit)?;
-            Ok((EventKind::LiquidityRemoved(Box::new(removed.clone())), removed))
+            Ok((
+                EventKind::LiquidityRemoved(Box::new(removed.clone())),
+                removed,
+            ))
         })
     }
 
@@ -376,7 +417,10 @@ impl Dex {
     pub fn collect(&mut self, args: CollectFeesArgs) -> Result<FeesCollected, LiquidityFailure> {
         self.call(args.caller, |ov, commit| {
             let collected = ops::collect_fees(ov, &args, commit)?;
-            Ok((EventKind::FeesCollected(Box::new(collected.clone())), collected))
+            Ok((
+                EventKind::FeesCollected(Box::new(collected.clone())),
+                collected,
+            ))
         })
     }
 
@@ -384,11 +428,7 @@ impl Dex {
         route::validate(request, &self.live).unwrap()
     }
 
-    pub fn swap(
-        &mut self,
-        request: &RouteRequest,
-        args: SwapArgs,
-    ) -> Result<Swapped, SwapFailure> {
+    pub fn swap(&mut self, request: &RouteRequest, args: SwapArgs) -> Result<Swapped, SwapFailure> {
         let route = self.route(request);
         self.call(args.from.owner, |ov, commit| {
             let swapped = ops::swap(ov, &route, &args, commit)?;

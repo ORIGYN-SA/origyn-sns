@@ -50,10 +50,6 @@ impl StepBudget {
         self.used
     }
 
-    pub fn remaining(&self) -> u32 {
-        self.limit.saturating_sub(self.used)
-    }
-
     /// Takes one unit; false when none is left.
     fn charge(&mut self) -> bool {
         if self.used < self.limit {

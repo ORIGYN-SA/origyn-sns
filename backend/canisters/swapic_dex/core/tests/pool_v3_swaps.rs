@@ -56,7 +56,11 @@ fn v4_swap(v4: &Value, pool: usize, case: usize) -> Option<(String, U256, U256)>
     if pool == V4_CANNOT_BUILD {
         return None;
     }
-    let index = if pool > V4_CANNOT_BUILD { pool - 1 } else { pool };
+    let index = if pool > V4_CANNOT_BUILD {
+        pool - 1
+    } else {
+        pool
+    };
     let line = v4["v3_swaps"][index * 16 + case].as_str().unwrap();
     let mut parts = line.split('|');
     assert_eq!(parts.next(), Some(format!("{pool} {case}").as_str()));
@@ -80,7 +84,9 @@ fn one_step_fee_growth(amount: u128, fee: u32, liquidity: u128) -> U256 {
 
 /// A v4 amount: hex with a leading '-' when negative.
 fn v4_amount(text: &str) -> I256 {
-    let (negative, digits) = text.strip_prefix('-').map_or((false, text), |rest| (true, rest));
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
     let magnitude = I256::try_from(U256::from_str_radix(digits, 16).unwrap()).unwrap();
     if negative {
         -magnitude
@@ -119,7 +125,9 @@ enum SwapCase {
 /// v3's `swapCaseToDescription`.
 fn description(case: SwapCase) -> String {
     let clause = |limit: Option<U256>| {
-        limit.map_or(String::new(), |limit| format!(" to price {}", format_price(limit)))
+        limit.map_or(String::new(), |limit| {
+            format!(" to price {}", format_price(limit))
+        })
     };
     let amount = |amount: u128| format_token_amount(I256::try_from(amount).unwrap());
     match case {
@@ -127,22 +135,38 @@ fn description(case: SwapCase) -> String {
             zero_for_one: true,
             amount: value,
             limit,
-        } => format!("swap exactly {} token0 for token1{}", amount(value), clause(limit)),
+        } => format!(
+            "swap exactly {} token0 for token1{}",
+            amount(value),
+            clause(limit)
+        ),
         SwapCase::ExactIn {
             zero_for_one: false,
             amount: value,
             limit,
-        } => format!("swap exactly {} token1 for token0{}", amount(value), clause(limit)),
+        } => format!(
+            "swap exactly {} token1 for token0{}",
+            amount(value),
+            clause(limit)
+        ),
         SwapCase::ExactOut {
             zero_for_one: true,
             amount: value,
             limit,
-        } => format!("swap token0 for exactly {} token1{}", amount(value), clause(limit)),
+        } => format!(
+            "swap token0 for exactly {} token1{}",
+            amount(value),
+            clause(limit)
+        ),
         SwapCase::ExactOut {
             zero_for_one: false,
             amount: value,
             limit,
-        } => format!("swap token1 for exactly {} token0{}", amount(value), clause(limit)),
+        } => format!(
+            "swap token1 for exactly {} token0{}",
+            amount(value),
+            clause(limit)
+        ),
         SwapCase::ToPrice {
             zero_for_one: true,
             limit,
@@ -360,7 +384,8 @@ fn check_swap(case: &PoolCase, swap: SwapCase, snapshot: &Value, v4: Option<(Str
             assert!(
                 matches!(
                     error,
-                    PoolError::PriceLimitAlreadyExceeded { .. } | PoolError::PriceLimitOutOfBounds { .. }
+                    PoolError::PriceLimitAlreadyExceeded { .. }
+                        | PoolError::PriceLimitOutOfBounds { .. }
                 ),
                 "{name}: {error:?}"
             );
@@ -368,15 +393,27 @@ fn check_swap(case: &PoolCase, swap: SwapCase, snapshot: &Value, v4: Option<(Str
             if let Some((v4_result, ..)) = &v4 {
                 assert_eq!(v4_result, "!PriceLimitAlreadyExceeded", "{name}");
             }
-            assert_eq!(text(entry, "poolBalance0"), before.reserve0.to_string(), "{name}");
-            assert_eq!(text(entry, "poolBalance1"), before.reserve1.to_string(), "{name}");
+            assert_eq!(
+                text(entry, "poolBalance0"),
+                before.reserve0.to_string(),
+                "{name}"
+            );
+            assert_eq!(
+                text(entry, "poolBalance1"),
+                before.reserve1.to_string(),
+                "{name}"
+            );
             assert!(swapic_dex_core::replay::diff(&store_before, &pool.store).is_empty());
         }
         Ok(outcome) => {
             let after = pool.state();
             let delta0 = signed(after.reserve0, before.reserve0);
             let delta1 = signed(after.reserve1, before.reserve1);
-            let (paid, got) = if zero_for_one { (delta0, -delta1) } else { (delta1, -delta0) };
+            let (paid, got) = if zero_for_one {
+                (delta0, -delta1)
+            } else {
+                (delta1, -delta0)
+            };
             assert_eq!(paid, I256::try_from(outcome.amount_in).unwrap(), "{name}");
             assert_eq!(got, I256::try_from(outcome.amount_out).unwrap(), "{name}");
             let splits = V4_FEE_SPLIT.contains(&name.as_str());
@@ -399,8 +436,14 @@ fn check_swap(case: &PoolCase, swap: SwapCase, snapshot: &Value, v4: Option<(Str
                 }
                 None => (after.fee_growth_global0_x128, after.fee_growth_global1_x128),
             };
-            assert_eq!(after.fee_growth_global0_x128, v4_growth0, "{name}: v4 fee growth 0");
-            assert_eq!(after.fee_growth_global1_x128, v4_growth1, "{name}: v4 fee growth 1");
+            assert_eq!(
+                after.fee_growth_global0_x128, v4_growth0,
+                "{name}: v4 fee growth 0"
+            );
+            assert_eq!(
+                after.fee_growth_global1_x128, v4_growth1,
+                "{name}: v4 fee growth 1"
+            );
             let v3_growth = [
                 text(entry, "feeGrowthGlobal0X128Delta"),
                 text(entry, "feeGrowthGlobal1X128Delta"),

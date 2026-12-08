@@ -186,9 +186,15 @@ fn test_get_tick_liquidity() {
     let mut pool = default_pool();
     pool.mint(wallet(), -60, 60, expand(10)).unwrap();
     let lower = pool.tick(-60).unwrap();
-    assert_eq!((lower.liquidity_gross, lower.liquidity_net), (expand(10), 10 * E18 as i128));
+    assert_eq!(
+        (lower.liquidity_gross, lower.liquidity_net),
+        (expand(10), 10 * E18 as i128)
+    );
     let upper = pool.tick(60).unwrap();
-    assert_eq!((upper.liquidity_gross, upper.liquidity_net), (expand(10), -10 * E18 as i128));
+    assert_eq!(
+        (upper.liquidity_gross, upper.liquidity_net),
+        (expand(10), -10 * E18 as i128)
+    );
 }
 
 #[test]
@@ -464,7 +470,10 @@ fn test_add_liquidity_second_addition_same_range_gas() {
     let second = pool.mint(wallet(), -300, -180, E18).unwrap();
     assert_eq!(first, second);
     assert_eq!(first.0, 0);
-    assert_eq!(pool.position(wallet(), -300, -180).unwrap().liquidity, expand(2));
+    assert_eq!(
+        pool.position(wallet(), -300, -180).unwrap().liquidity,
+        expand(2)
+    );
 }
 
 #[test]
@@ -482,7 +491,10 @@ fn test_remove_liquidity_some_liquidity_remains_gas() {
     let mut pool = manager_pool();
     pool.mint(wallet(), -300, -180, E18).unwrap();
     pool.burn(wallet(), -300, -180, E18 / 2).unwrap();
-    assert_eq!(pool.position(wallet(), -300, -180).unwrap().liquidity, E18 / 2);
+    assert_eq!(
+        pool.position(wallet(), -300, -180).unwrap().liquidity,
+        E18 / 2
+    );
     assert_eq!((pool.gross(-300), pool.gross(-180)), (E18 / 2, E18 / 2));
     pool.check();
 }
@@ -541,7 +553,12 @@ fn test_swap_against_liquidity_gas() {
 
 /// The same swap with the protocol fee off and at `divisor`: the trader's amounts are the
 /// same, and the protocol share is booked in the input token only.
-fn protocol_fee_swap(divisor: u8, zero_for_one: bool, amount: SwapAmount, price_limit: Option<U160>) {
+fn protocol_fee_swap(
+    divisor: u8,
+    zero_for_one: bool,
+    amount: SwapAmount,
+    price_limit: Option<U160>,
+) {
     let mut off = manager_pool();
     let mut on = manager_pool();
     on.divisor = divisor;
@@ -549,7 +566,10 @@ fn protocol_fee_swap(divisor: u8, zero_for_one: bool, amount: SwapAmount, price_
     let on_outcome = on.swap(zero_for_one, amount, price_limit).unwrap();
     assert_eq!(on_outcome.amount_in, off_outcome.amount_in);
     assert_eq!(on_outcome.amount_out, off_outcome.amount_out);
-    assert_eq!(on_outcome.lp_fee + on_outcome.protocol_fee, off_outcome.lp_fee);
+    assert_eq!(
+        on_outcome.lp_fee + on_outcome.protocol_fee,
+        off_outcome.lp_fee
+    );
     let (fees_in, fees_out) = if zero_for_one {
         on.protocol_fees()
     } else {
@@ -795,7 +815,12 @@ proptest! {
 fn test_ffi_add_liqudity_weird_pool_0_returns_correct_liquidity_delta() {
     let spacing = TickSpacing::MAX;
     let mut pool = Engine::new(500, spacing, price_1_1());
-    check_reference(&mut pool, spacing * -9, spacing * 4, 16_787_899_214_600_939_458);
+    check_reference(
+        &mut pool,
+        spacing * -9,
+        spacing * 4,
+        16_787_899_214_600_939_458,
+    );
 }
 
 #[test]
@@ -837,7 +862,10 @@ fn test_modify_liquidity_same_position_with_salt_is_updated() {
     let first = open(&mut pool, wallet(), E18);
     let salted = open(&mut pool, wallet(), E18);
     add(&mut pool, salted, E18);
-    assert_eq!((liquidity(&pool, first), liquidity(&pool, salted)), (E18, expand(2)));
+    assert_eq!(
+        (liquidity(&pool, first), liquidity(&pool, salted)),
+        (E18, expand(2))
+    );
     pool.check();
 }
 
@@ -849,7 +877,10 @@ fn test_modify_liquidity_same_ticks_with_different_salt_is_not_updated() {
     assert_ne!(salted, plain);
     assert_eq!(liquidity(&pool, salted), liquidity(&pool, plain));
     add(&mut pool, salted, E18);
-    assert_eq!((liquidity(&pool, salted), liquidity(&pool, plain)), (expand(2), E18));
+    assert_eq!(
+        (liquidity(&pool, salted), liquidity(&pool, plain)),
+        (expand(2), E18)
+    );
     assert_eq!(pool.gross(-120), expand(3));
 }
 
@@ -858,7 +889,10 @@ fn test_modify_liquidity_same_salt_different_liquidity_routers_do_not_edit_same_
     let mut pool = default_pool();
     let first = open(&mut pool, wallet(), E18);
     let second = open(&mut pool, account(2), expand(2));
-    assert_eq!((liquidity(&pool, first), liquidity(&pool, second)), (E18, expand(2)));
+    assert_eq!(
+        (liquidity(&pool, first), liquidity(&pool, second)),
+        (E18, expand(2))
+    );
     assert_eq!(pool.store.position(second).unwrap().owner, account(2));
 }
 
@@ -874,7 +908,10 @@ fn test_gas_modify_liquidity_update_same_position_with_salt() {
     let first = pool.mint(wallet(), -120, 120, E18).unwrap();
     let second = pool.mint(wallet(), -120, 120, E18).unwrap();
     assert_eq!(first, second);
-    assert_eq!(pool.position(wallet(), -120, 120).unwrap().liquidity, expand(2));
+    assert_eq!(
+        pool.position(wallet(), -120, 120).unwrap().liquidity,
+        expand(2)
+    );
 }
 
 // Pool.t.sol
@@ -894,7 +931,8 @@ fn liquidity_delta() -> impl Strategy<Value = i128> {
         any::<i128>(),
         -2_i128..=2,
         1_i128..=i128::from(u64::MAX),
-        (0_u32..=1_000).prop_map(|offset| i128::try_from(u128::MAX / 2_000).unwrap() - i128::from(offset)),
+        (0_u32..=1_000)
+            .prop_map(|offset| i128::try_from(u128::MAX / 2_000).unwrap() - i128::from(offset)),
     ]
 }
 
@@ -921,7 +959,9 @@ fn expected_open(
         return Err(PoolError::ZeroLiquidity);
     }
     if delta.unsigned_abs() > max_liquidity_per_tick(spacing).unwrap() {
-        return Err(PoolError::Tick(TickError::TickLiquidityOverflow { tick: lower }));
+        return Err(PoolError::Tick(TickError::TickLiquidityOverflow {
+            tick: lower,
+        }));
     }
     let (amount0, amount1) = reference_amounts(price, lower, upper, delta.unsigned_abs());
     let most = U512::from(i128::MAX.unsigned_abs());
@@ -1040,4 +1080,3 @@ proptest! {
         prop_assert_eq!(store.bitmap_word(PoolId(0), word), bitmap);
     }
 }
-

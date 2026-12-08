@@ -46,11 +46,19 @@ fn market() -> (Dex, Account) {
     let pairs = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)];
     for (a, b) in pairs {
         let pool = dex.create_pool(a, b, MEDIUM, price_1_1()).unwrap();
-        dex.open_with(lp, pool, (min_tick(60), max_tick(60)), expand(10), expand(10));
+        dex.open_with(
+            lp,
+            pool,
+            (min_tick(60), max_tick(60)),
+            expand(10),
+            expand(10),
+        );
         dex.open_with(lp, pool, (-600, 600), expand(10), expand(10));
     }
     for (a, b) in [(1, 2), (3, 4)] {
-        let pool = dex.create_pool(a, b, LOW, encode_price_sqrt(11, 10)).unwrap();
+        let pool = dex
+            .create_pool(a, b, LOW, encode_price_sqrt(11, 10))
+            .unwrap();
         dex.open_with(lp, pool, (-1_000, 3_000), expand(5), expand(5));
     }
     dex.check();
@@ -136,12 +144,26 @@ fn every_operation() -> Dex {
     assert_eq!(pulled.len(), 2);
     let pool = PoolId(0);
     let opened = dex
-        .open(trader, pool, (-120, 120), desired(expand(1), expand(2)), Source::Wallet)
+        .open(
+            trader,
+            pool,
+            (-120, 120),
+            desired(expand(1), expand(2)),
+            Source::Wallet,
+        )
         .unwrap();
-    dex.add(trader, opened.position, desired(E18 / 2, E18 / 2), Source::DexBalance)
-        .unwrap();
-    dex.swap(&exact_input(1, &[(2, MEDIUM), (3, MEDIUM)]), balance_swap(trader, E18, 0))
-        .unwrap();
+    dex.add(
+        trader,
+        opened.position,
+        desired(E18 / 2, E18 / 2),
+        Source::DexBalance,
+    )
+    .unwrap();
+    dex.swap(
+        &exact_input(1, &[(2, MEDIUM), (3, MEDIUM)]),
+        balance_swap(trader, E18, 0),
+    )
+    .unwrap();
     let mut to_wallet = balance_swap(trader, E18 / 3, u128::MAX);
     to_wallet.to = Destination::Wallet(trader);
     dex.swap(&exact_output(&[(3, MEDIUM), (2, MEDIUM)], 1), to_wallet)
@@ -192,21 +214,45 @@ fn one_row_dropped(changes: &Changes) -> Vec<Changes> {
     let base = changes.clone();
     let mut copies = Vec::new();
     if changes.config.is_some() {
-        copies.push(Changes { config: None, ..base.clone() });
+        copies.push(Changes {
+            config: None,
+            ..base.clone()
+        });
     }
     if changes.counters.is_some() {
-        copies.push(Changes { counters: None, ..base.clone() });
+        copies.push(Changes {
+            counters: None,
+            ..base.clone()
+        });
     }
-    copies.extend(drop_each(&changes.tokens, |tokens| Changes { tokens, ..base.clone() }));
-    copies.extend(drop_each(&changes.pools, |pools| Changes { pools, ..base.clone() }));
-    copies.extend(drop_each(&changes.ticks, |ticks| Changes { ticks, ..base.clone() }));
-    copies.extend(drop_each(&changes.positions, |positions| Changes { positions, ..base.clone() }));
-    copies.extend(drop_each(&changes.balances, |balances| Changes { balances, ..base.clone() }));
+    copies.extend(drop_each(&changes.tokens, |tokens| Changes {
+        tokens,
+        ..base.clone()
+    }));
+    copies.extend(drop_each(&changes.pools, |pools| Changes {
+        pools,
+        ..base.clone()
+    }));
+    copies.extend(drop_each(&changes.ticks, |ticks| Changes {
+        ticks,
+        ..base.clone()
+    }));
+    copies.extend(drop_each(&changes.positions, |positions| Changes {
+        positions,
+        ..base.clone()
+    }));
+    copies.extend(drop_each(&changes.balances, |balances| Changes {
+        balances,
+        ..base.clone()
+    }));
     copies.extend(drop_each(&changes.protocol_fees, |protocol_fees| Changes {
         protocol_fees,
         ..base.clone()
     }));
-    copies.extend(drop_each(&changes.transfers, |transfers| Changes { transfers, ..base.clone() }));
+    copies.extend(drop_each(&changes.transfers, |transfers| Changes {
+        transfers,
+        ..base.clone()
+    }));
     copies
 }
 
@@ -229,7 +275,9 @@ fn finding_c8_every_op_emits_changes() {
         kinds.insert(std::mem::discriminant(&event.kind));
         let id = EventId(u64::try_from(index).unwrap());
         let mut extra = event.changes.clone();
-        extra.balances.push((pool_support::account(99), dex.token(1), 1));
+        extra
+            .balances
+            .push((pool_support::account(99), dex.token(1), 1));
         let mut tampered_copies = one_row_dropped(&event.changes);
         assert!(!tampered_copies.is_empty(), "event {index} writes nothing");
         tampered_copies.push(extra);
@@ -295,7 +343,11 @@ fn finding_n1_min_amounts_enforced() {
     assert!(amount0 > 0 && amount1 > 0);
     let events = dex.events.len();
     let live = dex.live.clone();
-    for (min0, min1) in [(amount0 + 1, 0), (0, amount1 + 1), (amount0 + 1, amount1 + 1)] {
+    for (min0, min1) in [
+        (amount0 + 1, 0),
+        (0, amount1 + 1),
+        (amount0 + 1, amount1 + 1),
+    ] {
         let amounts = LiquidityAmounts {
             amount0_min: min0,
             amount1_min: min1,
@@ -307,8 +359,14 @@ fn finding_n1_min_amounts_enforced() {
             amount0_min: min0,
             amount1_min: min1,
         });
-        assert_eq!(dex.open(trader, pool, range, amounts, Source::DexBalance), refused);
-        assert_eq!(dex.add(trader, first.position, amounts, Source::DexBalance), refused);
+        assert_eq!(
+            dex.open(trader, pool, range, amounts, Source::DexBalance),
+            refused
+        );
+        assert_eq!(
+            dex.add(trader, first.position, amounts, Source::DexBalance),
+            refused
+        );
         assert_eq!((dex.events.len(), &dex.live), (events, &live));
     }
     let exact = LiquidityAmounts {
@@ -316,7 +374,9 @@ fn finding_n1_min_amounts_enforced() {
         amount1_min: amount1,
         ..desired(E18, E18)
     };
-    let added = dex.add(trader, first.position, exact, Source::DexBalance).unwrap();
+    let added = dex
+        .add(trader, first.position, exact, Source::DexBalance)
+        .unwrap();
     assert_eq!((added.amount0, added.amount1), (amount0, amount1));
     dex.check();
 }
@@ -345,12 +405,24 @@ fn finding_13_pool_needs_approved_tokens_and_tier() {
 }
 
 /// Swaps one pool on a budget of `limit` steps; nothing is written.
-fn swap_on_budget(pool: &mut Engine, amount: u128, limit: u32) -> Result<pool::HopOutcome, PoolError> {
+fn swap_on_budget(
+    pool: &mut Engine,
+    amount: u128,
+    limit: u32,
+) -> Result<pool::HopOutcome, PoolError> {
     let id = pool.pool;
     let before = pool.store.clone();
     let result = pool.run(|ov| {
         let mut budget = StepBudget::new(limit);
-        let outcome = pool::swap(ov, id, true, SwapAmount::ExactIn(amount), None, 0, &mut budget)?;
+        let outcome = pool::swap(
+            ov,
+            id,
+            true,
+            SwapAmount::ExactIn(amount),
+            None,
+            0,
+            &mut budget,
+        )?;
         assert_eq!(budget.used(), outcome.steps);
         Ok(outcome)
     });
@@ -402,8 +474,16 @@ fn hardening_5_engine_prints_and_logs_nothing() {
     }
     assert!(files.len() > 15);
     let forbidden = [
-        "print!", "println!", "eprint!", "eprintln!", "dbg!", "log::", "tracing::", "ic_cdk",
-        "stdout", "stderr",
+        "print!",
+        "println!",
+        "eprint!",
+        "eprintln!",
+        "dbg!",
+        "log::",
+        "tracing::",
+        "ic_cdk",
+        "stdout",
+        "stderr",
     ];
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -420,12 +500,19 @@ fn hardening_5_engine_prints_and_logs_nothing() {
 fn hardening_13_protocol_share_counted_once() {
     let mut pool = Engine::new(MEDIUM, 60, price_1_1());
     pool.divisor = 4;
-    pool.mint(wallet(), min_tick(60), max_tick(60), expand(10)).unwrap();
+    pool.mint(wallet(), min_tick(60), max_tick(60), expand(10))
+        .unwrap();
     pool.mint(other(), -600, 600, expand(10)).unwrap();
     let (reserve0, reserve1) = pool.reserves();
     let outcome = pool.swap_exact0_for1(E18);
     assert!(outcome.protocol_fee > 0);
-    assert_eq!(pool.reserves(), (reserve0 + E18 - outcome.protocol_fee, reserve1 - outcome.amount_out));
+    assert_eq!(
+        pool.reserves(),
+        (
+            reserve0 + E18 - outcome.protocol_fee,
+            reserve1 - outcome.amount_out
+        )
+    );
     assert_eq!(pool.protocol_fees(), (outcome.protocol_fee, 0));
     pool.check();
     for (owner, lower, upper) in [(wallet(), min_tick(60), max_tick(60)), (other(), -600, 600)] {
@@ -476,7 +563,13 @@ fn hardening_20_zero_liquidity_add_to_existing_refused() {
     let pool = PoolId(0);
     // Above the price the range takes only token0, so token1 alone buys no liquidity.
     let opened = dex
-        .open(trader, pool, (600, 1_200), desired(E18, 0), Source::DexBalance)
+        .open(
+            trader,
+            pool,
+            (600, 1_200),
+            desired(E18, 0),
+            Source::DexBalance,
+        )
         .unwrap();
     assert!(opened.liquidity_added > 0);
     let events = dex.events.len();
@@ -515,7 +608,10 @@ fn hardening_21_fee_growth_inside_wraps() {
     pool.poke(other(), -600, 600).unwrap();
     let owed = pool.position(other(), -600, 600).unwrap().tokens_owed1;
     assert!(owed <= second.lp_fee / 2 && second.lp_fee / 2 <= owed + 1);
-    assert_eq!(pool.position(wallet(), -600, 600).unwrap().tokens_owed1, owed);
+    assert_eq!(
+        pool.position(wallet(), -600, 600).unwrap().tokens_owed1,
+        owed
+    );
     pool.check();
 }
 
@@ -525,7 +621,8 @@ fn hardening_21_fee_growth_inside_wraps() {
 fn hardening_32_pool_at_min_price() {
     let mut pool = Engine::new(MEDIUM, 60, U256::from(MIN_SQRT_PRICE));
     assert_eq!(pool.state().tick, -887_272);
-    pool.mint(wallet(), min_tick(60), max_tick(60), E18).unwrap();
+    pool.mint(wallet(), min_tick(60), max_tick(60), E18)
+        .unwrap();
     let start = MIN_SQRT_PRICE;
     assert_eq!(
         pool.swap(true, SwapAmount::ExactIn(1_000), None),
@@ -540,7 +637,8 @@ fn hardening_32_pool_at_min_price() {
 
     let top = MAX_SQRT_PRICE - U160::ONE;
     let mut pool = Engine::new(MEDIUM, 60, U256::from(top));
-    pool.mint(wallet(), min_tick(60), max_tick(60), E18).unwrap();
+    pool.mint(wallet(), min_tick(60), max_tick(60), E18)
+        .unwrap();
     assert_eq!(
         pool.swap(false, SwapAmount::ExactIn(1_000), None),
         Err(PoolError::PriceLimitAlreadyExceeded {
@@ -606,12 +704,7 @@ fn hardening_81_cross_flips_outside_with_wrapping() {
 }
 
 fn swap_case() -> impl Strategy<Value = (bool, bool, u128, u8)> {
-    (
-        any::<bool>(),
-        any::<bool>(),
-        1_u128..=expand(50),
-        4_u8..=10,
-    )
+    (any::<bool>(), any::<bool>(), 1_u128..=expand(50), 4_u8..=10)
 }
 
 proptest! {
@@ -682,7 +775,10 @@ fn hardening_19_holds_in_the_remove_operation() {
     });
     assert_eq!(result, Err(LiquidityFailure::ReserveShortfall(PoolId(0))));
     assert_eq!(dex.live, live);
-    let swap = dex.swap(&exact_input(2, &[(1, MEDIUM)]), balance_swap(trader, E18, 0));
+    let swap = dex.swap(
+        &exact_input(2, &[(1, MEDIUM)]),
+        balance_swap(trader, E18, 0),
+    );
     assert_eq!(swap, Err(SwapFailure::ReserveShortfall { pool: PoolId(0) }));
     assert_eq!(dex.live, live);
 }

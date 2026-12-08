@@ -49,7 +49,8 @@ fn engine(tier: (u32, i32), price: U256) -> Engine {
 /// "after initialization": the medium pool at 1:10 with 3161 of full range liquidity.
 fn after_initialization() -> Engine {
     let mut pool = engine(MEDIUM, encode_price_sqrt(1, 10));
-    pool.mint(wallet(), min_tick(60), max_tick(60), 3161).unwrap();
+    pool.mint(wallet(), min_tick(60), max_tick(60), 3161)
+        .unwrap();
     pool
 }
 
@@ -81,7 +82,9 @@ fn constructor_initializes_immutables() {
 #[test]
 fn fails_if_already_initialized() {
     let mut dex = Dex::new(&[MEDIUM], 2);
-    let pool = dex.create_pool(1, 2, 3_000, encode_price_sqrt(1, 1)).unwrap();
+    let pool = dex
+        .create_pool(1, 2, 3_000, encode_price_sqrt(1, 1))
+        .unwrap();
     assert_eq!(
         dex.create_pool(1, 2, 3_000, encode_price_sqrt(1, 1)),
         Err(CreatePoolFailure::PoolExists(pool))
@@ -192,7 +195,9 @@ fn fails_if_amount_exceeds_the_max() {
     let (lower, upper) = (min_tick(60) + 60, max_tick(60) - 60);
     assert_eq!(
         pool.mint(wallet(), lower, upper, max + 1),
-        Err(PoolError::Tick(TickError::TickLiquidityOverflow { tick: lower }))
+        Err(PoolError::Tick(TickError::TickLiquidityOverflow {
+            tick: lower
+        }))
     );
     pool.mint(wallet(), lower, upper, max).unwrap();
     pool.check();
@@ -253,7 +258,10 @@ fn max_tick_with_max_leverage() {
 #[test]
 fn works_for_max_tick() {
     let mut pool = after_initialization();
-    assert_eq!(pool.mint(wallet(), -22980, max_tick(60), 10_000), Ok((31549, 0)));
+    assert_eq!(
+        pool.mint(wallet(), -22980, max_tick(60), 10_000),
+        Ok((31549, 0))
+    );
     assert_eq!(pool.reserves(), (9996 + 31549, 1000));
 }
 
@@ -270,11 +278,35 @@ fn removing_works_above_current_price() {
 fn adds_liquidity_to_liquidity_gross() {
     let mut pool = after_initialization();
     pool.mint(wallet(), -240, 0, 100).unwrap();
-    assert_eq!([pool.gross(-240), pool.gross(0), pool.gross(60), pool.gross(120)], [100, 100, 0, 0]);
+    assert_eq!(
+        [
+            pool.gross(-240),
+            pool.gross(0),
+            pool.gross(60),
+            pool.gross(120)
+        ],
+        [100, 100, 0, 0]
+    );
     pool.mint(wallet(), -240, 60, 150).unwrap();
-    assert_eq!([pool.gross(-240), pool.gross(0), pool.gross(60), pool.gross(120)], [250, 100, 150, 0]);
+    assert_eq!(
+        [
+            pool.gross(-240),
+            pool.gross(0),
+            pool.gross(60),
+            pool.gross(120)
+        ],
+        [250, 100, 150, 0]
+    );
     pool.mint(wallet(), 0, 120, 60).unwrap();
-    assert_eq!([pool.gross(-240), pool.gross(0), pool.gross(60), pool.gross(120)], [250, 160, 150, 60]);
+    assert_eq!(
+        [
+            pool.gross(-240),
+            pool.gross(0),
+            pool.gross(60),
+            pool.gross(120)
+        ],
+        [250, 160, 150, 60]
+    );
     pool.check();
 }
 
@@ -380,7 +412,10 @@ fn min_tick_with_max_leverage() {
 #[test]
 fn works_for_min_tick() {
     let mut pool = after_initialization();
-    assert_eq!(pool.mint(wallet(), min_tick(60), -23040, 10_000), Ok((0, 3161)));
+    assert_eq!(
+        pool.mint(wallet(), min_tick(60), -23040, 10_000),
+        Ok((0, 3161))
+    );
     assert_eq!(pool.reserves(), (9996, 1000 + 3161));
 }
 
@@ -401,7 +436,10 @@ fn protocol_fees_accumulate_as_expected_during_swap() {
         .unwrap();
     pool.swap_exact0_for1(E18 / 10);
     pool.swap_exact1_for0(E18 / 100);
-    assert_eq!(pool.protocol_fees(), (50_000_000_000_000, 5_000_000_000_000));
+    assert_eq!(
+        pool.protocol_fees(),
+        (50_000_000_000_000, 5_000_000_000_000)
+    );
     pool.check();
 }
 
@@ -629,7 +667,11 @@ fn updates_correctly_when_entering_range() {
 fn limit_order(zero_for_one_order: bool, divisor: u8) -> ((u128, u128), (u128, u128)) {
     let mut pool = at_zero_tick(MEDIUM);
     pool.divisor = divisor;
-    let (lower, upper) = if zero_for_one_order { (0, 120) } else { (-120, 0) };
+    let (lower, upper) = if zero_for_one_order {
+        (0, 120)
+    } else {
+        (-120, 0)
+    };
     let paid = pool.mint(wallet(), lower, upper, E18).unwrap();
     let expected_paid = if zero_for_one_order {
         (5_981_737_760_509_663, 0)
@@ -694,9 +736,14 @@ fn works_with_multiple_lps() {
     pool.swap_exact0_for1(E18);
     pool.poke(wallet(), min, max).unwrap();
     pool.poke(wallet(), min + 10, max - 10).unwrap();
-    assert_eq!(pool.position(wallet(), min, max).unwrap().tokens_owed0, 166_666_666_666_667);
     assert_eq!(
-        pool.position(wallet(), min + 10, max - 10).unwrap().tokens_owed0,
+        pool.position(wallet(), min, max).unwrap().tokens_owed0,
+        166_666_666_666_667
+    );
+    assert_eq!(
+        pool.position(wallet(), min + 10, max - 10)
+            .unwrap()
+            .tokens_owed0,
         333_333_333_333_334
     );
     pool.check();
@@ -704,7 +751,11 @@ fn works_with_multiple_lps() {
 
 /// `type(uint128).max * 2**128 / 1e18`.
 fn magic_number() -> U256 {
-    U256::from_str_radix("115792089237316195423570985008687907852929702298719625575994", 10).unwrap()
+    U256::from_str_radix(
+        "115792089237316195423570985008687907852929702298719625575994",
+        10,
+    )
+    .unwrap()
 }
 
 fn large_increase(growth: U256) -> Result<(u128, u128), PoolError> {
@@ -724,7 +775,10 @@ fn works_just_before_the_cap_binds() {
 
 #[test]
 fn works_just_after_the_cap_binds() {
-    assert_eq!(large_increase(magic_number() + U256::ONE), Ok((u128::MAX, 0)));
+    assert_eq!(
+        large_increase(magic_number() + U256::ONE),
+        Ok((u128::MAX, 0))
+    );
 }
 
 #[test]
@@ -781,7 +835,12 @@ fn fee_protocol_pool() -> Engine {
 }
 
 /// v3's `swapAndGetFeesOwed`: a swap of `amount`, a poke when asked, and what is owed.
-fn swap_and_get_fees_owed(pool: &mut Engine, amount: u128, zero_for_one: bool, poke: bool) -> (u128, u128) {
+fn swap_and_get_fees_owed(
+    pool: &mut Engine,
+    amount: u128,
+    zero_for_one: bool,
+    poke: bool,
+) -> (u128, u128) {
     if zero_for_one {
         pool.swap_exact0_for1(amount);
     } else {
@@ -808,21 +867,34 @@ fn can_be_changed_by_the_owner() {
     let mut pool = fee_protocol_pool();
     pool.divisor = 6;
     let outcome = pool.swap_exact0_for1(E18);
-    assert_eq!(outcome.protocol_fee, (outcome.protocol_fee + outcome.lp_fee) / 6);
+    assert_eq!(
+        outcome.protocol_fee,
+        (outcome.protocol_fee + outcome.lp_fee) / 6
+    );
     assert_eq!(pool.protocol_fees().0, outcome.protocol_fee);
 }
 
 #[test]
 fn position_owner_gets_full_fees_when_protocol_fee_is_off() {
     let mut pool = fee_protocol_pool();
-    assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (499_999_999_999_999, 0));
+    assert_eq!(
+        swap_and_get_fees_owed(&mut pool, E18, true, true),
+        (499_999_999_999_999, 0)
+    );
 }
 
 #[test]
 fn swap_fees_accumulate_as_expected_0_for_1() {
     let mut pool = fee_protocol_pool();
-    for owed in [499_999_999_999_999, 999_999_999_999_998, 1_499_999_999_999_997] {
-        assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (owed, 0));
+    for owed in [
+        499_999_999_999_999,
+        999_999_999_999_998,
+        1_499_999_999_999_997,
+    ] {
+        assert_eq!(
+            swap_and_get_fees_owed(&mut pool, E18, true, true),
+            (owed, 0)
+        );
     }
     pool.check();
 }
@@ -830,8 +902,15 @@ fn swap_fees_accumulate_as_expected_0_for_1() {
 #[test]
 fn swap_fees_accumulate_as_expected_1_for_0() {
     let mut pool = fee_protocol_pool();
-    for owed in [499_999_999_999_999, 999_999_999_999_998, 1_499_999_999_999_997] {
-        assert_eq!(swap_and_get_fees_owed(&mut pool, E18, false, true), (0, owed));
+    for owed in [
+        499_999_999_999_999,
+        999_999_999_999_998,
+        1_499_999_999_999_997,
+    ] {
+        assert_eq!(
+            swap_and_get_fees_owed(&mut pool, E18, false, true),
+            (0, owed)
+        );
     }
     pool.check();
 }
@@ -840,7 +919,10 @@ fn swap_fees_accumulate_as_expected_1_for_0() {
 fn position_owner_gets_partial_fees_when_protocol_fee_is_on() {
     let mut pool = fee_protocol_pool();
     pool.divisor = 6;
-    assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (416_666_666_666_666, 0));
+    assert_eq!(
+        swap_and_get_fees_owed(&mut pool, E18, true, true),
+        (416_666_666_666_666, 0)
+    );
 }
 
 #[test]
@@ -866,7 +948,10 @@ fn fees_collected_can_differ_between_token0_and_token1() {
     swap_and_get_fees_owed(&mut pool, E18, true, false);
     pool.divisor = 5;
     swap_and_get_fees_owed(&mut pool, E18, false, false);
-    assert_eq!(pool.protocol_fees(), (62_500_000_000_000, 99_999_999_999_999));
+    assert_eq!(
+        pool.protocol_fees(),
+        (62_500_000_000_000, 99_999_999_999_999)
+    );
     pool.check();
 }
 
@@ -874,15 +959,22 @@ fn fees_collected_can_differ_between_token0_and_token1() {
 fn fees_collected_by_lp_after_two_swaps_should_be_double_one_swap() {
     let mut pool = fee_protocol_pool();
     swap_and_get_fees_owed(&mut pool, E18, true, true);
-    assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (999_999_999_999_998, 0));
+    assert_eq!(
+        swap_and_get_fees_owed(&mut pool, E18, true, true),
+        (999_999_999_999_998, 0)
+    );
 }
 
 #[test]
-fn fees_collected_after_two_swaps_with_fee_turned_on_in_middle_are_fees_from_last_swap_not_confiscatory() {
+fn fees_collected_after_two_swaps_with_fee_turned_on_in_middle_are_fees_from_last_swap_not_confiscatory(
+) {
     let mut pool = fee_protocol_pool();
     swap_and_get_fees_owed(&mut pool, E18, true, false);
     pool.divisor = 6;
-    assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (916_666_666_666_666, 0));
+    assert_eq!(
+        swap_and_get_fees_owed(&mut pool, E18, true, true),
+        (916_666_666_666_666, 0)
+    );
 }
 
 #[test]
@@ -890,12 +982,18 @@ fn fees_collected_by_lp_after_two_swaps_with_intermediate_withdrawal() {
     let mut pool = fee_protocol_pool();
     pool.divisor = 6;
     let (min, max) = (min_tick(10), max_tick(10));
-    assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, true), (416_666_666_666_666, 0));
+    assert_eq!(
+        swap_and_get_fees_owed(&mut pool, E18, true, true),
+        (416_666_666_666_666, 0)
+    );
     pool.collect(wallet(), min, max).unwrap();
     assert_eq!(swap_and_get_fees_owed(&mut pool, E18, true, false), (0, 0));
     assert_eq!(pool.protocol_fees(), (166_666_666_666_666, 0));
     pool.poke(wallet(), min, max).unwrap();
-    assert_eq!(pool.collect(wallet(), min, max), Ok((416_666_666_666_666, 0)));
+    assert_eq!(
+        pool.collect(wallet(), min, max),
+        Ok((416_666_666_666_666, 0))
+    );
     assert_eq!(pool.protocol_fees(), (166_666_666_666_666, 0));
     pool.check();
 }
@@ -923,7 +1021,10 @@ fn succeeds_for_fee_of_10() {
 #[test]
 fn sets_protocol_fee() {
     let (protocol, lp) = protocol_share(7);
-    assert_eq!((protocol, protocol + lp), (71_428_571_428_571, 500_000_000_000_000));
+    assert_eq!(
+        (protocol, protocol + lp),
+        (71_428_571_428_571, 500_000_000_000_000)
+    );
 }
 
 #[test]
@@ -955,7 +1056,9 @@ fn spacing_12() -> Engine {
 #[test]
 fn mint_can_only_be_called_for_multiples_of_12() {
     let mut pool = spacing_12();
-    let misaligned = Err(PoolError::InvalidTicks(InvalidTicks::NotAligned { tick_spacing: 12 }));
+    let misaligned = Err(PoolError::InvalidTicks(InvalidTicks::NotAligned {
+        tick_spacing: 12,
+    }));
     assert_eq!(pool.mint(wallet(), -6, 0, 1), misaligned);
     assert_eq!(pool.mint(wallet(), 0, 6, 1), misaligned);
 }
@@ -997,7 +1100,8 @@ fn swapping_across_gaps_works_in_0_for_1_direction() {
 }
 
 #[test]
-fn tick_transition_cannot_run_twice_if_zero_for_one_swap_ends_at_fractional_price_just_below_tick() {
+fn tick_transition_cannot_run_twice_if_zero_for_one_swap_ends_at_fractional_price_just_below_tick()
+{
     let p0 = U256::from(get_sqrt_price_at_tick(-24081).unwrap()) + U256::ONE;
     let mut pool = engine((3_000, 1), p0);
     assert_eq!(pool.state().liquidity, 0);
@@ -1016,7 +1120,10 @@ fn tick_transition_cannot_run_twice_if_zero_for_one_swap_ends_at_fractional_pric
     )
     .unwrap();
     assert_eq!(U256::from(step.sqrt_price_next_x96), p0 - U256::ONE);
-    assert_eq!((step.fee_amount, step.amount_in, step.amount_out), (U256::ONE, U256::ONE, U256::ZERO));
+    assert_eq!(
+        (step.fee_amount, step.amount_in, step.amount_out),
+        (U256::ONE, U256::ONE, U256::ZERO)
+    );
     let outcome = pool.swap_exact0_for1(3);
     assert_eq!((outcome.amount_in, outcome.amount_out), (3, 0));
     assert_eq!(pool.state().tick, -24082);
@@ -1095,7 +1202,10 @@ fn two_positions_at_the_same_snapshot() {
     pool.mint(other(), min, max, 1).unwrap();
     donate(&mut pool, u128::MAX, 0);
     donate(&mut pool, u128::MAX, 0);
-    assert_eq!(pool.state().fee_growth_global0_x128, U256::from(u128::MAX) << 128);
+    assert_eq!(
+        pool.state().fee_growth_global0_x128,
+        U256::from(u128::MAX) << 128
+    );
     donate(&mut pool, 2, 0);
     pool.poke(wallet(), min, max).unwrap();
     pool.poke(other(), min, max).unwrap();
@@ -1122,9 +1232,16 @@ fn two_positions_1_wei_of_fees_apart_overflows_exactly_once() {
 
 /// "swap underpayment tests": a pool at 1:1 with about 1e18 of full range liquidity, and a
 /// payer whose DEX balance holds `pay0` of token0 and `pay1` of token1.
-fn pay_and_swap(zero_for_one: bool, exact_in: bool, pay0: u128, pay1: u128) -> Result<u128, SwapFailure> {
+fn pay_and_swap(
+    zero_for_one: bool,
+    exact_in: bool,
+    pay0: u128,
+    pay1: u128,
+) -> Result<u128, SwapFailure> {
     let mut dex = Dex::new(&[MEDIUM], 2);
-    let pool = dex.create_pool(1, 2, 3_000, encode_price_sqrt(1, 1)).unwrap();
+    let pool = dex
+        .create_pool(1, 2, 3_000, encode_price_sqrt(1, 1))
+        .unwrap();
     let (token0, token1) = (dex.token(1), dex.token(2));
     dex.deposit(other(), token0, E18);
     dex.deposit(other(), token1, E18);

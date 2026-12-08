@@ -78,7 +78,11 @@ pub fn format_price(sqrt_price_x96: U256) -> String {
 /// v3's `formatTokenAmount`: the amount in units of 1e18.
 pub fn format_token_amount(amount: I256) -> String {
     let magnitude = U512::from(amount.unsigned_abs());
-    to_precision5(magnitude, U512::from(10).pow(U512::from(18)), amount.is_negative())
+    to_precision5(
+        magnitude,
+        U512::from(10).pow(U512::from(18)),
+        amount.is_negative(),
+    )
 }
 
 /// The swaps snapshot's execution price: `-(amount1Delta / amount0Delta)`.
@@ -105,10 +109,22 @@ pub fn check_formats() {
         to_precision5(U512::from(170_141_183u64) * pow10(30), U512::ONE, false),
         "1.7014e+38"
     );
-    assert_eq!(to_precision5(U512::from(98), U512::from(1000), false), "0.098000");
-    assert_eq!(to_precision5(U512::from(123_456), U512::from(10), false), "12346");
-    assert_eq!(to_precision5(U512::from(999_995), U512::from(10), false), "1.0000e+5");
-    assert_eq!(to_precision5(U512::from(27_180), pow10(39), false), "0.000000000000000000000000000000000027180");
+    assert_eq!(
+        to_precision5(U512::from(98), U512::from(1000), false),
+        "0.098000"
+    );
+    assert_eq!(
+        to_precision5(U512::from(123_456), U512::from(10), false),
+        "12346"
+    );
+    assert_eq!(
+        to_precision5(U512::from(999_995), U512::from(10), false),
+        "1.0000e+5"
+    );
+    assert_eq!(
+        to_precision5(U512::from(27_180), pow10(39), false),
+        "0.000000000000000000000000000000000027180"
+    );
     assert_eq!(
         format_token_amount(I256::try_from(-1_000_000_000_000_000i128).unwrap()),
         "-0.0010000"
