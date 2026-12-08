@@ -1,1 +1,116 @@
 //! Events: the envelope, every kind, the CBOR encoding and the hash chain.
+//!
+//! Every state change is one event that holds what happened (`kind`) and the exact rows it
+//! wrote (`changes`). Applying the changes of every event in order rebuilds the state.
+//!
+//! Encoding: CBOR through minicbor, with numbered fields. Structs are arrays in field
+//! order; enums are a two-element array of the variant number and its fields. Wide numbers,
+//! principals and subaccounts use the forms documented in `types::cbor`. Stored bytes are
+//! never re-encoded, and each event's `parent_hash` is the SHA-256 of the previous event's
+//! stored bytes (zeros for the first event), so the log is a hash chain.
+
+mod kind;
+
+use candid::Principal;
+use minicbor::decode::{self, Decoder};
+use minicbor::{Decode, Encode};
+use sha2::{Digest, Sha256};
+
+use crate::journal::ErrorText;
+use crate::store::Changes;
+use crate::types::cbor;
+
+pub use kind::{
+    Delivery, EventKind, FeesCollected, FundingOf, HopRecord, LiquidityAdded, LiquidityRemoved,
+    Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+};
+
+/// The parent hash of the first event.
+pub const GENESIS_PARENT: [u8; 32] = [0; 32];
+
+/// One entry of the event log.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Event {
+    /// Nanoseconds since the Unix epoch.
+    #[n(0)]
+    pub time: u64,
+    /// The user, SNS governance, a guardian, or the DEX itself (its timer).
+    #[cbor(n(1), with = "cbor::principal")]
+    pub caller: Principal,
+    #[n(2)]
+    pub kind: EventKind,
+    /// Every row the event wrote, with its value after.
+    #[n(3)]
+    pub changes: Changes,
+    #[cbor(n(4), with = "minicbor::bytes")]
+    pub parent_hash: [u8; 32],
+}
+
+/// What a list of events shows of one stored event. `kind` is `None` when this code cannot
+/// decode it: a kind added by a later version, or a damaged one. The time and the caller
+/// still read, so a page of events never fails because of one kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventSummary {
+    pub time: u64,
+    pub caller: Principal,
+    pub kind: Option<EventKind>,
+}
+
+/// An event that could not be encoded. No encoding in this crate reports an error, so this
+/// never happens; the canister encodes before it applies, so even then nothing is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodeError;
+
+/// Why stored bytes are not an event, or not a `store::Snapshot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The bytes are not a valid value; `reason` says where decoding stopped.
+    Malformed { reason: ErrorText },
+    /// A valid value is followed by more bytes, starting at `at`.
+    TrailingBytes { at: usize },
+}
+
+/// The bytes to store for `event`.
+pub fn encode(event: &Event) -> Result<Vec<u8>, EncodeError> {
+    minicbor::to_vec(event).map_err(|_| EncodeError)
+}
+
+/// The event stored as `bytes`. Never panics, whatever the bytes.
+pub fn decode(bytes: &[u8]) -> Result<Event, DecodeError> {
+    decode_all(bytes)
+}
+
+/// The time, caller and kind of the event stored as `bytes`, without decoding its changes.
+/// Only bytes whose time or caller do not decode are an error. Never panics.
+pub fn decode_summary(bytes: &[u8]) -> Result<EventSummary, DecodeError> {
+    let mut d = Decoder::new(bytes);
+    d.array().map_err(malformed)?;
+    let time = d.u64().map_err(malformed)?;
+    let caller = cbor::principal::decode(&mut d, &mut ()).map_err(malformed)?;
+    let kind = d.decode::<EventKind>().ok();
+    Ok(EventSummary { time, caller, kind })
+}
+
+/// The hash that the next event stores as its `parent_hash`.
+pub fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// The one `T` stored as `bytes`, which must hold nothing more. Never panics.
+pub(crate) fn decode_all<T: for<'b> Decode<'b, ()>>(bytes: &[u8]) -> Result<T, DecodeError> {
+    let mut d = Decoder::new(bytes);
+    let value = T::decode(&mut d, &mut ()).map_err(malformed)?;
+    if d.position() < bytes.len() {
+        return Err(DecodeError::TrailingBytes { at: d.position() });
+    }
+    Ok(value)
+}
+
+fn malformed(error: decode::Error) -> DecodeError {
+    DecodeError::Malformed {
+        reason: ErrorText::new(&error.to_string()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
