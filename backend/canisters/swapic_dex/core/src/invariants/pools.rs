@@ -51,25 +51,8 @@ pub fn check_pools<S: StoreScan>(store: &S) -> Vec<Violation> {
             found.push(Violation::PositionRange { position: id });
             continue;
         }
-        let liquidity = position.liquidity;
-        let signed = i128::try_from(liquidity).unwrap_or(i128::MAX);
-        let lower = expected_ticks
-            .entry((position.pool, position.tick_lower))
-            .or_default();
-        *lower = (
-            lower.0.saturating_add(liquidity),
-            lower.1.saturating_add(signed),
-        );
-        let upper = expected_ticks
-            .entry((position.pool, position.tick_upper))
-            .or_default();
-        *upper = (
-            upper.0.saturating_add(liquidity),
-            upper.1.saturating_sub(signed),
-        );
-        if position.tick_lower <= pool.tick && pool.tick < position.tick_upper {
-            let sum = active.entry(position.pool).or_default();
-            *sum = sum.saturating_add(liquidity);
+        if position.liquidity > 0 {
+            count_liquidity(&mut expected_ticks, &mut active, pool, &position);
         }
         match value(pool, &ticks, &position) {
             Ok(amounts) => {
@@ -119,6 +102,36 @@ pub fn check_pools<S: StoreScan>(store: &S) -> Vec<Violation> {
         }
     }
     found
+}
+
+/// Adds a position's liquidity to the sums its ticks and its pool's active liquidity must
+/// equal.
+fn count_liquidity(
+    ticks: &mut BTreeMap<(PoolId, i32), (u128, i128)>,
+    active: &mut BTreeMap<PoolId, u128>,
+    pool: &PoolState,
+    position: &PositionState,
+) {
+    let liquidity = position.liquidity;
+    let signed = i128::try_from(liquidity).unwrap_or(i128::MAX);
+    let lower = ticks
+        .entry((position.pool, position.tick_lower))
+        .or_default();
+    *lower = (
+        lower.0.saturating_add(liquidity),
+        lower.1.saturating_add(signed),
+    );
+    let upper = ticks
+        .entry((position.pool, position.tick_upper))
+        .or_default();
+    *upper = (
+        upper.0.saturating_add(liquidity),
+        upper.1.saturating_sub(signed),
+    );
+    if position.tick_lower <= pool.tick && pool.tick < position.tick_upper {
+        let sum = active.entry(position.pool).or_default();
+        *sum = sum.saturating_add(liquidity);
+    }
 }
 
 /// What a position would get if fully removed now: its principal at the pool's price,

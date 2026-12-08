@@ -1421,172 +1421,172 @@ U1417	v3-core	test/UniswapV3Pool.gas.spec.ts	294	#increaseObservationCardinality
 U1418	v3-core	test/UniswapV3Pool.gas.spec.ts	300	#snapshotCumulativesInside	tick inside	pool	TODO
 U1419	v3-core	test/UniswapV3Pool.gas.spec.ts	303	#snapshotCumulativesInside	tick above	pool	TODO
 U1420	v3-core	test/UniswapV3Pool.gas.spec.ts	307	#snapshotCumulativesInside	tick below	pool	TODO
-U1421	v3-core	test/UniswapV3Pool.spec.ts	106		constructor initializes immutables	pool	TODO
-U1422	v3-core	test/UniswapV3Pool.spec.ts	114	#initialize	fails if already initialized	pool	TODO
-U1423	v3-core	test/UniswapV3Pool.spec.ts	118	#initialize	fails if starting price is too low	pool	TODO
-U1424	v3-core	test/UniswapV3Pool.spec.ts	122	#initialize	fails if starting price is too high	pool	TODO
-U1425	v3-core	test/UniswapV3Pool.spec.ts	126	#initialize	can be initialized at MIN_SQRT_RATIO	pool	TODO
-U1426	v3-core	test/UniswapV3Pool.spec.ts	130	#initialize	can be initialized at MAX_SQRT_RATIO - 1	pool	TODO
-U1427	v3-core	test/UniswapV3Pool.spec.ts	134	#initialize	sets initial variables	pool	TODO
-U1428	v3-core	test/UniswapV3Pool.spec.ts	143		initializes the first observations slot	pool	TODO
-U1429	v3-core	test/UniswapV3Pool.spec.ts	152		emits a Initialized event with the input tick	pool	TODO
-U1430	v3-core	test/UniswapV3Pool.spec.ts	159	#increaseObservationCardinalityNext	can only be called after initialize	pool	TODO
-U1431	v3-core	test/UniswapV3Pool.spec.ts	162	#increaseObservationCardinalityNext	emits an event including both old and new	pool	TODO
-U1432	v3-core	test/UniswapV3Pool.spec.ts	168	#increaseObservationCardinalityNext	does not emit an event for no op call	pool	TODO
-U1433	v3-core	test/UniswapV3Pool.spec.ts	173	#increaseObservationCardinalityNext	does not change cardinality next if less than current	pool	TODO
-U1434	v3-core	test/UniswapV3Pool.spec.ts	179	#increaseObservationCardinalityNext	increases cardinality and cardinality next first time	pool	TODO
-U1435	v3-core	test/UniswapV3Pool.spec.ts	189	#mint	fails if not initialized	pool	TODO
-U1436	v3-core	test/UniswapV3Pool.spec.ts	199	failure cases	fails if tickLower greater than tickUpper	pool	TODO
-U1437	v3-core	test/UniswapV3Pool.spec.ts	203	failure cases	fails if tickLower less than min tick	pool	TODO
-U1438	v3-core	test/UniswapV3Pool.spec.ts	207	failure cases	fails if tickUpper greater than max tick	pool	TODO
-U1439	v3-core	test/UniswapV3Pool.spec.ts	211	failure cases	fails if amount exceeds the max	pool	TODO
-U1440	v3-core	test/UniswapV3Pool.spec.ts	219	failure cases	fails if total amount at tick exceeds the max	pool	TODO
-U1441	v3-core	test/UniswapV3Pool.spec.ts	236		fails if amount is 0	pool	TODO
-U1442	v3-core	test/UniswapV3Pool.spec.ts	242	success cases	initial balances	pool	TODO
-U1443	v3-core	test/UniswapV3Pool.spec.ts	247		initial tick	pool	TODO
-U1444	v3-core	test/UniswapV3Pool.spec.ts	252	above current price	transfers token0 only	pool	TODO
-U1445	v3-core	test/UniswapV3Pool.spec.ts	261		max tick with max leverage	pool	TODO
-U1446	v3-core	test/UniswapV3Pool.spec.ts	267		works for max tick	pool	TODO
-U1447	v3-core	test/UniswapV3Pool.spec.ts	275		removing works	pool	TODO
-U1448	v3-core	test/UniswapV3Pool.spec.ts	283		adds liquidity to liquidityGross	pool	TODO
-U1449	v3-core	test/UniswapV3Pool.spec.ts	301		removes liquidity from liquidityGross	pool	TODO
-U1450	v3-core	test/UniswapV3Pool.spec.ts	309		clears tick lower if last position is removed	pool	TODO
-U1451	v3-core	test/UniswapV3Pool.spec.ts	318		clears tick upper if last position is removed	pool	TODO
-U1452	v3-core	test/UniswapV3Pool.spec.ts	326		only clears the tick that is not used at all	pool	TODO
-U1453	v3-core	test/UniswapV3Pool.spec.ts	341		does not write an observation	pool	TODO
-U1454	v3-core	test/UniswapV3Pool.spec.ts	360	including current price	price within range: transfers current price of both tokens	pool	TODO
-U1455	v3-core	test/UniswapV3Pool.spec.ts	370		initializes lower tick	pool	TODO
-U1456	v3-core	test/UniswapV3Pool.spec.ts	376		initializes upper tick	pool	TODO
-U1457	v3-core	test/UniswapV3Pool.spec.ts	382		works for min/max tick	pool	TODO
-U1458	v3-core	test/UniswapV3Pool.spec.ts	392		removing works	pool	TODO
-U1459	v3-core	test/UniswapV3Pool.spec.ts	406		writes an observation	pool	TODO
-U1460	v3-core	test/UniswapV3Pool.spec.ts	425	below current price	transfers token1 only	pool	TODO
-U1461	v3-core	test/UniswapV3Pool.spec.ts	434		min tick with max leverage	pool	TODO
-U1462	v3-core	test/UniswapV3Pool.spec.ts	440		works for min tick	pool	TODO
-U1463	v3-core	test/UniswapV3Pool.spec.ts	448		removing works	pool	TODO
-U1464	v3-core	test/UniswapV3Pool.spec.ts	462		does not write an observation	pool	TODO
-U1465	v3-core	test/UniswapV3Pool.spec.ts	481		protocol fees accumulate as expected during swap	pool	TODO
-U1466	v3-core	test/UniswapV3Pool.spec.ts	493		positions are protected before protocol fee is turned on	pool	TODO
-U1467	v3-core	test/UniswapV3Pool.spec.ts	508		poke is not allowed on uninitialized position	pool	TODO
-U1468	v3-core	test/UniswapV3Pool.spec.ts	563		does not clear the position fee growth snapshot if no more liquidity	pool	TODO
-U1469	v3-core	test/UniswapV3Pool.spec.ts	584		clears the tick if its the last position using it	pool	TODO
-U1470	v3-core	test/UniswapV3Pool.spec.ts	596		clears only the lower tick if upper is still used	pool	TODO
-U1471	v3-core	test/UniswapV3Pool.spec.ts	609		clears only the upper tick if lower is still used	pool	TODO
-U1472	v3-core	test/UniswapV3Pool.spec.ts	636		current tick accumulator increases by tick over time	pool	TODO
-U1473	v3-core	test/UniswapV3Pool.spec.ts	648		current tick accumulator after single swap	pool	TODO
-U1474	v3-core	test/UniswapV3Pool.spec.ts	658		current tick accumulator after two swaps	pool	TODO
-U1475	v3-core	test/UniswapV3Pool.spec.ts	679		mint to the right of the current price	pool	TODO
-U1476	v3-core	test/UniswapV3Pool.spec.ts	698		mint to the left of the current price	pool	TODO
-U1477	v3-core	test/UniswapV3Pool.spec.ts	717		mint within the current price	pool	TODO
-U1478	v3-core	test/UniswapV3Pool.spec.ts	736		cannot remove more than the entire position	pool	TODO
-U1479	v3-core	test/UniswapV3Pool.spec.ts	744		collect fees within the current price after swap	pool	TODO
-U1480	v3-core	test/UniswapV3Pool.spec.ts	793	post-initialize at medium fee > k (implicit)	returns 0 before initialization	pool	TODO
-U1481	v3-core	test/UniswapV3Pool.spec.ts	799		returns initial liquidity	pool	TODO
-U1482	v3-core	test/UniswapV3Pool.spec.ts	802		returns in supply in range	pool	TODO
-U1483	v3-core	test/UniswapV3Pool.spec.ts	806		excludes supply at tick above current tick	pool	TODO
-U1484	v3-core	test/UniswapV3Pool.spec.ts	810		excludes supply at tick below current tick	pool	TODO
-U1485	v3-core	test/UniswapV3Pool.spec.ts	814		updates correctly when exiting range	pool	TODO
-U1486	v3-core	test/UniswapV3Pool.spec.ts	836		updates correctly when entering range	pool	TODO
-U1487	v3-core	test/UniswapV3Pool.spec.ts	865		limit selling 0 for 1 at tick 0 thru 1	pool	TODO
-U1488	v3-core	test/UniswapV3Pool.spec.ts	882		limit selling 1 for 0 at tick 0 thru -1	pool	TODO
-U1489	v3-core	test/UniswapV3Pool.spec.ts	901	fee is on	limit selling 0 for 1 at tick 0 thru 1	pool	TODO
-U1490	v3-core	test/UniswapV3Pool.spec.ts	918	fee is on	limit selling 1 for 0 at tick 0 thru -1	pool	TODO
-U1491	v3-core	test/UniswapV3Pool.spec.ts	943		works with multiple LPs	pool	TODO
-U1492	v3-core	test/UniswapV3Pool.spec.ts	973		works just before the cap binds	pool	TODO
-U1493	v3-core	test/UniswapV3Pool.spec.ts	983		works just after the cap binds	pool	TODO
-U1494	v3-core	test/UniswapV3Pool.spec.ts	993		works well after the cap binds	pool	TODO
-U1495	v3-core	test/UniswapV3Pool.spec.ts	1011		token0	pool	TODO
-U1496	v3-core	test/UniswapV3Pool.spec.ts	1024		token1	pool	TODO
-U1497	v3-core	test/UniswapV3Pool.spec.ts	1037		token0 and token1	pool	TODO
-U1498	v3-core	test/UniswapV3Pool.spec.ts	1063		is initially set to 0	pool	TODO
-U1499	v3-core	test/UniswapV3Pool.spec.ts	1067		can be changed by the owner	pool	TODO
-U1500	v3-core	test/UniswapV3Pool.spec.ts	1072		cannot be changed out of bounds	pool	TODO
-U1501	v3-core	test/UniswapV3Pool.spec.ts	1077		cannot be changed by addresses that are not owner	pool	TODO
-U1502	v3-core	test/UniswapV3Pool.spec.ts	1108		position owner gets full fees when protocol fee is off	pool	TODO
-U1503	v3-core	test/UniswapV3Pool.spec.ts	1120		swap fees accumulate as expected (0 for 1)	pool	TODO
-U1504	v3-core	test/UniswapV3Pool.spec.ts	1146		swap fees accumulate as expected (1 for 0)	pool	TODO
-U1505	v3-core	test/UniswapV3Pool.spec.ts	1172		position owner gets partial fees when protocol fee is on	pool	TODO
-U1506	v3-core	test/UniswapV3Pool.spec.ts	1186	#collectProtocol	returns 0 if no fees	pool	TODO
-U1507	v3-core	test/UniswapV3Pool.spec.ts	1193		can collect fees	pool	TODO
-U1508	v3-core	test/UniswapV3Pool.spec.ts	1207		fees collected can differ between token0 and token1	pool	TODO
-U1509	v3-core	test/UniswapV3Pool.spec.ts	1231		fees collected by lp after two swaps should be double one swap	pool	TODO
-U1510	v3-core	test/UniswapV3Pool.spec.ts	1248		fees collected after two swaps with fee turned on in middle are fees from last swap (not confiscatory)	pool	TODO
-U1511	v3-core	test/UniswapV3Pool.spec.ts	1267		fees collected by lp after two swaps with intermediate withdrawal	pool	TODO
-U1512	v3-core	test/UniswapV3Pool.spec.ts	1314	#tickSpacing > tickSpacing = 12 > post initialize	mint can only be called for multiples of 12	pool	TODO
-U1513	v3-core	test/UniswapV3Pool.spec.ts	1318	#tickSpacing > tickSpacing = 12 > post initialize	mint can be called with multiples of 12	pool	TODO
-U1514	v3-core	test/UniswapV3Pool.spec.ts	1322	#tickSpacing > tickSpacing = 12 > post initialize	swapping across gaps works in 1 for 0 direction	pool	TODO
-U1515	v3-core	test/UniswapV3Pool.spec.ts	1333	#tickSpacing > tickSpacing = 12 > post initialize	swapping across gaps works in 0 for 1 direction	pool	TODO
-U1516	v3-core	test/UniswapV3Pool.spec.ts	1349		tick transition cannot run twice if zero for one swap ends at fractional price just below tick	pool	TODO
-U1517	v3-core	test/UniswapV3Pool.spec.ts	1397	#flash	fails if not initialized	pool	TODO
-U1518	v3-core	test/UniswapV3Pool.spec.ts	1402	#flash	fails if no liquidity	pool	TODO
-U1519	v3-core	test/UniswapV3Pool.spec.ts	1417	fee off	emits an event	pool	TODO
-U1520	v3-core	test/UniswapV3Pool.spec.ts	1423		transfers the amount0 to the recipient	pool	TODO
-U1521	v3-core	test/UniswapV3Pool.spec.ts	1428		transfers the amount1 to the recipient	pool	TODO
-U1522	v3-core	test/UniswapV3Pool.spec.ts	1433		can flash only token0	pool	TODO
-U1523	v3-core	test/UniswapV3Pool.spec.ts	1439		can flash only token1	pool	TODO
-U1524	v3-core	test/UniswapV3Pool.spec.ts	1445		can flash entire token balance	pool	TODO
-U1525	v3-core	test/UniswapV3Pool.spec.ts	1452		no-op if both amounts are 0	pool	TODO
-U1526	v3-core	test/UniswapV3Pool.spec.ts	1455		fails if flash amount is greater than token balance	pool	TODO
-U1527	v3-core	test/UniswapV3Pool.spec.ts	1459		calls the flash callback on the sender with correct fee amounts	pool	TODO
-U1528	v3-core	test/UniswapV3Pool.spec.ts	1462		increases the fee growth by the expected amount	pool	TODO
-U1529	v3-core	test/UniswapV3Pool.spec.ts	1471		fails if original balance not returned in either token	pool	TODO
-U1530	v3-core	test/UniswapV3Pool.spec.ts	1475		fails if underpays either token	pool	TODO
-U1531	v3-core	test/UniswapV3Pool.spec.ts	1479		allows donating token0	pool	TODO
-U1532	v3-core	test/UniswapV3Pool.spec.ts	1488		allows donating token1	pool	TODO
-U1533	v3-core	test/UniswapV3Pool.spec.ts	1497		allows donating token0 and token1 together	pool	TODO
-U1534	v3-core	test/UniswapV3Pool.spec.ts	1518		emits an event	pool	TODO
-U1535	v3-core	test/UniswapV3Pool.spec.ts	1524		increases the fee growth by the expected amount	pool	TODO
-U1536	v3-core	test/UniswapV3Pool.spec.ts	1538		allows donating token0	pool	TODO
-U1537	v3-core	test/UniswapV3Pool.spec.ts	1551		allows donating token1	pool	TODO
-U1538	v3-core	test/UniswapV3Pool.spec.ts	1564		allows donating token0 and token1 together	pool	TODO
-U1539	v3-core	test/UniswapV3Pool.spec.ts	1587	#increaseObservationCardinalityNext	cannot be called before initialization	pool	TODO
-U1540	v3-core	test/UniswapV3Pool.spec.ts	1592	#increaseObservationCardinalityNext > after initialization	oracle starting state after initialization	pool	TODO
-U1541	v3-core	test/UniswapV3Pool.spec.ts	1608	#increaseObservationCardinalityNext > after initialization	increases observation cardinality next	pool	TODO
-U1542	v3-core	test/UniswapV3Pool.spec.ts	1615	#increaseObservationCardinalityNext > after initialization	is no op if target is already exceeded	pool	TODO
-U1543	v3-core	test/UniswapV3Pool.spec.ts	1631		can only be called by factory owner	pool	TODO
-U1544	v3-core	test/UniswapV3Pool.spec.ts	1634		fails if fee is lt 4 or gt 10	pool	TODO
-U1545	v3-core	test/UniswapV3Pool.spec.ts	1642		succeeds for fee of 4	pool	TODO
-U1546	v3-core	test/UniswapV3Pool.spec.ts	1645		succeeds for fee of 10	pool	TODO
-U1547	v3-core	test/UniswapV3Pool.spec.ts	1648		sets protocol fee	pool	TODO
-U1548	v3-core	test/UniswapV3Pool.spec.ts	1652		can change protocol fee	pool	TODO
-U1549	v3-core	test/UniswapV3Pool.spec.ts	1657		can turn off protocol fee	pool	TODO
-U1550	v3-core	test/UniswapV3Pool.spec.ts	1662		emits an event when turned on	pool	TODO
-U1551	v3-core	test/UniswapV3Pool.spec.ts	1665		emits an event when turned off	pool	TODO
-U1552	v3-core	test/UniswapV3Pool.spec.ts	1669		emits an event when changed	pool	TODO
-U1553	v3-core	test/UniswapV3Pool.spec.ts	1673		emits an event when unchanged	pool	TODO
-U1554	v3-core	test/UniswapV3Pool.spec.ts	1685		cannot reenter from swap callback	pool	TODO
-U1555	v3-core	test/UniswapV3Pool.spec.ts	1703	#snapshotCumulativesInside	throws if ticks are in reverse order	pool	TODO
-U1556	v3-core	test/UniswapV3Pool.spec.ts	1706	#snapshotCumulativesInside	throws if ticks are the same	pool	TODO
-U1557	v3-core	test/UniswapV3Pool.spec.ts	1709	#snapshotCumulativesInside	throws if tick lower is too low	pool	TODO
-U1558	v3-core	test/UniswapV3Pool.spec.ts	1712	#snapshotCumulativesInside	throws if tick upper is too high	pool	TODO
-U1559	v3-core	test/UniswapV3Pool.spec.ts	1715	#snapshotCumulativesInside	throws if tick lower is not initialized	pool	TODO
-U1560	v3-core	test/UniswapV3Pool.spec.ts	1718	#snapshotCumulativesInside	throws if tick upper is not initialized	pool	TODO
-U1561	v3-core	test/UniswapV3Pool.spec.ts	1721	#snapshotCumulativesInside	is zero immediately after initialize	pool	TODO
-U1562	v3-core	test/UniswapV3Pool.spec.ts	1731	#snapshotCumulativesInside	increases by expected amount when time elapses in the range	pool	TODO
-U1563	v3-core	test/UniswapV3Pool.spec.ts	1742	#snapshotCumulativesInside	does not account for time increase above range	pool	TODO
-U1564	v3-core	test/UniswapV3Pool.spec.ts	1755	#snapshotCumulativesInside	does not account for time increase below range	pool	TODO
-U1565	v3-core	test/UniswapV3Pool.spec.ts	1769	#snapshotCumulativesInside	time increase below range is not counted	pool	TODO
-U1566	v3-core	test/UniswapV3Pool.spec.ts	1784	#snapshotCumulativesInside	time increase above range is not counted	pool	TODO
-U1567	v3-core	test/UniswapV3Pool.spec.ts	1799	#snapshotCumulativesInside	positions minted after time spent	pool	TODO
-U1568	v3-core	test/UniswapV3Pool.spec.ts	1815	#snapshotCumulativesInside	overlapping liquidity is aggregated	pool	TODO
-U1569	v3-core	test/UniswapV3Pool.spec.ts	1829	#snapshotCumulativesInside	relative behavior of snapshots	pool	TODO
-U1570	v3-core	test/UniswapV3Pool.spec.ts	1860	fees overflow scenarios	up to max uint 128	pool	TODO
-U1571	v3-core	test/UniswapV3Pool.spec.ts	1884		overflow max uint 128	pool	TODO
-U1572	v3-core	test/UniswapV3Pool.spec.ts	1910		overflow max uint 128 after poke burns fees owed to 0	pool	TODO
-U1573	v3-core	test/UniswapV3Pool.spec.ts	1930		two positions at the same snapshot	pool	TODO
-U1574	v3-core	test/UniswapV3Pool.spec.ts	1949		two positions 1 wei of fees apart overflows exactly once	pool	TODO
-U1575	v3-core	test/UniswapV3Pool.spec.ts	1981		underpay zero for one and exact in	pool	TODO
-U1576	v3-core	test/UniswapV3Pool.spec.ts	1986		pay in the wrong token zero for one and exact in	pool	TODO
-U1577	v3-core	test/UniswapV3Pool.spec.ts	1991		overpay zero for one and exact in	pool	TODO
-U1578	v3-core	test/UniswapV3Pool.spec.ts	1996		underpay zero for one and exact out	pool	TODO
-U1579	v3-core	test/UniswapV3Pool.spec.ts	2001		pay in the wrong token zero for one and exact out	pool	TODO
-U1580	v3-core	test/UniswapV3Pool.spec.ts	2006		overpay zero for one and exact out	pool	TODO
-U1581	v3-core	test/UniswapV3Pool.spec.ts	2011		underpay one for zero and exact in	pool	TODO
-U1582	v3-core	test/UniswapV3Pool.spec.ts	2016		pay in the wrong token one for zero and exact in	pool	TODO
-U1583	v3-core	test/UniswapV3Pool.spec.ts	2021		overpay one for zero and exact in	pool	TODO
-U1584	v3-core	test/UniswapV3Pool.spec.ts	2026		underpay one for zero and exact out	pool	TODO
-U1585	v3-core	test/UniswapV3Pool.spec.ts	2031		pay in the wrong token one for zero and exact out	pool	TODO
-U1586	v3-core	test/UniswapV3Pool.spec.ts	2036		overpay one for zero and exact out	pool	TODO
+U1421	v3-core	test/UniswapV3Pool.spec.ts	106		constructor initializes immutables	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::constructor_initializes_immutables
+U1422	v3-core	test/UniswapV3Pool.spec.ts	114	#initialize	fails if already initialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_already_initialized
+U1423	v3-core	test/UniswapV3Pool.spec.ts	118	#initialize	fails if starting price is too low	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_starting_price_is_too_low
+U1424	v3-core	test/UniswapV3Pool.spec.ts	122	#initialize	fails if starting price is too high	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_starting_price_is_too_high
+U1425	v3-core	test/UniswapV3Pool.spec.ts	126	#initialize	can be initialized at MIN_SQRT_RATIO	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_be_initialized_at_min_sqrt_ratio
+U1426	v3-core	test/UniswapV3Pool.spec.ts	130	#initialize	can be initialized at MAX_SQRT_RATIO - 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_be_initialized_at_max_sqrt_ratio_minus_1
+U1427	v3-core	test/UniswapV3Pool.spec.ts	134	#initialize	sets initial variables	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::sets_initial_variables
+U1428	v3-core	test/UniswapV3Pool.spec.ts	143		initializes the first observations slot	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1429	v3-core	test/UniswapV3Pool.spec.ts	152		emits a Initialized event with the input tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::emits_a_initialized_event_with_the_input_tick
+U1430	v3-core	test/UniswapV3Pool.spec.ts	159	#increaseObservationCardinalityNext	can only be called after initialize	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1431	v3-core	test/UniswapV3Pool.spec.ts	162	#increaseObservationCardinalityNext	emits an event including both old and new	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1432	v3-core	test/UniswapV3Pool.spec.ts	168	#increaseObservationCardinalityNext	does not emit an event for no op call	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1433	v3-core	test/UniswapV3Pool.spec.ts	173	#increaseObservationCardinalityNext	does not change cardinality next if less than current	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1434	v3-core	test/UniswapV3Pool.spec.ts	179	#increaseObservationCardinalityNext	increases cardinality and cardinality next first time	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1435	v3-core	test/UniswapV3Pool.spec.ts	189	#mint	fails if not initialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_not_initialized
+U1436	v3-core	test/UniswapV3Pool.spec.ts	199	failure cases	fails if tickLower greater than tickUpper	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_tick_lower_greater_than_tick_upper
+U1437	v3-core	test/UniswapV3Pool.spec.ts	203	failure cases	fails if tickLower less than min tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_tick_lower_less_than_min_tick
+U1438	v3-core	test/UniswapV3Pool.spec.ts	207	failure cases	fails if tickUpper greater than max tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_tick_upper_greater_than_max_tick
+U1439	v3-core	test/UniswapV3Pool.spec.ts	211	failure cases	fails if amount exceeds the max	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_amount_exceeds_the_max
+U1440	v3-core	test/UniswapV3Pool.spec.ts	219	failure cases	fails if total amount at tick exceeds the max	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_total_amount_at_tick_exceeds_the_max
+U1441	v3-core	test/UniswapV3Pool.spec.ts	236		fails if amount is 0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fails_if_amount_is_0
+U1442	v3-core	test/UniswapV3Pool.spec.ts	242	success cases	initial balances	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::initial_balances
+U1443	v3-core	test/UniswapV3Pool.spec.ts	247		initial tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::initial_tick
+U1444	v3-core	test/UniswapV3Pool.spec.ts	252	above current price	transfers token0 only	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::transfers_token0_only
+U1445	v3-core	test/UniswapV3Pool.spec.ts	261		max tick with max leverage	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::max_tick_with_max_leverage
+U1446	v3-core	test/UniswapV3Pool.spec.ts	267		works for max tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_for_max_tick
+U1447	v3-core	test/UniswapV3Pool.spec.ts	275		removing works	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::removing_works_above_current_price
+U1448	v3-core	test/UniswapV3Pool.spec.ts	283		adds liquidity to liquidityGross	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::adds_liquidity_to_liquidity_gross
+U1449	v3-core	test/UniswapV3Pool.spec.ts	301		removes liquidity from liquidityGross	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::removes_liquidity_from_liquidity_gross
+U1450	v3-core	test/UniswapV3Pool.spec.ts	309		clears tick lower if last position is removed	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::clears_tick_lower_if_last_position_is_removed
+U1451	v3-core	test/UniswapV3Pool.spec.ts	318		clears tick upper if last position is removed	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::clears_tick_upper_if_last_position_is_removed
+U1452	v3-core	test/UniswapV3Pool.spec.ts	326		only clears the tick that is not used at all	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::only_clears_the_tick_that_is_not_used_at_all
+U1453	v3-core	test/UniswapV3Pool.spec.ts	341		does not write an observation	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1454	v3-core	test/UniswapV3Pool.spec.ts	360	including current price	price within range: transfers current price of both tokens	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::price_within_range_transfers_current_price_of_both_tokens
+U1455	v3-core	test/UniswapV3Pool.spec.ts	370		initializes lower tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::initializes_lower_tick
+U1456	v3-core	test/UniswapV3Pool.spec.ts	376		initializes upper tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::initializes_upper_tick
+U1457	v3-core	test/UniswapV3Pool.spec.ts	382		works for min/max tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_for_min_max_tick
+U1458	v3-core	test/UniswapV3Pool.spec.ts	392		removing works	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::removing_works_including_current_price
+U1459	v3-core	test/UniswapV3Pool.spec.ts	406		writes an observation	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1460	v3-core	test/UniswapV3Pool.spec.ts	425	below current price	transfers token1 only	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::transfers_token1_only
+U1461	v3-core	test/UniswapV3Pool.spec.ts	434		min tick with max leverage	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::min_tick_with_max_leverage
+U1462	v3-core	test/UniswapV3Pool.spec.ts	440		works for min tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_for_min_tick
+U1463	v3-core	test/UniswapV3Pool.spec.ts	448		removing works	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::removing_works_below_current_price
+U1464	v3-core	test/UniswapV3Pool.spec.ts	462		does not write an observation	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1465	v3-core	test/UniswapV3Pool.spec.ts	481		protocol fees accumulate as expected during swap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::protocol_fees_accumulate_as_expected_during_swap
+U1466	v3-core	test/UniswapV3Pool.spec.ts	493		positions are protected before protocol fee is turned on	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::positions_are_protected_before_protocol_fee_is_turned_on
+U1467	v3-core	test/UniswapV3Pool.spec.ts	508		poke is not allowed on uninitialized position	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::poke_is_not_allowed_on_uninitialized_position
+U1468	v3-core	test/UniswapV3Pool.spec.ts	563		does not clear the position fee growth snapshot if no more liquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::does_not_clear_the_position_fee_growth_snapshot_if_no_more_liquidity
+U1469	v3-core	test/UniswapV3Pool.spec.ts	584		clears the tick if its the last position using it	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::clears_the_tick_if_its_the_last_position_using_it
+U1470	v3-core	test/UniswapV3Pool.spec.ts	596		clears only the lower tick if upper is still used	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::clears_only_the_lower_tick_if_upper_is_still_used
+U1471	v3-core	test/UniswapV3Pool.spec.ts	609		clears only the upper tick if lower is still used	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::clears_only_the_upper_tick_if_lower_is_still_used
+U1472	v3-core	test/UniswapV3Pool.spec.ts	636		current tick accumulator increases by tick over time	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1473	v3-core	test/UniswapV3Pool.spec.ts	648		current tick accumulator after single swap	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1474	v3-core	test/UniswapV3Pool.spec.ts	658		current tick accumulator after two swaps	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1475	v3-core	test/UniswapV3Pool.spec.ts	679		mint to the right of the current price	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::mint_to_the_right_of_the_current_price
+U1476	v3-core	test/UniswapV3Pool.spec.ts	698		mint to the left of the current price	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::mint_to_the_left_of_the_current_price
+U1477	v3-core	test/UniswapV3Pool.spec.ts	717		mint within the current price	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::mint_within_the_current_price
+U1478	v3-core	test/UniswapV3Pool.spec.ts	736		cannot remove more than the entire position	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::cannot_remove_more_than_the_entire_position
+U1479	v3-core	test/UniswapV3Pool.spec.ts	744		collect fees within the current price after swap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::collect_fees_within_the_current_price_after_swap
+U1480	v3-core	test/UniswapV3Pool.spec.ts	793	post-initialize at medium fee > k (implicit)	returns 0 before initialization	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::returns_0_before_initialization
+U1481	v3-core	test/UniswapV3Pool.spec.ts	799		returns initial liquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::returns_initial_liquidity
+U1482	v3-core	test/UniswapV3Pool.spec.ts	802		returns in supply in range	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::returns_in_supply_in_range
+U1483	v3-core	test/UniswapV3Pool.spec.ts	806		excludes supply at tick above current tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::excludes_supply_at_tick_above_current_tick
+U1484	v3-core	test/UniswapV3Pool.spec.ts	810		excludes supply at tick below current tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::excludes_supply_at_tick_below_current_tick
+U1485	v3-core	test/UniswapV3Pool.spec.ts	814		updates correctly when exiting range	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::updates_correctly_when_exiting_range
+U1486	v3-core	test/UniswapV3Pool.spec.ts	836		updates correctly when entering range	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::updates_correctly_when_entering_range
+U1487	v3-core	test/UniswapV3Pool.spec.ts	865		limit selling 0 for 1 at tick 0 thru 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::limit_selling_0_for_1_at_tick_0_thru_1
+U1488	v3-core	test/UniswapV3Pool.spec.ts	882		limit selling 1 for 0 at tick 0 thru -1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::limit_selling_1_for_0_at_tick_0_thru_minus_1
+U1489	v3-core	test/UniswapV3Pool.spec.ts	901	fee is on	limit selling 0 for 1 at tick 0 thru 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fee_is_on_limit_selling_0_for_1_at_tick_0_thru_1
+U1490	v3-core	test/UniswapV3Pool.spec.ts	918	fee is on	limit selling 1 for 0 at tick 0 thru -1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fee_is_on_limit_selling_1_for_0_at_tick_0_thru_minus_1
+U1491	v3-core	test/UniswapV3Pool.spec.ts	943		works with multiple LPs	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_with_multiple_lps
+U1492	v3-core	test/UniswapV3Pool.spec.ts	973		works just before the cap binds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_just_before_the_cap_binds
+U1493	v3-core	test/UniswapV3Pool.spec.ts	983		works just after the cap binds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_just_after_the_cap_binds
+U1494	v3-core	test/UniswapV3Pool.spec.ts	993		works well after the cap binds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::works_well_after_the_cap_binds
+U1495	v3-core	test/UniswapV3Pool.spec.ts	1011		token0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::token0
+U1496	v3-core	test/UniswapV3Pool.spec.ts	1024		token1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::token1
+U1497	v3-core	test/UniswapV3Pool.spec.ts	1037		token0 and token1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::token0_and_token1
+U1498	v3-core	test/UniswapV3Pool.spec.ts	1063		is initially set to 0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::is_initially_set_to_0
+U1499	v3-core	test/UniswapV3Pool.spec.ts	1067		can be changed by the owner	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_be_changed_by_the_owner
+U1500	v3-core	test/UniswapV3Pool.spec.ts	1072		cannot be changed out of bounds	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1501	v3-core	test/UniswapV3Pool.spec.ts	1077		cannot be changed by addresses that are not owner	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1502	v3-core	test/UniswapV3Pool.spec.ts	1108		position owner gets full fees when protocol fee is off	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::position_owner_gets_full_fees_when_protocol_fee_is_off
+U1503	v3-core	test/UniswapV3Pool.spec.ts	1120		swap fees accumulate as expected (0 for 1)	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::swap_fees_accumulate_as_expected_0_for_1
+U1504	v3-core	test/UniswapV3Pool.spec.ts	1146		swap fees accumulate as expected (1 for 0)	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::swap_fees_accumulate_as_expected_1_for_0
+U1505	v3-core	test/UniswapV3Pool.spec.ts	1172		position owner gets partial fees when protocol fee is on	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::position_owner_gets_partial_fees_when_protocol_fee_is_on
+U1506	v3-core	test/UniswapV3Pool.spec.ts	1186	#collectProtocol	returns 0 if no fees	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::returns_0_if_no_fees
+U1507	v3-core	test/UniswapV3Pool.spec.ts	1193		can collect fees	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_collect_fees
+U1508	v3-core	test/UniswapV3Pool.spec.ts	1207		fees collected can differ between token0 and token1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fees_collected_can_differ_between_token0_and_token1
+U1509	v3-core	test/UniswapV3Pool.spec.ts	1231		fees collected by lp after two swaps should be double one swap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fees_collected_by_lp_after_two_swaps_should_be_double_one_swap
+U1510	v3-core	test/UniswapV3Pool.spec.ts	1248		fees collected after two swaps with fee turned on in middle are fees from last swap (not confiscatory)	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fees_collected_after_two_swaps_with_fee_turned_on_in_middle_are_fees_from_last_swap_not_confiscatory
+U1511	v3-core	test/UniswapV3Pool.spec.ts	1267		fees collected by lp after two swaps with intermediate withdrawal	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::fees_collected_by_lp_after_two_swaps_with_intermediate_withdrawal
+U1512	v3-core	test/UniswapV3Pool.spec.ts	1314	#tickSpacing > tickSpacing = 12 > post initialize	mint can only be called for multiples of 12	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::mint_can_only_be_called_for_multiples_of_12
+U1513	v3-core	test/UniswapV3Pool.spec.ts	1318	#tickSpacing > tickSpacing = 12 > post initialize	mint can be called with multiples of 12	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::mint_can_be_called_with_multiples_of_12
+U1514	v3-core	test/UniswapV3Pool.spec.ts	1322	#tickSpacing > tickSpacing = 12 > post initialize	swapping across gaps works in 1 for 0 direction	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::swapping_across_gaps_works_in_1_for_0_direction
+U1515	v3-core	test/UniswapV3Pool.spec.ts	1333	#tickSpacing > tickSpacing = 12 > post initialize	swapping across gaps works in 0 for 1 direction	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::swapping_across_gaps_works_in_0_for_1_direction
+U1516	v3-core	test/UniswapV3Pool.spec.ts	1349		tick transition cannot run twice if zero for one swap ends at fractional price just below tick	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::tick_transition_cannot_run_twice_if_zero_for_one_swap_ends_at_fractional_price_just_below_tick
+U1517	v3-core	test/UniswapV3Pool.spec.ts	1397	#flash	fails if not initialized	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1518	v3-core	test/UniswapV3Pool.spec.ts	1402	#flash	fails if no liquidity	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1519	v3-core	test/UniswapV3Pool.spec.ts	1417	fee off	emits an event	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1520	v3-core	test/UniswapV3Pool.spec.ts	1423		transfers the amount0 to the recipient	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1521	v3-core	test/UniswapV3Pool.spec.ts	1428		transfers the amount1 to the recipient	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1522	v3-core	test/UniswapV3Pool.spec.ts	1433		can flash only token0	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1523	v3-core	test/UniswapV3Pool.spec.ts	1439		can flash only token1	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1524	v3-core	test/UniswapV3Pool.spec.ts	1445		can flash entire token balance	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1525	v3-core	test/UniswapV3Pool.spec.ts	1452		no-op if both amounts are 0	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1526	v3-core	test/UniswapV3Pool.spec.ts	1455		fails if flash amount is greater than token balance	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1527	v3-core	test/UniswapV3Pool.spec.ts	1459		calls the flash callback on the sender with correct fee amounts	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1528	v3-core	test/UniswapV3Pool.spec.ts	1462		increases the fee growth by the expected amount	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1529	v3-core	test/UniswapV3Pool.spec.ts	1471		fails if original balance not returned in either token	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1530	v3-core	test/UniswapV3Pool.spec.ts	1475		fails if underpays either token	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1531	v3-core	test/UniswapV3Pool.spec.ts	1479		allows donating token0	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1532	v3-core	test/UniswapV3Pool.spec.ts	1488		allows donating token1	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1533	v3-core	test/UniswapV3Pool.spec.ts	1497		allows donating token0 and token1 together	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1534	v3-core	test/UniswapV3Pool.spec.ts	1518		emits an event	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1535	v3-core	test/UniswapV3Pool.spec.ts	1524		increases the fee growth by the expected amount	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1536	v3-core	test/UniswapV3Pool.spec.ts	1538		allows donating token0	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1537	v3-core	test/UniswapV3Pool.spec.ts	1551		allows donating token1	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1538	v3-core	test/UniswapV3Pool.spec.ts	1564		allows donating token0 and token1 together	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U1539	v3-core	test/UniswapV3Pool.spec.ts	1587	#increaseObservationCardinalityNext	cannot be called before initialization	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1540	v3-core	test/UniswapV3Pool.spec.ts	1592	#increaseObservationCardinalityNext > after initialization	oracle starting state after initialization	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1541	v3-core	test/UniswapV3Pool.spec.ts	1608	#increaseObservationCardinalityNext > after initialization	increases observation cardinality next	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1542	v3-core	test/UniswapV3Pool.spec.ts	1615	#increaseObservationCardinalityNext > after initialization	is no op if target is already exceeded	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1543	v3-core	test/UniswapV3Pool.spec.ts	1631		can only be called by factory owner	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1544	v3-core	test/UniswapV3Pool.spec.ts	1634		fails if fee is lt 4 or gt 10	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1545	v3-core	test/UniswapV3Pool.spec.ts	1642		succeeds for fee of 4	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::succeeds_for_fee_of_4
+U1546	v3-core	test/UniswapV3Pool.spec.ts	1645		succeeds for fee of 10	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::succeeds_for_fee_of_10
+U1547	v3-core	test/UniswapV3Pool.spec.ts	1648		sets protocol fee	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::sets_protocol_fee
+U1548	v3-core	test/UniswapV3Pool.spec.ts	1652		can change protocol fee	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_change_protocol_fee
+U1549	v3-core	test/UniswapV3Pool.spec.ts	1657		can turn off protocol fee	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::can_turn_off_protocol_fee
+U1550	v3-core	test/UniswapV3Pool.spec.ts	1662		emits an event when turned on	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1551	v3-core	test/UniswapV3Pool.spec.ts	1665		emits an event when turned off	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1552	v3-core	test/UniswapV3Pool.spec.ts	1669		emits an event when changed	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1553	v3-core	test/UniswapV3Pool.spec.ts	1673		emits an event when unchanged	pool	na:SetProtocolFee is the canister's SNS-only governance endpoint (owner check, 0 or 4..=10 bounds, ProtocolFeeSet event); the core only applies the divisor, tested in tests/pool_v3.rs
+U1554	v3-core	test/UniswapV3Pool.spec.ts	1685		cannot reenter from swap callback	pool	na:EVM swap callback reentrancy; the core has no callbacks and an operation runs without awaits
+U1555	v3-core	test/UniswapV3Pool.spec.ts	1703	#snapshotCumulativesInside	throws if ticks are in reverse order	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1556	v3-core	test/UniswapV3Pool.spec.ts	1706	#snapshotCumulativesInside	throws if ticks are the same	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1557	v3-core	test/UniswapV3Pool.spec.ts	1709	#snapshotCumulativesInside	throws if tick lower is too low	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1558	v3-core	test/UniswapV3Pool.spec.ts	1712	#snapshotCumulativesInside	throws if tick upper is too high	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1559	v3-core	test/UniswapV3Pool.spec.ts	1715	#snapshotCumulativesInside	throws if tick lower is not initialized	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1560	v3-core	test/UniswapV3Pool.spec.ts	1718	#snapshotCumulativesInside	throws if tick upper is not initialized	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1561	v3-core	test/UniswapV3Pool.spec.ts	1721	#snapshotCumulativesInside	is zero immediately after initialize	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1562	v3-core	test/UniswapV3Pool.spec.ts	1731	#snapshotCumulativesInside	increases by expected amount when time elapses in the range	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1563	v3-core	test/UniswapV3Pool.spec.ts	1742	#snapshotCumulativesInside	does not account for time increase above range	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1564	v3-core	test/UniswapV3Pool.spec.ts	1755	#snapshotCumulativesInside	does not account for time increase below range	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1565	v3-core	test/UniswapV3Pool.spec.ts	1769	#snapshotCumulativesInside	time increase below range is not counted	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1566	v3-core	test/UniswapV3Pool.spec.ts	1784	#snapshotCumulativesInside	time increase above range is not counted	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1567	v3-core	test/UniswapV3Pool.spec.ts	1799	#snapshotCumulativesInside	positions minted after time spent	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1568	v3-core	test/UniswapV3Pool.spec.ts	1815	#snapshotCumulativesInside	overlapping liquidity is aggregated	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1569	v3-core	test/UniswapV3Pool.spec.ts	1829	#snapshotCumulativesInside	relative behavior of snapshots	pool	na:oracle observations are a non-goal (no on-chain price oracle)
+U1570	v3-core	test/UniswapV3Pool.spec.ts	1860	fees overflow scenarios	up to max uint 128	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::up_to_max_uint_128
+U1571	v3-core	test/UniswapV3Pool.spec.ts	1884		overflow max uint 128	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overflow_max_uint_128
+U1572	v3-core	test/UniswapV3Pool.spec.ts	1910		overflow max uint 128 after poke burns fees owed to 0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overflow_max_uint_128_after_poke_burns_fees_owed_to_0
+U1573	v3-core	test/UniswapV3Pool.spec.ts	1930		two positions at the same snapshot	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::two_positions_at_the_same_snapshot
+U1574	v3-core	test/UniswapV3Pool.spec.ts	1949		two positions 1 wei of fees apart overflows exactly once	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::two_positions_1_wei_of_fees_apart_overflows_exactly_once
+U1575	v3-core	test/UniswapV3Pool.spec.ts	1981		underpay zero for one and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::underpay_zero_for_one_and_exact_in
+U1576	v3-core	test/UniswapV3Pool.spec.ts	1986		pay in the wrong token zero for one and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::pay_in_the_wrong_token_zero_for_one_and_exact_in
+U1577	v3-core	test/UniswapV3Pool.spec.ts	1991		overpay zero for one and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overpay_zero_for_one_and_exact_in
+U1578	v3-core	test/UniswapV3Pool.spec.ts	1996		underpay zero for one and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::underpay_zero_for_one_and_exact_out
+U1579	v3-core	test/UniswapV3Pool.spec.ts	2001		pay in the wrong token zero for one and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::pay_in_the_wrong_token_zero_for_one_and_exact_out
+U1580	v3-core	test/UniswapV3Pool.spec.ts	2006		overpay zero for one and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overpay_zero_for_one_and_exact_out
+U1581	v3-core	test/UniswapV3Pool.spec.ts	2011		underpay one for zero and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::underpay_one_for_zero_and_exact_in
+U1582	v3-core	test/UniswapV3Pool.spec.ts	2016		pay in the wrong token one for zero and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::pay_in_the_wrong_token_one_for_zero_and_exact_in
+U1583	v3-core	test/UniswapV3Pool.spec.ts	2021		overpay one for zero and exact in	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overpay_one_for_zero_and_exact_in
+U1584	v3-core	test/UniswapV3Pool.spec.ts	2026		underpay one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::underpay_one_for_zero_and_exact_out
+U1585	v3-core	test/UniswapV3Pool.spec.ts	2031		pay in the wrong token one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::pay_in_the_wrong_token_one_for_zero_and_exact_out
+U1586	v3-core	test/UniswapV3Pool.spec.ts	2036		overpay one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overpay_one_for_zero_and_exact_out
 U1587	v3-core	test/UniswapV3Router.spec.ts	84		constructor initializes immutables	route	TODO
 U1588	v3-core	test/UniswapV3Router.spec.ts	108		multi-swap	route	TODO
 U1589	v3-core	test/__snapshots__/BitMath.spec.ts.snap	3	snapshot	BitMath #leastSignificantBit gas cost of max uint128 1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_gas
