@@ -12,6 +12,7 @@ spec:
           "canister_jobs",
           "collection_index",
           "gldt_swap",
+          "swapic_dex",
         ]
 ---
 # Rust canisters builds

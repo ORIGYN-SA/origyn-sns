@@ -155,6 +155,22 @@
       "type": "custom",
       "wasm": "backend/canisters/gldt_swap/target/wasm32-unknown-unknown/release/gldt_swap_canister.wasm.gz"
     },
+    "swapic_dex": {
+      "build": ["./scripts/build-canister.sh swapic_dex"],
+      "candid": "backend/canisters/swapic_dex/api/can.did",
+      "declarations": {
+        "bindings": ["ts", "js", "did"],
+        "env_override": null,
+        "output": "backend/canisters/swapic_dex/api/declarations"
+      },
+      "metadata": [
+        {
+          "name": "candid:service"
+        }
+      ],
+      "type": "custom",
+      "wasm": "backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz"
+    },
     "gldt_swap_old_archive": {
       "build": "",
       "candid": "backend/external_canisters/gldt_swap_archive/api/can.did",

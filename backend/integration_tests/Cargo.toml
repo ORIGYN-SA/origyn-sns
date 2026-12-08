@@ -68,6 +68,12 @@ canister_jobs_api = { path = "../canisters/canister_jobs/api" }
 origyn_nft_reference = { path = '../external_canisters/origyn_nft_reference/api' }
 ogy_legacy_ledger_canister = { path = '../external_canisters/ogy_legacy_ledger/api' }
 icrc_ledger_canister = { path = "../external_canisters/icrc_ledger/api" }
+swapic_dex_api_canister = { path = "../canisters/swapic_dex/api" }
+# The event log checks: hash chain, rebuild and invariants.
+swapic_dex_core = { path = "../canisters/swapic_dex/core" }
+# The certificate check of the event log tip: parse, BLS signature, delegation.
+ic-cbor = "3.2.0"
+ic-certificate-verification = "3.2.0"
 
 # GLDT bridge tests: recover voucher signers independently of the canister
 alloy-primitives = { workspace = true }

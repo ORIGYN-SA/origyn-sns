@@ -1,0 +1,26 @@
+//! Anyone (not anonymous) creates a pool between two approved tokens on an existing tier.
+
+use candid::{CandidType, Nat};
+use serde::Deserialize;
+
+use crate::{CommonError, PoolKey, PoolView};
+
+pub type Args = CreatePoolArgs;
+pub type Response = Result<PoolView, CreatePoolError>;
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CreatePoolArgs {
+    pub pool: PoolKey,
+    /// Square root of the starting price (token1 per token0), Q64.96.
+    pub sqrt_price_x96: Nat,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum CreatePoolError {
+    Common(CommonError),
+    TokensNotSorted,
+    SameToken,
+    FeeTierNotFound(u32),
+    PoolExists { pool_id: u32 },
+    InvalidPrice,
+}

@@ -1,0 +1,155 @@
+//! Install and upgrade. `init` accepts only `Args::Init` and `post_upgrade` only
+//! `Args::Upgrade`. Every refused check traps: a refused install leaves no canister state and
+//! a refused upgrade leaves the old code running. There is no `pre_upgrade`.
+
+mod init;
+mod post_upgrade;
+
+use candid::Principal;
+use ic_stable_structures::Memory;
+use swapic_dex_core::events::EventKind;
+use swapic_dex_core::store::{Overlay, Store};
+use swapic_dex_core::types::{Config, EventId, PauseState};
+use utils::consts::SNS_GOVERNANCE_CANISTER_ID;
+
+pub use swapic_dex_api_canister::Args;
+
+use crate::env::Env;
+use crate::state::config::{
+    check_commit_hash, check_fee_tiers, check_guardians, check_limits, default_limits,
+    CommitHashTooLong, FeeTierListError, GuardianListError, LimitError, LAYOUT_VERSION,
+};
+use crate::state::{CommitError, State};
+use crate::wire::{build_version_from_wire, fee_tier_from_wire, limits_from_wire, FeeTierError};
+
+/// Why an install was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallError {
+    /// An install takes `Args::Init`.
+    UpgradeArgument,
+    /// Outside test mode, the governance canister must be ORIGYN's.
+    GovernanceNotOrigyn {
+        given: Principal,
+    },
+    CommitHash(CommitHashTooLong),
+    FeeTier(FeeTierError),
+    FeeTiers(FeeTierListError),
+    Guardians(GuardianListError),
+    Limits(LimitError),
+    /// The event log already holds events.
+    AlreadyInstalled,
+    Commit(CommitError),
+}
+
+/// Why an upgrade was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpgradeError {
+    /// An upgrade takes `Args::Upgrade`.
+    InitArgument,
+    /// The stored layout is not one this code reads: `found` is the layout version the
+    /// stored config names, `None` when not even that decodes. Checked before anything else
+    /// is read.
+    UnknownLayout {
+        found: Option<u32>,
+    },
+    CommitHash(CommitHashTooLong),
+    /// This version has no journal to resolve, so it refuses every resolution.
+    TransferResolutionUnsupported {
+        count: usize,
+    },
+    Commit(CommitError),
+}
+
+/// The first install: checks the argument, writes the configuration with every switch
+/// running and no tokens, and logs `Installed`.
+pub fn install<M: Memory>(
+    state: &mut State<M>,
+    env: &impl Env,
+    args: Args,
+) -> Result<EventId, InstallError> {
+    let Args::Init(args) = args else {
+        return Err(InstallError::UpgradeArgument);
+    };
+    if !state.log.is_empty() {
+        return Err(InstallError::AlreadyInstalled);
+    }
+    if !args.test_mode && args.sns_governance != SNS_GOVERNANCE_CANISTER_ID {
+        return Err(InstallError::GovernanceNotOrigyn {
+            given: args.sns_governance,
+        });
+    }
+    check_commit_hash(&args.commit_hash).map_err(InstallError::CommitHash)?;
+    let fee_tiers = args
+        .fee_tiers
+        .iter()
+        .map(fee_tier_from_wire)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(InstallError::FeeTier)?;
+    check_fee_tiers(&fee_tiers).map_err(InstallError::FeeTiers)?;
+    check_guardians(&args.guardians).map_err(InstallError::Guardians)?;
+    let limits = args
+        .limits
+        .as_ref()
+        .map_or_else(default_limits, limits_from_wire);
+    check_limits(&limits).map_err(InstallError::Limits)?;
+    let config = Config {
+        layout_version: LAYOUT_VERSION,
+        version: build_version_from_wire(&args.version),
+        commit_hash: args.commit_hash,
+        test_mode: args.test_mode,
+        sns_governance: args.sns_governance,
+        guardians: args.guardians,
+        paused: PauseState::default(),
+        protocol_fee_divisor: 0,
+        fee_tiers,
+        limits,
+    };
+    let mut overlay = Overlay::new(&state.store);
+    overlay.set_config(config.clone());
+    let changes = overlay.into_changes();
+    state
+        .commit(env, EventKind::Installed { config }, changes)
+        .map_err(InstallError::Commit)
+}
+
+/// Every later version: checks the stored layout, records the new version and logs
+/// `Upgraded`.
+pub fn upgrade<M: Memory>(
+    state: &mut State<M>,
+    env: &impl Env,
+    args: Args,
+) -> Result<EventId, UpgradeError> {
+    let Args::Upgrade(args) = args else {
+        return Err(UpgradeError::InitArgument);
+    };
+    let found = state.store.layout_version();
+    if found != Some(LAYOUT_VERSION) {
+        return Err(UpgradeError::UnknownLayout { found });
+    }
+    check_commit_hash(&args.commit_hash).map_err(UpgradeError::CommitHash)?;
+    let config = state.store.config();
+    let resolutions = args.resolve_transfers.as_deref().unwrap_or_default();
+    if !resolutions.is_empty() {
+        return Err(UpgradeError::TransferResolutionUnsupported {
+            count: resolutions.len(),
+        });
+    }
+    let version = build_version_from_wire(&args.version);
+    let mut overlay = Overlay::new(&state.store);
+    overlay.set_config(Config {
+        version,
+        commit_hash: args.commit_hash.clone(),
+        ..config
+    });
+    let changes = overlay.into_changes();
+    let kind = EventKind::Upgraded {
+        version,
+        commit_hash: args.commit_hash,
+    };
+    state
+        .commit(env, kind, changes)
+        .map_err(UpgradeError::Commit)
+}
+
+#[cfg(test)]
+mod tests;

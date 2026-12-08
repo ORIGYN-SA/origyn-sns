@@ -38,3 +38,4 @@ utils = { path = "../../../libraries/utils" }
 [dev-dependencies]
 candid_parser = { workspace = true }
 proptest = { workspace = true }
+swapic_dex_core = { path = "../core", features = ["store-suite"] }
