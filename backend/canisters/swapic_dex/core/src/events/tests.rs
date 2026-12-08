@@ -738,6 +738,41 @@ fn newer_events_with_extra_fields_still_decode() {
     assert_eq!(decode(&bytes).unwrap(), event);
 }
 
+/// minicbor reads an unknown enum variant in an optional field as None. Swapped.leftover is
+/// the only such field in an event: an event from a later version with a new kind of
+/// delivery there still decodes here, without its leftover.
+#[test]
+fn a_later_delivery_in_leftover_reads_as_none() {
+    let kind = sample_kinds().swap_remove(12);
+    let EventKind::Swapped(swapped) = &kind else {
+        panic!("expected a swap");
+    };
+    let leftover = minicbor::to_vec(swapped.leftover.unwrap()).unwrap();
+    let mut bytes = minicbor::to_vec(&kind).unwrap();
+    let at = bytes
+        .windows(leftover.len())
+        .position(|w| w == leftover.as_slice())
+        .unwrap();
+    // A delivery is [variant, [fields]], and this one is variant 0. Variant 7 does not exist.
+    assert_eq!(bytes[at..at + 2], [0x82, 0x00]);
+    bytes[at + 1] = 0x07;
+    let EventKind::Swapped(read) = minicbor::decode::<EventKind>(&bytes).unwrap() else {
+        panic!("expected a swap");
+    };
+    let expected = Swapped {
+        leftover: None,
+        ..(**swapped).clone()
+    };
+    assert_eq!(*read, expected);
+    // Skipping the unknown delivery still needs all of it: a cut copy is refused.
+    for cut in at + 2..bytes.len() {
+        assert!(
+            minicbor::decode::<EventKind>(&bytes[..cut]).is_err(),
+            "cut at {cut}"
+        );
+    }
+}
+
 #[test]
 fn malformed_reason_is_short() {
     let Err(DecodeError::Malformed { reason }) = decode(&[0xff; 4]) else {
