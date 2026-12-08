@@ -16,6 +16,10 @@ lazy_static! {
     pub static ref EVM_RPC: CanisterWasm = read_file_from_local_bin("evm_rpc.wasm.gz");
 
     pub static ref SNS_REWARDS_OLD: CanisterWasm = get_canister_wasm_gz("sns_rewards_old");
+    /// gldt_swap 2.1.2, the release on mainnet before the stuck swap settlement, built from
+    /// the tag `gldt_swap-v2.1.2` without `-it`: the upgrade test starts from it. A local
+    /// build, so its hash is not the mainnet module's.
+    pub static ref GLDT_SWAP_2_1_2: CanisterWasm = get_canister_wasm_gz("gldt_swap_v2_1_2");
     pub static ref GOLD_REWARDS: CanisterWasm = get_external_canister_wasm("sns_rewards");
 
     // internal canisters
