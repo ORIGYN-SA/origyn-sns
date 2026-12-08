@@ -57,7 +57,7 @@ struct FeeRow {
     amount: u128,
 }
 
-mod balance_rows {
+pub(super) mod balance_rows {
     use super::*;
 
     pub fn encode<Ctx, W: Write>(
@@ -87,7 +87,7 @@ mod balance_rows {
     }
 }
 
-mod fee_rows {
+pub(super) mod fee_rows {
     use super::*;
 
     pub fn encode<Ctx, W: Write>(

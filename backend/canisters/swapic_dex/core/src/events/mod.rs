@@ -61,12 +61,12 @@ pub struct EventSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeError;
 
-/// Why stored bytes are not an event.
+/// Why stored bytes are not an event, or not a `store::Snapshot`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodeError {
-    /// The bytes are not a valid event; `reason` says where decoding stopped.
+    /// The bytes are not a valid value; `reason` says where decoding stopped.
     Malformed { reason: ErrorText },
-    /// A valid event is followed by more bytes, starting at `at`.
+    /// A valid value is followed by more bytes, starting at `at`.
     TrailingBytes { at: usize },
 }
 
@@ -77,12 +77,7 @@ pub fn encode(event: &Event) -> Result<Vec<u8>, EncodeError> {
 
 /// The event stored as `bytes`. Never panics, whatever the bytes.
 pub fn decode(bytes: &[u8]) -> Result<Event, DecodeError> {
-    let mut d = Decoder::new(bytes);
-    let event = Event::decode(&mut d, &mut ()).map_err(malformed)?;
-    if d.position() < bytes.len() {
-        return Err(DecodeError::TrailingBytes { at: d.position() });
-    }
-    Ok(event)
+    decode_all(bytes)
 }
 
 /// The time, caller and kind of the event stored as `bytes`, without decoding its changes.
@@ -99,6 +94,16 @@ pub fn decode_summary(bytes: &[u8]) -> Result<EventSummary, DecodeError> {
 /// The hash that the next event stores as its `parent_hash`.
 pub fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+
+/// The one `T` stored as `bytes`, which must hold nothing more. Never panics.
+pub(crate) fn decode_all<T: for<'b> Decode<'b, ()>>(bytes: &[u8]) -> Result<T, DecodeError> {
+    let mut d = Decoder::new(bytes);
+    let value = T::decode(&mut d, &mut ()).map_err(malformed)?;
+    if d.position() < bytes.len() {
+        return Err(DecodeError::TrailingBytes { at: d.position() });
+    }
+    Ok(value)
 }
 
 fn malformed(error: decode::Error) -> DecodeError {

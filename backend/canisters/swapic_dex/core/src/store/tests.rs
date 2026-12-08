@@ -5,7 +5,10 @@ use super::testing::{
     self, account, fee, ledger, spacing, tick_info, token_info, view, Tampered, NOW,
 };
 use super::*;
+use crate::events::DecodeError;
+use crate::invariants::{self, Violation};
 use crate::journal::{Owner, Purpose, PushAmounts};
+use crate::replay::diff;
 use crate::types::{EventId, IdKind, PauseSwitch};
 
 fn pool_state(token0: u32, token1: u32, tick_spacing: i32) -> PoolState {
@@ -1128,6 +1131,89 @@ fn hardening_39_only_approved_ledgers_have_a_token_id() {
     assert_eq!(ov.token_by_ledger(&ledger(99)), None);
 }
 
+/// `base` plus a token with a 29-byte ledger, the largest balance of an account with a
+/// 29-byte principal and a protocol-owned push: rows of every kind, some at the edges.
+fn populated() -> MemStore {
+    let mut store = base();
+    commit_with(&mut store, |ov| {
+        let token = ov.alloc_token_id().unwrap();
+        ov.set_token(token, token_info(ledger(0)));
+        ov.add_balance(&account(2), TokenId(1), u128::MAX).unwrap();
+        let transfer = ov.alloc_transfer_id().unwrap();
+        ov.set_transfer(transfer, Some(push_record(transfer.0, Owner::Protocol)));
+    });
+    store
+}
+
+#[test]
+fn a_snapshot_round_trips_a_populated_store() {
+    let store = populated();
+    let snapshot = Snapshot::of(&store);
+    let lists = [
+        snapshot.tokens.len(),
+        snapshot.token_index.len(),
+        snapshot.pools.len(),
+        snapshot.pool_index.len(),
+        snapshot.ticks.len(),
+        snapshot.words.len(),
+        snapshot.positions.len(),
+        snapshot.position_index.len(),
+        snapshot.balances.len(),
+        snapshot.protocol_fees.len(),
+        snapshot.transfers.len(),
+        snapshot.transfer_index.len(),
+    ];
+    assert!(lists.iter().all(|len| *len > 0), "{lists:?}");
+    let decoded = Snapshot::decode(&snapshot.encode()).unwrap();
+    assert_eq!(decoded, snapshot);
+    // It reads, scans and checks like the store it came from.
+    assert_eq!(view(&decoded), view(&store));
+    assert_eq!(Snapshot::of(&decoded), snapshot);
+    assert!(diff(&decoded, &store).is_empty());
+    assert_eq!(invariants::check(&decoded), Vec::new());
+}
+
+#[test]
+fn diff_of_a_store_and_its_own_snapshot_is_empty() {
+    for store in [MemStore::default(), base(), populated()] {
+        assert!(diff(&store, &Snapshot::of(&store)).is_empty());
+    }
+}
+
+/// A snapshot holds what the store held, so a store that keeps an index or the scan order
+/// wrong is found in its snapshot.
+#[test]
+fn a_snapshot_shows_a_store_that_keeps_rows_wrong() {
+    let store = populated();
+    let mut missing = Snapshot::of(&store);
+    let (ledger, _) = missing.token_index.remove(0);
+    assert!(diff(&store, &missing).indexes);
+    assert!(invariants::check(&missing).contains(&Violation::TokenIndex { ledger }));
+    let mut reversed = Snapshot::of(&store);
+    reversed.tokens.reverse();
+    let decoded = Snapshot::decode(&reversed.encode()).unwrap();
+    assert_eq!(decoded.scan_tokens(), reversed.tokens);
+    assert_ne!(decoded.scan_tokens(), store.scan_tokens());
+}
+
+#[test]
+fn damaged_snapshots_are_refused() {
+    let snapshot = Snapshot::of(&base());
+    testing::refuses_damaged_copies(&snapshot);
+    let bytes = snapshot.encode();
+    let mut longer = bytes.clone();
+    longer.push(0);
+    let at = bytes.len();
+    assert_eq!(
+        Snapshot::decode(&longer),
+        Err(DecodeError::TrailingBytes { at })
+    );
+    assert!(matches!(
+        Snapshot::decode(&[]),
+        Err(DecodeError::Malformed { .. })
+    ));
+}
+
 #[test]
 fn damaged_changes_are_refused() {
     let changes = Changes {
@@ -1178,5 +1264,30 @@ proptest! {
     #[test]
     fn changes_decoder_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..160)) {
         let _ = minicbor::decode::<Changes>(&bytes);
+    }
+
+    #[test]
+    fn random_stores_round_trip_through_a_snapshot(ops in testing::ops(40)) {
+        let (store, _) = testing::build(&ops);
+        let snapshot = Snapshot::of(&store);
+        let decoded = Snapshot::decode(&snapshot.encode()).unwrap();
+        prop_assert_eq!(&decoded, &snapshot);
+        prop_assert_eq!(view(&decoded), view(&store));
+        prop_assert!(diff(&decoded, &store).is_empty());
+    }
+
+    #[test]
+    fn snapshot_decoder_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
+        let _ = Snapshot::decode(&bytes);
+    }
+
+    #[test]
+    fn mutated_snapshots_never_panic(ops in testing::ops(12), edits in testing::edits()) {
+        let bytes = Snapshot::of(&testing::build(&ops).0).encode();
+        let bytes = testing::mutate(bytes, &edits);
+        if let Ok(snapshot) = Snapshot::decode(&bytes) {
+            // Whatever decodes encodes to bytes that decode to the same snapshot.
+            prop_assert_eq!(Snapshot::decode(&snapshot.encode()).unwrap(), snapshot);
+        }
     }
 }

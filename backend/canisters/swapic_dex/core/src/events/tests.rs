@@ -797,22 +797,8 @@ proptest! {
     }
 
     #[test]
-    fn mutated_events_never_panic(
-        bytes in any_event_bytes(),
-        edits in prop::collection::vec((any::<usize>(), any::<u8>(), 0u8..3), 1..8),
-    ) {
-        let mut bytes = bytes;
-        for (at, byte, how) in edits {
-            let at = at % (bytes.len() + 1);
-            match how {
-                0 if at < bytes.len() => bytes[at] = byte,
-                1 => bytes.insert(at, byte),
-                _ if at < bytes.len() => {
-                    bytes.remove(at);
-                }
-                _ => bytes.push(byte),
-            }
-        }
+    fn mutated_events_never_panic(bytes in any_event_bytes(), edits in testing::edits()) {
+        let bytes = testing::mutate(bytes, &edits);
         if let Ok(event) = decode(&bytes) {
             // Whatever decodes encodes to bytes that decode to the same event.
             let again = encode(&event).unwrap();

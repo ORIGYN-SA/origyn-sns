@@ -11,7 +11,7 @@ use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{on_reply, LedgerReply, Owner, Purpose, Settlement, TransferRecord};
 use swapic_dex_core::replay::{self, ChainError};
 use swapic_dex_core::route::{self, PathKey, RouteRequest};
-use swapic_dex_core::store::{apply, MemStore, Overlay, Store};
+use swapic_dex_core::store::{apply, MemStore, Overlay, Snapshot, Store};
 use swapic_dex_core::types::{
     Account, BuildVersion, Config, EventId, Fee, FeeTier, LedgerKind, PoolId, PoolKey, PoolState,
     PositionState, TickInfo, TickSpacing, TokenId, TokenInfo,
@@ -240,6 +240,23 @@ fn the_log_rebuilds_the_live_state() {
     let rebuilt = replay::rebuild(events).unwrap();
     assert!(replay::diff(&rebuilt, &dex.live).is_empty());
     assert_eq!(rebuilt, dex.live);
+}
+
+/// What the canister's test-only state dump returns, decoded the way its tests decode it:
+/// the dump equals the state the log rebuilds and keeps every invariant.
+#[test]
+fn a_state_dump_matches_the_rebuilt_state() {
+    let (dex, _) = scenario();
+    let dump = Snapshot::of(&dex.live).encode();
+    let snapshot = Snapshot::decode(&dump).unwrap();
+    let events: Vec<Event> = dex
+        .blocks
+        .iter()
+        .map(|bytes| events::decode(bytes).unwrap())
+        .collect();
+    let rebuilt = replay::rebuild(events).unwrap();
+    assert!(replay::diff(&snapshot, &rebuilt).is_empty());
+    assert_eq!(invariants::check(&snapshot), Vec::new());
 }
 
 #[test]

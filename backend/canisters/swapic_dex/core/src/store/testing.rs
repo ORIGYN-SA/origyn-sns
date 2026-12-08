@@ -470,6 +470,27 @@ pub(crate) fn view<S: Store>(store: &S) -> View {
     }
 }
 
+/// Up to seven random edits for `mutate`: a position, a byte and what to do there.
+pub(crate) fn edits() -> impl Strategy<Value = Vec<(usize, u8, u8)>> {
+    prop::collection::vec((any::<usize>(), any::<u8>(), 0u8..3), 1..8)
+}
+
+/// `bytes` with each edit applied in turn: replace, insert or remove one byte.
+pub(crate) fn mutate(mut bytes: Vec<u8>, edits: &[(usize, u8, u8)]) -> Vec<u8> {
+    for &(at, byte, how) in edits {
+        let at = at % (bytes.len() + 1);
+        match how {
+            0 if at < bytes.len() => bytes[at] = byte,
+            1 => bytes.insert(at, byte),
+            _ if at < bytes.len() => {
+                bytes.remove(at);
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    bytes
+}
+
 pub(crate) fn ops(max: usize) -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(any_op(), 0..max)
 }

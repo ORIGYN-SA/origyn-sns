@@ -1,4 +1,5 @@
-//! Store traits, the overlay, `Changes`, `apply` and the in-memory store.
+//! Store traits, the overlay, `Changes`, `apply`, the in-memory store and `Snapshot`, a
+//! whole state as plain rows.
 //!
 //! Every operation runs on an `Overlay`: it reads the real store, writes only to the overlay,
 //! and ends with `into_changes`, the exact rows it changed. `apply` is the only function that
@@ -10,6 +11,7 @@ mod apply;
 mod changes;
 mod mem;
 mod overlay;
+mod snapshot;
 #[cfg(any(test, feature = "store-suite"))]
 pub mod suite;
 #[cfg(test)]
@@ -29,6 +31,7 @@ pub use apply::{apply, ApplyError};
 pub use changes::Changes;
 pub use mem::MemStore;
 pub use overlay::{Overlay, OverlayError};
+pub use snapshot::Snapshot;
 
 /// Reads of the state. Absent rows read as `None`, absent amounts and words as zero.
 pub trait Store {

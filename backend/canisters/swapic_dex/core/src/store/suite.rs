@@ -12,11 +12,11 @@ use crate::journal::{
 };
 use crate::types::{
     Account, BuildVersion, Config, EventId, Fee, FeeTier, IdCounters, LedgerKind, Limits,
-    PauseState, PoolId, PoolKey, PoolState, PositionId, PositionState, TickInfo, TickSpacing,
-    TokenId, TokenInfo, TransferId,
+    PauseState, PoolId, PoolState, PositionId, PositionState, TickInfo, TickSpacing, TokenId,
+    TokenInfo, TransferId,
 };
 
-use super::{apply, Changes, StoreMut, StoreScan};
+use super::{apply, Changes, Snapshot, StoreMut, StoreScan};
 
 /// The check that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub fn empty_store<S: StoreScan>(store: &S) -> Result<(), SuiteFailure> {
     ensure(store.balance(&account, TokenId(0)) == 0).named("empty store: zero balance")?;
     ensure(store.protocol_fees(TokenId(0)) == 0).named("empty store: zero protocol fees")?;
     ensure(store.transfer(TransferId(0)).is_none()).named("empty store: no transfer")?;
-    ensure(snapshot(store) == Snapshot::default()).named("empty store: every scan is empty")
+    ensure(Snapshot::of(store) == Snapshot::default()).named("empty store: every scan is empty")
 }
 
 /// The configuration and the counters read back exactly as written.
@@ -319,7 +319,7 @@ pub fn apply_derives_the_bitmap<S: StoreMut + StoreScan>(
 pub fn refused_apply_writes_nothing<S: StoreMut + StoreScan>(
     store: &mut S,
 ) -> Result<(), SuiteFailure> {
-    let before = snapshot(store);
+    let before = Snapshot::of(store);
     let account = Account::new(CANISTER, None);
     let refused = Changes {
         config: Some(sample_config()?),
@@ -328,7 +328,7 @@ pub fn refused_apply_writes_nothing<S: StoreMut + StoreScan>(
         ..Changes::default()
     };
     ensure(apply(store, &refused).is_err()).named("a tick without its pool is refused")?;
-    ensure(snapshot(store) == before).named("a refused apply writes nothing")
+    ensure(Snapshot::of(store) == before).named("a refused apply writes nothing")
 }
 
 /// A condition a store must meet; `named` gives the result of the check it belongs to.
@@ -352,44 +352,6 @@ impl Condition {
 /// The failure of the check named `check`.
 fn failed(check: &'static str) -> SuiteFailure {
     SuiteFailure { check }
-}
-
-/// Every row of a store, to compare two states.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Snapshot {
-    config: Config,
-    counters: IdCounters,
-    tokens: Vec<(TokenId, TokenInfo)>,
-    token_index: Vec<(Principal, TokenId)>,
-    pools: Vec<(PoolId, PoolState)>,
-    pool_index: Vec<(PoolKey, PoolId)>,
-    ticks: Vec<(PoolId, i32, TickInfo)>,
-    words: Vec<(PoolId, i16, U256)>,
-    positions: Vec<(PositionId, PositionState)>,
-    position_index: Vec<(Account, PositionId)>,
-    balances: Vec<(Account, TokenId, u128)>,
-    protocol_fees: Vec<(TokenId, u128)>,
-    transfers: Vec<(TransferId, TransferRecord)>,
-    transfer_index: Vec<(Account, TransferId)>,
-}
-
-fn snapshot<S: StoreScan>(store: &S) -> Snapshot {
-    Snapshot {
-        config: store.config(),
-        counters: store.counters(),
-        tokens: store.scan_tokens(),
-        token_index: store.scan_token_index(),
-        pools: store.scan_pools(),
-        pool_index: store.scan_pool_index(),
-        ticks: store.scan_ticks(),
-        words: store.scan_words(),
-        positions: store.scan_positions(),
-        position_index: store.scan_position_index(),
-        balances: store.scan_balances(),
-        protocol_fees: store.scan_protocol_fees(),
-        transfers: store.scan_transfers(),
-        transfer_index: store.scan_transfer_index(),
-    }
 }
 
 /// A word with one bit set.
