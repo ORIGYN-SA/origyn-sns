@@ -75,6 +75,9 @@ include:
   - local: scripts/ci-cd/.canister_builds.yml
     inputs:
       src-folder: gldt_swap
+  - local: scripts/ci-cd/.canister_builds.yml
+    inputs:
+      src-folder: swapic_dex
 
   # Canister generate declaration
   # - local: scripts/ci-cd/.generate_declaration.yml
