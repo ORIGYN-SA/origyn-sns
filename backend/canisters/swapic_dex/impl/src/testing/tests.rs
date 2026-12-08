@@ -383,6 +383,19 @@ fn a_capped_memory_grows_until_frozen() {
 }
 
 #[test]
+fn a_counting_memory_counts_only_reads_and_shares_its_bytes() {
+    let shared = VectorMemory::default();
+    let memory = CountingMemory::over(&shared);
+    assert_eq!(memory.grow(1), 0);
+    memory.write(10, &[1, 2, 3]);
+    assert_eq!((memory.size(), memory.reads()), (1, 0));
+    let mut read = [0; 3];
+    memory.clone().read(10, &mut read);
+    shared.read(10, &mut read);
+    assert_eq!((read, memory.reads()), ([1, 2, 3], 1));
+}
+
+#[test]
 fn the_token_fixture_is_a_plain_dfinity_token() {
     let token = token_info(Principal::anonymous());
     assert_eq!(token.symbol, "TKN");
