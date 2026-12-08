@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use utils::env::Environment;
 
 // TODO: think on the limit, how much NFTs are issued now? + how much can be issued in the future?
-const MAX_CONCURRENT: usize = 100;
+pub(crate) const MAX_CONCURRENT: usize = 100;
 
 /// Guards a block from executing twice when called by the same user and from being
 /// executed [MAX_CONCURRENT] or more times in parallel.
@@ -124,6 +124,7 @@ pub enum Job {
     Scrape(EvmChain),
     Process,
     Balancer,
+    Settle,
 }
 
 /// Keeps a job from overlapping itself. Released on drop (also when the job traps after an

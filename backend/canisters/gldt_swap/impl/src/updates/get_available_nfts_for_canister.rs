@@ -9,10 +9,10 @@ use crate::state::read_state;
 async fn get_available_nfts_for_canister(
     arg: GetAvailableNftsForCanisterArgs,
 ) -> GetAvailableNftsForCanisterResponse {
-    let nft_guards = read_state(|s| s.data.nft_guards.clone());
     let principal = arg.principal.unwrap_or(ic_cdk::api::canister_self());
+    let unavailable = read_state(|s| s.unavailable_nfts());
 
-    collect_nfts_for_canister(&nft_guards, arg.canister_id, principal).await
+    collect_nfts_for_canister(&unavailable, arg.canister_id, principal).await
 }
 
 use candid::{Nat, Principal};

@@ -8,7 +8,7 @@ use candid::{CandidType, Nat, Principal};
 use gldt_swap_common::nft::Nft;
 use icrc_ledger_types::icrc1::account::Account;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::debug;
 use types::TimestampMillis;
 use utils::{
@@ -31,6 +31,15 @@ pub type FeeAccount = Account;
 impl RuntimeState {
     pub fn new(env: CanisterEnv, data: Data) -> Self {
         Self { env, data }
+    }
+
+    /// The NFTs no swap may take now, whoever holds them: those a running swap call holds,
+    /// those of active swaps, and those reserved for ended swaps that are not settled. A
+    /// reserved NFT back with its user is refused too, until the settlement closes its swap.
+    pub fn unavailable_nfts(&self) -> BTreeSet<Nft> {
+        let mut unavailable = self.data.nft_guards.clone();
+        unavailable.extend(self.data.swap_system.nfts_in_use());
+        unavailable
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -154,6 +163,10 @@ pub struct Data {
     // GLDT bridge; absent in state written before the bridge existed
     #[serde(default)]
     pub bridge: BridgeState,
+    /// The supply balancer's known gap on each ledger: the shortfall it saw jump by an NFT's
+    /// value or more and never mints. See `jobs::manage_token_supply`.
+    #[serde(default)]
+    pub supply_gaps: BTreeMap<Principal, Nat>,
 }
 
 impl Default for Data {
@@ -170,6 +183,7 @@ impl Default for Data {
             migration_finished: None,
             old_archive_canister: Principal::from_text("yx6zg-byaaa-aaaak-qucpq-cai").unwrap(),
             bridge: BridgeState::default(),
+            supply_gaps: BTreeMap::new(),
         }
     }
 }

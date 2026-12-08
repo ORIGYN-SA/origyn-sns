@@ -82,7 +82,16 @@ fn post_upgrade(args: Args) {
                 }
             }
 
+            // once, on the upgrade from 2.1.2: `Burned` did not mean burned then
+            let legacy_burned = state.data.swap_system.migrate_legacy_statuses();
+
             bity_ic_canister_logger::init_with_logs(state.env.is_test_mode(), logs, traces);
+            if !legacy_burned.is_empty() {
+                info!(
+                    swaps = ?legacy_burned,
+                    "reverse swaps left Burned by 2.1.2 moved back to Init; each waits for an SNS resolution"
+                );
+            }
             init_canister(state);
             replace_icrc3(icrc3);
             start_default_archive_job();

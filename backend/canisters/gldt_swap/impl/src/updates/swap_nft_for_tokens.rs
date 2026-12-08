@@ -228,6 +228,21 @@ pub(crate) async fn forward_swap<P: ForwardPayout>(
             ))
         })?;
 
+    // An NFT another swap is on, or reserved for a failed swap that is not settled, is not
+    // free: the settlement of that swap decides what it owes by where the NFT is. This check
+    // and the guards below run with no await between them, so no other swap can take one of
+    // these NFTs after the check.
+    let in_use = read_state(|s| s.data.swap_system.nfts_in_use());
+    if let Some(nft) = args.iter().find(|nft| in_use.contains(nft)) {
+        return Err(
+            SwapNftForTokensErrors::GeneralError(GeneralError::AlreadyProcessing(format!(
+                "NFT {} of {} is held for another swap",
+                nft.id, nft.canister_id
+            )))
+            .into(),
+        );
+    }
+
     let _nft_guards: Vec<_> = args
         .iter()
         .map(|nft| {
@@ -277,8 +292,23 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
     swap_ids: &[SwapIndex],
     payout: &mut P,
 ) -> Result<P::Receipt, P::Error> {
-    let prepared_transactions =
-        prepare_transactions(swaps).map_err(SwapNftForTokensErrors::from)?;
+    let prepared_transactions = match prepare_transactions(swaps) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // nothing was sent: the swaps end settled, their NFTs never moved
+            mutate_state(|s| {
+                for swap_id in swap_ids {
+                    s.data.swap_system.update_swaps_status(
+                        swap_id,
+                        SwapStatus::NftTransferFromFailed(format!(
+                            "the swap stopped before the NFT moved: {e:?}"
+                        )),
+                    );
+                }
+            });
+            return Err(SwapNftForTokensErrors::from(e).into());
+        }
+    };
     ic_cdk::println!("prepared_transactions {:?}", prepared_transactions);
 
     // 2. Transfer NFTs

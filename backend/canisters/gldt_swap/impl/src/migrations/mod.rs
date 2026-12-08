@@ -22,6 +22,7 @@ impl From<RuntimeStateV0> for RuntimeState {
                 migration_finished: old_state.data.migration_finished,
                 old_archive_canister: old_state.data.old_archive_canister,
                 bridge: BridgeState::default(),
+                supply_gaps: Default::default(),
             },
         }
     }

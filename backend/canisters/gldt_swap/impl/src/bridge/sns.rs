@@ -9,8 +9,11 @@
 //!   failed signature stores nothing; the ids it took are simply never used.
 //! - `SetIcpPaused`: sets the ICP pause flags as given.
 //! - `Resolve`: applies each resolve action in order.
+//! - `ResolveSwaps`: moves each failed swap as its resolution says
+//!   ([`crate::model::settlement::apply_resolutions`]).
 //!
-//! `SetIcpPaused` and `Resolve` never await, so a trap undoes every change they made.
+//! `SetIcpPaused`, `Resolve` and `ResolveSwaps` never await, so a trap undoes every change they
+//! made.
 
 use crate::bridge::admin_actions::{
     build_signed_request, check_request, store_signed, PendingAdminAction,
@@ -18,10 +21,12 @@ use crate::bridge::admin_actions::{
 use crate::bridge::resolve::{apply_resolve, check_resolves};
 use crate::bridge::signer::{sign_digest, SignerPath};
 use crate::bridge::state::{BridgeState, Severity};
-use crate::state::{mutate_state, read_state};
+use crate::model::settlement::{apply_resolutions, check_resolutions};
+use crate::model::swap_transaction::SwapTransaction;
+use crate::state::{icrc3_add_transaction, mutate_state, read_state, RuntimeState};
 use candid::Principal;
 pub use gldt_swap_common::bridge::BridgeSnsAction;
-use tracing::info;
+use tracing::{error, info};
 use utils::env::Environment;
 
 /// Only the configured SNS governance; nobody while the bridge has no config.
@@ -39,7 +44,22 @@ pub fn check_caller(state: &BridgeState, caller: Principal) -> Result<(), String
     }
 }
 
-/// Checks `action` against `state` and returns the text voters see. Changes nothing.
+/// Checks `action` against the canister's state and returns the text voters see. Changes
+/// nothing.
+pub fn validate(state: &RuntimeState, action: &BridgeSnsAction) -> Result<String, String> {
+    match action {
+        BridgeSnsAction::ResolveSwaps(resolutions) => {
+            if state.data.bridge.config.is_none() {
+                return Err("the bridge is not configured".to_string());
+            }
+            check_resolutions(&state.data.swap_system, &state.data.nft_guards, resolutions)
+        }
+        _ => validate_action(&state.data.bridge, action),
+    }
+}
+
+/// Checks a bridge `action` against `state` and returns the text voters see. Changes nothing.
+/// [`validate`] checks `ResolveSwaps`, which needs the swaps.
 pub fn validate_action(state: &BridgeState, action: &BridgeSnsAction) -> Result<String, String> {
     if state.config.is_none() {
         return Err("the bridge is not configured".to_string());
@@ -66,6 +86,9 @@ pub fn validate_action(state: &BridgeState, action: &BridgeSnsAction) -> Result<
             ))
         }
         BridgeSnsAction::Resolve(actions) => check_resolves(state, actions),
+        BridgeSnsAction::ResolveSwaps(_) => {
+            Err("ResolveSwaps is checked against the swaps, not the bridge alone".to_string())
+        }
     }
 }
 
@@ -80,6 +103,33 @@ fn pause_change(new: Option<bool>, current: bool) -> String {
 /// Runs `action` after checking it again. The caller traps on `Err`, so the proposal shows as
 /// failed.
 pub async fn run_action(action: BridgeSnsAction) -> Result<(), String> {
+    if let BridgeSnsAction::ResolveSwaps(resolutions) = &action {
+        let completed = mutate_state(|s| {
+            validate(s, &action)?;
+            let now = s.env.now_nanos();
+            let (lines, completed) =
+                apply_resolutions(&mut s.data.swap_system, &s.data.nft_guards, resolutions)?;
+            // one alert for the proposal, whatever its size
+            s.data.bridge.push_alert(
+                now,
+                Severity::Info,
+                format!(
+                    "{} failed swaps resolved by an SNS proposal: {}",
+                    lines.len(),
+                    lines.join("; ")
+                ),
+            );
+            Ok::<_, String>(completed)
+        })?;
+        for swap in completed {
+            let index = swap.index.clone();
+            if let Err(e) = icrc3_add_transaction(SwapTransaction::new(swap)) {
+                error!(%index, error = ?e, "resolved swap not added to the swap log");
+            }
+        }
+        info!(count = resolutions.len(), "swap resolutions applied");
+        return Ok(());
+    }
     let pending = mutate_state(|s| -> Result<Vec<PendingAdminAction>, String> {
         let now = s.env.now_nanos();
         let bridge = &mut s.data.bridge;
@@ -100,6 +150,8 @@ pub async fn run_action(action: BridgeSnsAction) -> Result<(), String> {
                 info!(count = actions.len(), "bridge resolve actions applied");
                 Ok(Vec::new())
             }
+            // applied above; `validate_action` refuses it
+            BridgeSnsAction::ResolveSwaps(_) => Ok(Vec::new()),
         }
     })?;
     if pending.is_empty() {
