@@ -11,10 +11,11 @@ use crate::guards::{GuardNft, Job, JobGuard};
 use crate::jobs::manage_token_supply::end_abandoned_swaps;
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
 use crate::model::settlement::{
-    apply_refund_result, begin_refund, decide, hidden_reason, is_default_account_of, job_due, plan,
-    record_failure, require_manual_check, take_completed, Action, Attempt, Plan,
-    MAX_SETTLEMENTS_PER_RUN, SETTLE_INTERVAL_MS,
+    apply_refund_result, begin_refund, decide, hidden_reason, job_due, plan, record_failure,
+    require_manual_check, take_completed, Action, Attempt, Plan, MAX_SETTLEMENTS_PER_RUN,
+    SETTLE_INTERVAL_MS,
 };
+use crate::model::swap_system::SwapSystem;
 use crate::model::swap_transaction::SwapTransaction;
 use crate::state::{icrc3_add_transaction, mutate_state, read_state, RuntimeState};
 use async_trait::async_trait;
@@ -188,12 +189,11 @@ pub async fn settle_one<I: SettleIo>(
     // the guard kept every other writer away during the call; read the swap again all the same
     let (swap, action) = mutate_state(|s| -> Result<_, SettleError> {
         let swap = check_owner_next(s, index)?;
-        let held = is_default_account_of(&owner, s.env.canister_id());
         let action = decide(
             &swap,
             s.data.swap_system.settlements.get(index),
-            held,
             &owner,
+            s.env.canister_id(),
         );
         Ok((swap, action))
     })?;
@@ -219,6 +219,20 @@ pub async fn settle_one<I: SettleIo>(
             }
         },
         Action::Refund => refund_failed_swap(io, index, attempt).await,
+    }
+}
+
+/// Moves the active swap `index` to `status`. Returns whether it moved.
+fn set_active_status(system: &mut SwapSystem, index: &SwapIndex, status: SwapStatus) -> bool {
+    let Some(swap) = system.swaps.get_mut(index) else {
+        return false;
+    };
+    match swap.settle_status(status) {
+        Ok(()) => true,
+        Err(err) => {
+            error!(%index, err, "swap status not updated");
+            false
+        }
     }
 }
 
@@ -344,11 +358,13 @@ async fn refund_failed_swap<I: SettleIo>(
 
 /// Settles the reverse swaps `indexes` of a swap call, active, in `NftTransferFailed`: the
 /// call reported their NFT transfer failed. Like the settlement, it first asks who owns each
-/// NFT, so an NFT that moved in spite of the error is never refunded too:
+/// NFT, so an NFT that moved in spite of the error is never refunded too, and decides as the
+/// settlement does ([`decide`]):
 ///
 /// - gldt_swap holds it: the GLDT is refunded, each swap with its own fixed memo and timestamp,
 ///   all stored before the calls go out;
-/// - someone else does: the NFT reached the user, and the swap is `Complete`;
+/// - the user does: the NFT reached them, and the swap is `Complete`;
+/// - anyone else does: `ReimburseFailed`, waiting for a person;
 /// - the owner is not known: `ReimburseFailed`, and the settlement job takes it from there.
 ///
 /// Returns the swaps found `Complete`.
@@ -370,38 +386,47 @@ pub async fn refund_swaps<I: SettleIo>(io: &I, indexes: &[SwapIndex]) -> Vec<Swa
         let here = s.env.canister_id();
         let system = &mut s.data.swap_system;
         let mut calls = Vec::new();
+        let mut alerts = Vec::new();
         for ((index, _), owner) in nfts.iter().zip(owners) {
-            let held = match owner {
-                Ok(owner) => is_default_account_of(&owner, here),
+            let Some(swap) = system.swaps.get(index).cloned() else {
+                continue;
+            };
+            let action = match owner {
+                Ok(owner) => decide(&swap, system.settlements.get(index), &owner, here),
                 Err(e) => {
-                    if let Some(swap) = system.swaps.get_mut(index) {
-                        let reason = format!(
-                            "the NFT's owner is not known: {e}; the settlement job retries"
-                        );
-                        if let Err(err) = swap.settle_status(SwapStatus::ReimburseFailed(reason)) {
-                            error!(%index, err, "swap status not updated");
-                        }
-                    }
+                    let reason =
+                        format!("the NFT's owner is not known: {e}; the settlement job retries");
+                    set_active_status(system, index, SwapStatus::ReimburseFailed(reason));
                     continue;
                 }
             };
-            if !held {
-                if let Some(swap) = system.swaps.get_mut(index) {
-                    match swap.settle_status(SwapStatus::Complete) {
-                        Ok(()) => {
-                            // no refund went out with the timestamp fixed for it
-                            system.settlements.remove(index);
-                            complete.push(index.clone());
-                        }
-                        Err(err) => error!(%index, err, "swap status not updated"),
+            match action {
+                Action::Refund => match begin_refund(system, index, now) {
+                    Ok((ledger, args, retry)) => calls.push((index.clone(), ledger, args, retry)),
+                    Err(e) => error!(%index, error = %e, "refund not sent"),
+                },
+                Action::Close(status) => {
+                    let done = status == SwapStatus::Complete;
+                    if set_active_status(system, index, status) && done {
+                        // no refund went out with the timestamp fixed for it
+                        system.settlements.remove(index);
+                        complete.push(index.clone());
                     }
                 }
-                continue;
+                Action::Manual(reason) => {
+                    set_active_status(
+                        system,
+                        index,
+                        SwapStatus::ReimburseFailed(format!("waits for a person: {reason}")),
+                    );
+                    alerts.extend(require_manual_check(system, index, reason));
+                }
+                // a reverse swap's NFT is never given back
+                Action::ReturnNft => error!(%index, "a reverse swap cannot give an NFT back"),
             }
-            match begin_refund(system, index, now) {
-                Ok((ledger, args, retry)) => calls.push((index.clone(), ledger, args, retry)),
-                Err(e) => error!(%index, error = %e, "refund not sent"),
-            }
+        }
+        for (severity, msg) in alerts {
+            s.data.bridge.push_alert(now, severity, msg);
         }
         calls
     });
@@ -825,6 +850,7 @@ mod tests {
                 Nat::from(1u8),
                 Settlement {
                     refund_created_at: Some(7),
+                    refund_sent: true,
                     ..Settlement::default()
                 },
             );
@@ -1041,6 +1067,59 @@ mod tests {
         assert_eq!(after.status, SwapStatus::Complete);
         assert!(io.minted.borrow().is_empty(), "no refund on top of the NFT");
         assert_eq!(settlement(8), None);
+    }
+
+    /// Another swap took the NFT before this one's transfer: it is with a third party, not the
+    /// user. The swap is neither refunded nor `Complete`: a person finds out.
+    #[test]
+    fn an_nft_another_swap_took_is_neither_refunded_nor_complete() {
+        install_active_transfer_failed(8);
+        store_refund_timestamp(8);
+        let third = Account::from(Principal::from_slice(&[9; 29]));
+        let io = FakeIo::new(third);
+        assert!(block_on(refund_swaps(&io, &[Nat::from(8u8)])).is_empty());
+        let after = read_state(|s| s.data.swap_system.swaps[&Nat::from(8u8)].clone());
+        assert!(matches!(after.status, SwapStatus::ReimburseFailed(_)));
+        assert!(io.sent.borrow().is_empty(), "no refund call");
+        assert_eq!(critical_alerts(), 1);
+        assert!(settlement(8).unwrap().manual_check.is_some());
+
+        // the call ends; the settlement does not act on it either
+        mutate_state(|s| {
+            s.data
+                .swap_system
+                .finalize_call_swaps(&[Nat::from(8u8)], &BTreeSet::new())
+        });
+        assert!(matches!(
+            block_on(settle_one(&io, &Nat::from(8u8), Attempt::Job)),
+            Err(SettleError::Manual(_))
+        ));
+        assert!(io.sent.borrow().is_empty());
+        assert_eq!(critical_alerts(), 1, "raised once");
+    }
+
+    /// The settlement finds a failed swap's NFT with a third party: a person, never a close.
+    #[test]
+    fn the_settlement_never_closes_a_swap_whose_nft_a_third_party_holds() {
+        let third = Account::from(Principal::from_slice(&[9; 29]));
+        for (swap_type, status) in [
+            (SwapType::Forward, SwapStatus::MintFailed(e())),
+            (SwapType::Reverse, SwapStatus::ReimburseFailed(e())),
+        ] {
+            setup(vec![swap(1, swap_type, status.clone())]);
+            let io = FakeIo::new(third);
+            assert!(matches!(
+                block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)),
+                Err(SettleError::Manual(_))
+            ));
+            assert_eq!(failed(1).status, status);
+            assert!(io.sent.borrow().is_empty() && io.returned.borrow().is_empty());
+            assert!(!job_due(
+                &failed(1),
+                settlement(1).as_ref(),
+                read_state(|s| s.env.now_nanos())
+            ));
+        }
     }
 
     #[test]

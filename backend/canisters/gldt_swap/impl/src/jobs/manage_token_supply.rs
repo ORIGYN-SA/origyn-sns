@@ -13,18 +13,25 @@
 //! whole value, so a jump of half the ceiling or more is never minted: the run raises one
 //! critical alert and the whole shortfall becomes the known gap, so later fee dust is minted
 //! again. The gap only moves by half the ceiling or more: up on such a jump, down when the
-//! shortfall drops that much, as when a stuck swap is settled. A smaller drop, a read during a
-//! transfer, leaves it, and anything that comes back after a drop is half the ceiling or more,
-//! so what a gap holds is never minted in pieces ([`balancer_action`]).
+//! shortfall drops that much. A smaller drop leaves it ([`balancer_action`]).
 //!
-//! A run holds the `Balancer` job guard, released on drop on every path. It skips while a swap
-//! is active, and when a swap started or was still active across its reads: between a swap's
-//! NFT move and its mint or burn, the shortfall it sees is not real.
+//! What a gap holds is never minted in pieces as long as no caller picks the shortfall a run
+//! reads, step by step. A run holds the `Balancer` job guard, released on drop on every path,
+//! and skips when the reads cannot be trusted:
+//!
+//! - while a swap is active, or when one started or was still active across its reads: between
+//!   a swap's NFT move and its mint or burn, the shortfall it sees is not real;
+//! - when the bridge moved GLDT across its reads, or may have ([`bridge_moved`]): anyone can
+//!   raise `out_pending` by any amount with a `bridge_to_evm` call the ledger then refuses.
+//!
+//! A settlement during the reads can still make one run read low, by the whole value of the
+//! NFT whose reservation it lifts. That comes back in one jump of half the ceiling or more,
+//! absorbed with an alert, never minted.
 //!
 //! [`SwapSystem::reserved_nfts`]: crate::model::swap_system::SwapSystem::reserved_nfts
 
 use crate::bridge::gldt_ledger;
-use crate::guards::{Job, JobGuard};
+use crate::guards::{bridge_calls_in_flight, job_running, Job, JobGuard};
 use crate::model::nft_batches::GroupedNftsByCanister;
 use crate::model::nft_manager::NftCollector;
 use crate::model::swap_configs::SwapConfigs;
@@ -168,14 +175,36 @@ fn reserved_not_held(
         .collect()
 }
 
-/// `bridged_out + out_pending`, the GLDT that is not on the ICP ledger because of the bridge.
-fn bridge_counters() -> u128 {
-    read_state(|s| {
-        s.data
+/// What a run reads of the bridge, before and after the supply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BridgeReads {
+    /// `bridged_out + out_pending`, the GLDT that is not on the ICP ledger because of the bridge.
+    pub counters: u128,
+    /// The id the next outbound transfer takes.
+    pub next_out_id: u64,
+    /// An outbound burn or an inbound mint may be in flight.
+    pub busy: bool,
+}
+
+fn bridge_reads() -> BridgeReads {
+    read_state(|s| BridgeReads {
+        counters: s
+            .data
             .bridge
             .bridged_out
-            .saturating_add(s.data.bridge.out_pending)
+            .saturating_add(s.data.bridge.out_pending),
+        next_out_id: s.data.bridge.next_out_id,
+        busy: bridge_calls_in_flight() || job_running(Job::Process, s.env.now_nanos()),
     })
+}
+
+/// Whether the bridge moved GLDT across a run's reads, or may have: a burn or a mint in flight
+/// at either read, or a transfer that started or ended between them. The supply read may then
+/// include a transfer the counters do not, by an amount a caller picks: `bridge_to_evm` raises
+/// `out_pending` before its burn, even one the ledger refuses. A run that went on could read a
+/// shortfall lower than it is, move the known gap down, and mint what it holds in pieces.
+pub fn bridge_moved(s1: &BridgeReads, s2: &BridgeReads) -> bool {
+    s1.busy || s2.busy || s1 != s2
 }
 
 /// Ends the swaps that calls which trapped left behind (older than
@@ -249,7 +278,7 @@ async fn balance_supply() {
             }
         };
 
-    let s1 = bridge_counters();
+    let s1 = bridge_reads();
     let real_supplies: Vec<(Principal, Nat)> = join_all(expected_amounts.keys().cloned().map(
         |ledger_principal| async move {
             match icrc1_total_supply(ledger_principal).await {
@@ -274,10 +303,18 @@ async fn balance_supply() {
     .into_iter()
     .flatten()
     .collect();
-    let s2 = bridge_counters();
+    let s2 = bridge_reads();
 
     if swap_overlaps(Some(started)) {
         info!("A swap overlapped the reads, skipping this run");
+        return;
+    }
+    if bridge_moved(&s1, &s2) {
+        info!(
+            ?s1,
+            ?s2,
+            "The bridge moved GLDT across the reads, skipping this run"
+        );
         return;
     }
 
@@ -296,7 +333,7 @@ async fn balance_supply() {
 
     // the bridge counters belong to the GLDT ledger only
     let bridge_ledger = gldt_ledger(&swap_configs).ok();
-    if bridge_ledger.is_none() && s1.max(s2) > 0 {
+    if bridge_ledger.is_none() && s1.counters > 0 {
         error!("GLDT is bridged out but the swap configs name no single GLDT ledger; skipping this run");
         return;
     }
@@ -311,7 +348,7 @@ async fn balance_supply() {
             continue;
         };
         let target = if Some(ledger) == bridge_ledger {
-            balancer_target(expected, s1, s2)
+            balancer_target(expected, s1.counters, s2.counters)
         } else {
             expected.clone()
         };
@@ -659,8 +696,10 @@ mod tests {
         );
     }
 
-    /// What a gap holds never comes out in small mints, whatever the reads: any amount minted
-    /// is fee dust past the gap, and the gap moves only by the ceiling or more.
+    /// What a gap holds never comes out in small mints when each dip in the reads comes back
+    /// whole, as a settlement's does: any amount minted is fee dust past the gap, and the gap
+    /// moves only by half the ceiling or more. A caller who could raise the reads step by step
+    /// could get it minted; that is why a run skips when the bridge moves ([`bridge_moved`]).
     #[test]
     fn a_gap_is_never_minted_in_pieces() {
         let ceiling = gldt(100);
@@ -684,6 +723,36 @@ mod tests {
         }
         assert_eq!(minted, zero(), "nothing of the stuck NFT was minted");
         assert_eq!(gap, gldt(100));
+    }
+
+    /// `bridge_to_evm` raises `out_pending` before its burn, even one the ledger refuses: a run
+    /// that reads the bridge while a call is in flight, or across one, skips.
+    #[test]
+    fn a_run_skips_when_the_bridge_moves_across_its_reads() {
+        let quiet = BridgeReads {
+            counters: 150 * u128::from(GLDT),
+            next_out_id: 7,
+            busy: false,
+        };
+        assert!(!bridge_moved(&quiet, &quiet));
+        let busy = BridgeReads {
+            busy: true,
+            ..quiet
+        };
+        assert!(bridge_moved(&busy, &quiet));
+        assert!(bridge_moved(&quiet, &busy));
+        // a refused burn that started and ended between the reads
+        let next = BridgeReads {
+            next_out_id: 8,
+            ..quiet
+        };
+        assert!(bridge_moved(&quiet, &next));
+        // an inbound mint whose reply came back between the reads
+        let minted = BridgeReads {
+            counters: 140 * u128::from(GLDT),
+            ..quiet
+        };
+        assert!(bridge_moved(&quiet, &minted));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::init_canister;
 use crate::bridge::config::apply_bridge_upgrade;
+use crate::model::settlement::migrate_legacy_swaps;
 use crate::state::replace_icrc3;
 use crate::state::start_default_archive_job;
 use crate::{memory::get_upgrades_memory, state::RuntimeState};
@@ -8,8 +9,11 @@ use bity_ic_canister_tracing_macros::trace;
 use bity_ic_icrc3::icrc3::ICRC3;
 use bity_ic_stable_memory::get_reader;
 pub use gldt_swap_api_canister::Args;
+use gldt_swap_common::bridge::Severity;
+use gldt_swap_common::swap::SwapIndex;
 use ic_cdk_macros::post_upgrade;
 use tracing::info;
+use utils::env::Environment;
 
 // use crate::migrations::types::state::RuntimeStateV0;
 // use crate::model::swap_configs::SwapConfigs;
@@ -82,14 +86,19 @@ fn post_upgrade(args: Args) {
                 }
             }
 
-            // once, on the upgrade from 2.1.2: `Burned` did not mean burned then
-            let legacy_burned = state.data.swap_system.migrate_legacy_statuses();
+            // once, on the upgrade from 2.1.2: `Burned` did not mean burned then, and no NFT of
+            // a failed swap was reserved
+            let legacy = migrate_legacy_swaps(&mut state.data.swap_system);
+            if !legacy.is_empty() {
+                let now = state.env.now_nanos();
+                state.data.bridge.push_alert(now, Severity::Critical, legacy_alert(&legacy));
+            }
 
             bity_ic_canister_logger::init_with_logs(state.env.is_test_mode(), logs, traces);
-            if !legacy_burned.is_empty() {
+            if !legacy.is_empty() {
                 info!(
-                    swaps = ?legacy_burned,
-                    "reverse swaps left Burned by 2.1.2 moved back to Init; each waits for an SNS resolution"
+                    swaps = ?legacy,
+                    "swaps from 2.1.2 that reserve their NFT wait for an SNS resolution"
                 );
             }
             init_canister(state);
@@ -99,4 +108,18 @@ fn post_upgrade(args: Args) {
             info!(version = %upgrade_args.version, "Post-upgrade complete");
         }
     }
+}
+
+/// The one alert for the swaps from 2.1.2 that wait for a person after the upgrade: how many,
+/// and the first of them; `get_bridge_status` lists them with what to look for.
+fn legacy_alert(swaps: &[SwapIndex]) -> String {
+    const NAMED: usize = 20;
+    let named: Vec<String> = swaps.iter().take(NAMED).map(|i| i.to_string()).collect();
+    let more = if swaps.len() > NAMED { ", ..." } else { "" };
+    format!(
+        "upgrade from 2.1.2: {} swaps that reserve their NFT wait for an SNS resolution ({}{more}). \
+         get_bridge_status lists them in settlement.waiting_for_sns with what to look for",
+        swaps.len(),
+        named.join(", ")
+    )
 }

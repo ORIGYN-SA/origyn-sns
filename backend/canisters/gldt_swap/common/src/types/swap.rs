@@ -166,6 +166,7 @@ impl SwapInfo {
     /// | Forward | `Init`, `MintFailed`, `ReimburseFailed` | `Reimbursed` | the user holds the NFT: it never came in, or it was given back | closed |
     /// | Forward | `NftTransferredFrom` | `Complete` | the GLDT was minted to the user | closed |
     /// | Forward | `NftTransferredFrom` | `MintFailed` | no GLDT was minted | the NFT is given back |
+    /// | Forward | `Init`, `MintFailed`, `ReimburseFailed` | `ReimburseFailed` | gldt_swap holds the NFT for this swap alone, and no GLDT was minted for it | the NFT is given back |
     /// | Reverse | `Init` | `BurnFailed` | no GLDT was burned | closed |
     /// | Reverse | `Init`, `Burned` | `ReimburseFailed` | the GLDT was burned and the NFT not sent | the GLDT is refunded |
     /// | Reverse | `Init`, `Burned`, `NftTransferFailed`, `ReimburseFailed` | `Complete` | the NFT reached the user | closed |
@@ -192,6 +193,10 @@ impl SwapInfo {
             }
             (Forward, NftTransferredFrom, MintFailed(_)) => Ok(undone(
                 "no GLDT was minted; the NFT is given back to the user",
+            )),
+            (Forward, Init | MintFailed(_) | ReimburseFailed(_), ReimburseFailed(_)) => Ok(undone(
+                "gldt_swap holds the NFT for this swap alone and no GLDT was minted for it; \
+                     the NFT is given back to the user",
             )),
             (Reverse, Init, BurnFailed(_)) => Ok(closed("no GLDT was burned")),
             (Reverse, Init | Burned, ReimburseFailed(_)) => Ok(undone(
@@ -637,9 +642,9 @@ mod tests {
                 }
             }
         }
-        // forward: 3 to Reimbursed, Complete, MintFailed; reverse: BurnFailed, 2 to
-        // ReimburseFailed from Init or Burned, 4 to Complete, 2 to Reimbursed, 2 refund again
-        assert_eq!(resolutions, 3 + 1 + 1 + 1 + 2 + 4 + 2 + 2);
+        // forward: 3 to Reimbursed, Complete, MintFailed, 3 given back; reverse: BurnFailed, 2
+        // to ReimburseFailed from Init or Burned, 4 to Complete, 2 to Reimbursed, 2 refund again
+        assert_eq!(resolutions, 3 + 1 + 1 + 3 + 1 + 2 + 4 + 2 + 2);
     }
 
     #[test]

@@ -718,6 +718,7 @@ mod tests {
             Nat::from(3u8),
             Settlement {
                 refund_created_at: Some(7),
+                refund_sent: true,
                 failures: 2,
                 last_attempt_at: Some(5),
                 last_error: Some("e".to_string()),

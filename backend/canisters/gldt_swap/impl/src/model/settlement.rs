@@ -5,36 +5,42 @@
 //! - A reverse swap refunds the GLDT it burned, once gldt_swap is seen to still hold the NFT.
 //!   The swap fee is kept, as when a reverse swap fails in its own call.
 //!
-//! Every attempt first asks the NFT canister who owns the NFT. A reserved NFT can only have
-//! left gldt_swap through its own swap's transfer to the user: no swap may take a reserved NFT,
-//! and gldt_swap moves NFTs nowhere else. So when gldt_swap no longer holds it, the user got it:
+//! Every attempt first asks the NFT canister who owns the NFT ([`decide`]). A reserved NFT can
+//! only have left gldt_swap through its own swap's transfer to the user: no swap may take a
+//! reserved NFT, every swap holds its NFTs' guards from before it checks who owns them to the
+//! end of its call, and gldt_swap moves NFTs nowhere else. So the user holding it means they
+//! got it, and anyone else holding it means something this rests on did not hold (state 2.1.2
+//! left, or a user who moved the NFT on before the check): a person finds out.
 //!
-//! | Type | Status | gldt_swap holds the NFT | Someone else does |
-//! |---|---|---|---|
-//! | Forward | `Init` | give it back | `NftTransferFromFailed`: it never came in |
-//! | Forward | `MintFailed`, `ReimburseFailed` | give it back | `Reimbursed` |
-//! | Reverse | `Burned`, `NftTransferFailed`, `ReimburseFailed` | refund the GLDT | `Complete`, unless a refund may have been minted |
+//! | Type | Status | gldt_swap holds the NFT | Its user does | Anyone else does |
+//! |---|---|---|---|---|
+//! | Forward | `Init` | give it back | `NftTransferFromFailed`: it never came in | a person |
+//! | Forward | `MintFailed`, `ReimburseFailed` | give it back | `Reimbursed` | a person |
+//! | Reverse | `Burned`, `NftTransferFailed`, `ReimburseFailed` | refund the GLDT | `Complete`, unless a refund call went out | a person |
 //!
 //! Some swaps need a person, who checks the ledger and settles the swap by an SNS resolution
 //! ([`SwapInfo::sns_resolution`]); each raises one critical alert, and `get_bridge_status` lists
 //! them until they are settled:
 //!
 //! - a forward swap in `NftTransferredFrom`: its GLDT mint was sent, and a trap hid the outcome;
-//! - a reverse swap in `Init`: its fee or burn was sent, and a trap hid the outcome. The reverse
-//!   swaps 2.1.2 left `Burned` are among them: `Burned` did not mean burned then
-//!   ([`SwapSystem::migrate_legacy_statuses`]);
+//! - a reverse swap in `Init`: its fee or burn was sent, and a trap hid the outcome;
+//! - every swap that reserved its NFT at the upgrade from 2.1.2, which reserved no NFT of a
+//!   failed swap, and whose `Burned` did not mean burned ([`migrate_legacy_swaps`]);
+//! - a swap whose NFT is with anyone but gldt_swap or its user;
 //! - a reverse swap in `NftTransferFailed` with no refund timestamp: 2.1.2 sent its refund
 //!   without a fixed timestamp, and a trap hid the outcome;
 //! - a refund whose outcome was still unknown when the ledger's deduplication window passed;
 //! - a reverse swap whose NFT reached its user while a refund may also have been minted.
 //!
 //! The mint, the fee and the burn of a swap call are one transfer per ledger for all its swaps,
-//! with no memo, so the alert names the call's swaps and their total ([`hidden_reason`]).
+//! with no memo, so the alert names the user's swaps made at the same time and their total
+//! ([`hidden_reason`]).
 //!
 //! A refund is an `icrc1_transfer` from the minting account with the memo `GLDT-RF` and the
-//! swap index, and a `created_at_time` stored before the first call ([`begin_refund`]). A call
-//! with no answer, or a trap after it, is retried with the same arguments, and the ledger
-//! answers `Duplicate` if it minted. The swap flow's own refund goes the same way.
+//! swap index, and a `created_at_time` stored before the first call ([`begin_refund`]), which
+//! also records that a call went out. A call with no answer, or a trap after it, is retried
+//! with the same arguments, and the ledger answers `Duplicate` if it minted. The swap flow's
+//! own refund goes the same way.
 //!
 //! The settlement never burns GLDT and never brings an NFT in: it gives an NFT back, which
 //! lowers the gold, or refunds GLDT, which raises the supply, of a swap whose NFT the supply
@@ -93,6 +99,11 @@ pub struct Settlement {
     /// call with it may have minted, so a retry sends the same arguments.
     #[serde(default)]
     pub refund_created_at: Option<u64>,
+    /// Whether a refund call with `refund_created_at` went out: set in the step that sends it,
+    /// so a trap before the call leaves it unset. A timestamp alone, fixed before any call,
+    /// means nothing was minted with it.
+    #[serde(default)]
+    pub refund_sent: bool,
     /// Attempts in a row that did not settle the swap.
     #[serde(default)]
     pub failures: u32,
@@ -189,8 +200,10 @@ pub fn hidden_reason(system: &SwapSystem, swap: &SwapInfo, hidden: Hidden) -> St
     let call_text = if call.len() > 1 {
         let indexes: Vec<String> = call.iter().map(|index| index.to_string()).collect();
         format!(
-            "{total} GLDT e8s, one transfer for all the swaps of the call in this status ({}); \
-             resolve them together",
+            "{total} GLDT e8s in all, for the swaps of {user} made at the same time in this \
+             status ({}): a call sends one transfer per ledger for all its swaps, and calls made \
+             in the same round share their time, so look for one or more transfers summing to \
+             it, and resolve these swaps together",
             indexes.join(", ")
         )
     } else {
@@ -217,35 +230,71 @@ pub fn hidden_reason(system: &SwapSystem, swap: &SwapInfo, hidden: Hidden) -> St
     }
 }
 
-/// What the attempt on `swap` does, `held` telling whether gldt_swap holds its NFT. Only for a
-/// swap whose [`plan`] is [`Plan::CheckOwner`].
+/// What the attempt on `swap` does, given the NFT's `owner` and gldt_swap's id `here`, whoever
+/// asked: the settlement, or a reverse swap call for its own swaps. Only for a swap whose next
+/// step is the owner check.
+///
+/// - gldt_swap holds the NFT: give it back (forward) or refund the GLDT (reverse).
+/// - The swap's user holds it, at the account the swap's NFT transfers go to: the swap is
+///   settled, unless a refund call also went out.
+/// - Anyone else holds it: a person finds out where it went. Every NFT transfer of gldt_swap
+///   holds the NFT's guard and refuses an NFT in use, so this means state 2.1.2 left, or a
+///   user who moved the NFT on before the check.
 pub fn decide(
     swap: &SwapInfo,
     settlement: Option<&Settlement>,
-    held: bool,
     owner: &Account,
+    here: Principal,
 ) -> Action {
     use SwapStatus::*;
     use SwapType::*;
 
-    match (swap.swap_type, held) {
-        (Forward, true) => Action::ReturnNft,
-        (Forward, false) => match swap.status {
+    let user = swap.user_account;
+    if is_default_account_of(owner, here) {
+        return match swap.swap_type {
+            Forward => Action::ReturnNft,
+            Reverse => Action::Refund,
+        };
+    }
+    let sent = settlement
+        .filter(|s| s.refund_sent)
+        .and_then(|s| s.refund_created_at)
+        .map(|created_at_time| {
+            format!(
+                " A refund was also sent: look in the ledger for memo {} with created_at_time \
+                 {created_at_time} first.",
+                refund_memo_text(&swap.index)
+            )
+        });
+    if !is_default_account_of(owner, user.owner) {
+        let resolve = match swap.swap_type {
+            Forward => "Reimbursed if it went back to the user, who moved it on; if it never did, \
+                        the user is owed the NFT or its GLDT"
+                .to_string(),
+            Reverse => "Complete if it reached the user, who moved it on; ReimburseFailed to \
+                        refund the GLDT if it did not"
+                .to_string(),
+        };
+        return Action::Manual(format!(
+            "gldt_swap no longer holds the NFT and its owner is {owner}, not the swap's user \
+             {user}. Look at the NFT's transfers since the swap, then resolve by SNS: \
+             {resolve}.{}",
+            sent.unwrap_or_default()
+        ));
+    }
+    match (swap.swap_type, sent) {
+        (Forward, _) => match swap.status {
             Init => Action::Close(NftTransferFromFailed(
                 "settled: the NFT never came in to gldt_swap".to_string(),
             )),
             _ => Action::Close(Reimbursed),
         },
-        (Reverse, true) => Action::Refund,
-        (Reverse, false) => match settlement.and_then(|s| s.refund_created_at) {
-            None => Action::Close(Complete),
-            Some(created_at_time) => Action::Manual(format!(
-                "the NFT is with {owner} and a refund may also have been minted; look in the \
-                 ledger for memo {} with created_at_time {created_at_time}, then resolve by \
-                 SNS: Complete if there is none, Reimbursed if there is one and the user should keep both",
-                refund_memo_text(&swap.index)
-            )),
-        },
+        (Reverse, None) => Action::Close(Complete),
+        (Reverse, Some(sent)) => Action::Manual(format!(
+            "the NFT is with the swap's user {user} and a refund may also have been minted.\
+             {sent} Then resolve by SNS: Complete if there is none, Reimbursed if there is one \
+             and the user should keep both"
+        )),
     }
 }
 
@@ -297,9 +346,10 @@ pub fn fix_refund_timestamp(system: &mut SwapSystem, index: &SwapIndex, now: u64
 }
 
 /// The synchronous step before a refund call of the reverse swap `index`, active or failed,
-/// in `NftTransferFailed` or `ReimburseFailed`. The first attempt fixes `created_at_time` and
-/// stores it before the call, so a trap after it leaves a retry with the same arguments.
-/// Returns the ledger, the arguments, and whether an earlier call with them may have minted.
+/// in `NftTransferFailed` or `ReimburseFailed`. The first attempt fixes `created_at_time`, if
+/// an earlier step did not, and records that a call goes out, before the call, so a trap
+/// after it leaves a retry with the same arguments. Returns the ledger, the arguments, and
+/// whether an earlier call with them may have minted.
 pub fn begin_refund(
     system: &mut SwapSystem,
     index: &SwapIndex,
@@ -321,7 +371,9 @@ pub fn begin_refund(
         ));
     }
     let settlement = system.settlements.entry(index.clone()).or_default();
-    let retry = settlement.refund_created_at.is_some();
+    // a timestamp fixed in an earlier step went out with no call yet: this one is the first
+    let retry = settlement.refund_sent;
+    settlement.refund_sent = true;
     let created_at_time = *settlement.refund_created_at.get_or_insert(now);
     let args = refund_args(&swap, created_at_time)
         .ok_or_else(|| format!("swap index {index} is above u64"))?;
@@ -383,6 +435,7 @@ pub fn apply_refund_result(
         MintResult::Refused(_) => {
             if let Some(settlement) = system.settlements.get_mut(index) {
                 settlement.refund_created_at = None;
+                settlement.refund_sent = false;
             }
             alert
         }
@@ -409,6 +462,44 @@ pub fn apply_refund_result(
             ))
         }
     }
+}
+
+/// The upgrade from 2.1.2, once. Reverse swaps it left `Burned` go back to `Init`
+/// ([`SwapSystem::migrate_legacy_statuses`]). Then every swap, active or failed, that reserves
+/// its NFT waits for a person: 2.1.2 reserved no NFT of a failed swap, so another swap may have
+/// taken it, and who holds it now no longer tells whether the swap's user got it. Returns the
+/// swaps that wait, by index; the caller raises one alert for all of them.
+pub fn migrate_legacy_swaps(system: &mut SwapSystem) -> Vec<SwapIndex> {
+    if system.legacy_statuses_migrated {
+        return Vec::new();
+    }
+    system.migrate_legacy_statuses();
+    let mut reserving: Vec<SwapInfo> = system
+        .swaps
+        .values()
+        .chain(system.failed_swaps.values())
+        .filter(|swap| swap.reserves_nft())
+        .cloned()
+        .collect();
+    reserving.sort_by(|a, b| a.index.cmp(&b.index));
+    for swap in &reserving {
+        let what = match plan(swap, system.settlements.get(&swap.index)) {
+            Plan::Hidden(hidden) => hidden_reason(system, swap, hidden),
+            _ => format!(
+                "it is {:?}. Look at the NFT's transfers since the swap was made at {} ms and \
+                 at the ledger, then resolve by SNS",
+                swap.status, swap.created_at
+            ),
+        };
+        let reason = format!(
+            "made before the upgrade from 2.1.2, which reserved no NFT of a failed swap, so \
+             another swap may have taken this one's NFT and who holds it no longer shows \
+             whether {} got it; {what}",
+            swap.user_account
+        );
+        require_manual_check(system, &swap.index, reason);
+    }
+    reserving.into_iter().map(|swap| swap.index).collect()
 }
 
 /// Records that `index` needs an SNS resolution, once. Returns the alert to raise the first
@@ -610,10 +701,15 @@ fn resolution_text(
         .map(|reason| format!("\nWhy it waits for a person: {reason}"))
         .unwrap_or_default();
     let refund = settlement
-        .and_then(|s| s.refund_created_at)
-        .map(|created_at_time| {
+        .and_then(|s| s.refund_created_at.map(|t| (t, s.refund_sent)))
+        .map(|(created_at_time, sent)| {
             format!(
-                "\nIts refund was sent with memo {} and created_at_time {created_at_time}.",
+                "\nIts refund {} memo {} and created_at_time {created_at_time}.",
+                if sent {
+                    "was sent with"
+                } else {
+                    "has, unsent,"
+                },
                 refund_memo_text(&swap.index)
             )
         })
@@ -819,7 +915,11 @@ mod tests {
             "{reason}"
         );
         assert!(reason.contains("(1, 2)"), "{reason}");
-        assert!(reason.contains("resolve them together"), "{reason}");
+        assert!(reason.contains("resolve these swaps together"), "{reason}");
+        assert!(
+            reason.contains("one or more transfers summing to it"),
+            "{reason}"
+        );
         assert!(reason.contains("Complete if it was minted, MintFailed if not"));
 
         // alone, it names its own value
@@ -928,15 +1028,26 @@ mod tests {
     #[test]
     fn the_owner_decides_what_the_attempt_does() {
         use SwapStatus::*;
-        let elsewhere = Account::from(Principal::from_slice(&[9; 29]));
-        let here = Account::from(Principal::from_slice(&[8; 10]));
+        let gldt_swap = Principal::from_slice(&[8; 10]);
+        let here = Account::from(gldt_swap);
+        let with_user = Account::from(user());
+        let sent = Settlement {
+            refund_created_at: Some(5),
+            refund_sent: true,
+            ..Settlement::default()
+        };
         // forward: give it back, or it is with the user already
         for status in [Init, MintFailed(e()), ReimburseFailed(e())] {
             let swap = swap(1, SwapType::Forward, status.clone());
-            assert_eq!(decide(&swap, None, true, &here), Action::ReturnNft);
+            assert_eq!(decide(&swap, None, &here, gldt_swap), Action::ReturnNft);
         }
         assert_eq!(
-            decide(&swap(1, SwapType::Forward, Init), None, false, &elsewhere),
+            decide(
+                &swap(1, SwapType::Forward, Init),
+                None,
+                &with_user,
+                gldt_swap
+            ),
             Action::Close(NftTransferFromFailed(
                 "settled: the NFT never came in to gldt_swap".to_string()
             ))
@@ -944,29 +1055,149 @@ mod tests {
         for status in [MintFailed(e()), ReimburseFailed(e())] {
             let swap = swap(1, SwapType::Forward, status);
             assert_eq!(
-                decide(&swap, None, false, &elsewhere),
+                decide(&swap, None, &with_user, gldt_swap),
                 Action::Close(Reimbursed)
             );
         }
         // reverse: refund, or the NFT reached the user
         for status in [Burned, NftTransferFailed(e()), ReimburseFailed(e())] {
             let swap = swap(1, SwapType::Reverse, status);
-            assert_eq!(decide(&swap, None, true, &here), Action::Refund);
+            assert_eq!(decide(&swap, None, &here, gldt_swap), Action::Refund);
             assert_eq!(
-                decide(&swap, None, false, &elsewhere),
+                decide(&swap, None, &with_user, gldt_swap),
                 Action::Close(Complete)
             );
             // the NFT reached the user and a refund may have been minted too: a person looks
-            let refunded = Settlement {
-                refund_created_at: Some(5),
-                ..Settlement::default()
-            };
             assert!(matches!(
-                decide(&swap, Some(&refunded), false, &elsewhere),
+                decide(&swap, Some(&sent), &with_user, gldt_swap),
                 Action::Manual(_)
             ));
-            assert_eq!(decide(&swap, Some(&refunded), true, &here), Action::Refund);
+            assert_eq!(decide(&swap, Some(&sent), &here, gldt_swap), Action::Refund);
         }
+    }
+
+    /// Another swap took the NFT, or the user moved it on: whoever holds it is not proof that
+    /// the swap's user got it, so a person looks, whatever the swap.
+    #[test]
+    fn an_nft_with_a_third_party_waits_for_a_person() {
+        use SwapStatus::*;
+        let gldt_swap = Principal::from_slice(&[8; 10]);
+        let third = Account::from(Principal::from_slice(&[9; 29]));
+        let user_subaccount = Account {
+            owner: user(),
+            subaccount: Some([1; 32]),
+        };
+        for (swap_type, status) in [
+            (SwapType::Forward, Init),
+            (SwapType::Forward, MintFailed(e())),
+            (SwapType::Forward, ReimburseFailed(e())),
+            (SwapType::Reverse, Burned),
+            (SwapType::Reverse, NftTransferFailed(e())),
+            (SwapType::Reverse, ReimburseFailed(e())),
+        ] {
+            let swap = swap(1, swap_type, status);
+            for owner in [&third, &user_subaccount] {
+                let Action::Manual(reason) = decide(&swap, None, owner, gldt_swap) else {
+                    panic!("{swap:?} with {owner} is not for a person");
+                };
+                assert!(reason.contains("not the swap's user"), "{reason}");
+            }
+        }
+    }
+
+    /// The early timestamp of a reverse swap is not a refund: until a call went out with it,
+    /// the NFT back with its user closes the swap, and the first call's refusal is a refusal.
+    #[test]
+    fn a_refund_timestamp_alone_is_not_a_sent_refund() {
+        let gldt_swap = Principal::from_slice(&[8; 10]);
+        let mut system = SwapSystem::default();
+        let index = failed(
+            &mut system,
+            swap(1, SwapType::Reverse, SwapStatus::NftTransferFailed(e())),
+        );
+        fix_refund_timestamp(&mut system, &index, 7);
+        let swap = system.failed_swaps[&index].clone();
+        assert_eq!(
+            decide(
+                &swap,
+                system.settlements.get(&index),
+                &Account::from(user()),
+                gldt_swap
+            ),
+            Action::Close(SwapStatus::Complete)
+        );
+
+        let (_, args, retry) = begin_refund(&mut system, &index, 9).unwrap();
+        assert!(!retry, "the first call");
+        assert_eq!(args.created_at_time, Some(7), "the timestamp fixed first");
+        assert!(system.settlements[&index].refund_sent);
+        // a refusal of that first call: nothing was minted, so a new timestamp next time
+        apply_refund_result(
+            &mut system,
+            &index,
+            MintResult::Refused(TransferError::GenericError {
+                error_code: Nat::from(1u8),
+                message: "refused".to_string(),
+            }),
+        );
+        let settlement = &system.settlements[&index];
+        assert_eq!(settlement.refund_created_at, None);
+        assert!(!settlement.refund_sent);
+        let (_, _, retry) = begin_refund(&mut system, &index, 11).unwrap();
+        assert!(!retry);
+        let (_, args, retry) = begin_refund(&mut system, &index, 13).unwrap();
+        assert!(retry, "a call went out with it");
+        assert_eq!(args.created_at_time, Some(11));
+    }
+
+    /// On the upgrade from 2.1.2 every swap that reserves its NFT waits for a person, once,
+    /// with its reason; none is due for the job.
+    #[test]
+    fn the_upgrade_from_2_1_2_hands_reserving_swaps_to_a_person_once() {
+        use SwapStatus::*;
+        let mut system = SwapSystem {
+            legacy_statuses_migrated: false,
+            ..SwapSystem::default()
+        };
+        failed(&mut system, swap(1, SwapType::Forward, MintFailed(e())));
+        failed(&mut system, swap(2, SwapType::Reverse, Burned));
+        failed(&mut system, swap(3, SwapType::Reverse, BurnFailed(e())));
+        failed(
+            &mut system,
+            swap(4, SwapType::Reverse, ReimburseFailed(e())),
+        );
+        let active = swap(5, SwapType::Forward, NftTransferredFrom);
+        system.swaps.insert(active.index.clone(), active);
+
+        let waiting = migrate_legacy_swaps(&mut system);
+        assert_eq!(
+            waiting,
+            vec![
+                Nat::from(1u8),
+                Nat::from(2u8),
+                Nat::from(4u8),
+                Nat::from(5u8)
+            ]
+        );
+        assert_eq!(system.failed_swaps[&Nat::from(2u8)].status, Init);
+        for index in &waiting {
+            let swap = system
+                .failed_swaps
+                .get(index)
+                .or_else(|| system.swaps.get(index))
+                .unwrap();
+            let Plan::Manual(reason) = plan(swap, system.settlements.get(index)) else {
+                panic!("swap {index} is not for a person");
+            };
+            assert!(reason.contains("2.1.2"), "{reason}");
+        }
+        // the burned one says what to look for
+        let burned = plan(
+            &system.failed_swaps[&Nat::from(2u8)],
+            system.settlements.get(&Nat::from(2u8)),
+        );
+        assert!(matches!(burned, Plan::Manual(reason) if reason.contains("Look in ledger")));
+        assert!(migrate_legacy_swaps(&mut system).is_empty(), "once");
     }
 
     #[test]

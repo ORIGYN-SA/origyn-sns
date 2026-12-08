@@ -92,6 +92,11 @@ thread_local! {
 }
 
 /// One bridge call per caller at a time, released on drop like [GuardNft].
+/// Whether a `bridge_to_evm` call is running: its burn may be in flight.
+pub fn bridge_calls_in_flight() -> bool {
+    BRIDGE_CALLERS.with_borrow(|callers| !callers.is_empty())
+}
+
 #[must_use]
 pub struct BridgeCallerGuard {
     caller: Principal,

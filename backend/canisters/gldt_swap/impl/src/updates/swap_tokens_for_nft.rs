@@ -58,21 +58,12 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
 
     let batched_nfts = GroupedNftsByCanister::from_nfts(args.clone());
 
-    let canister_principal = ic_cdk::api::canister_self();
-    batched_nfts
-        .validate_all_owned_by(canister_principal)
-        .await
-        .into_iter()
-        .find_map(|res| res.err())
-        .map_or(Ok(()), |err| {
-            Err(SwapTokensForNftErrors::GeneralError(
-                GeneralError::UserIsNotNftOwner(err.to_string()),
-            ))
-        })?;
-
     // An NFT another swap is on, or reserved for an ended swap that is not settled, is not
     // free: it may be owed to that swap's user. This check and the guards below run with no
-    // await between them, so no other swap can take one of these NFTs after the check.
+    // await between them, so no other swap can take one of these NFTs after the check. The
+    // guards are taken before the owner check below: an NFT checked first could be taken by
+    // another swap during that check's await, and its transfer here would then fail with the
+    // NFT gone to that swap's user.
     let in_use = read_state(|s| s.data.swap_system.nfts_in_use());
     if let Some(nft) = args.iter().find(|nft| in_use.contains(nft)) {
         return Err(SwapTokensForNftErrors::GeneralError(
@@ -91,6 +82,18 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+
+    let canister_principal = ic_cdk::api::canister_self();
+    batched_nfts
+        .validate_all_owned_by(canister_principal)
+        .await
+        .into_iter()
+        .find_map(|res| res.err())
+        .map_or(Ok(()), |err| {
+            Err(SwapTokensForNftErrors::GeneralError(
+                GeneralError::UserIsNotNftOwner(err.to_string()),
+            ))
+        })?;
 
     let tokens_amount: HashMap<Principal, candid::Nat> = batched_nfts
         .calculate_token_equivalent()
