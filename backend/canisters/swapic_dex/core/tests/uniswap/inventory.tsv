@@ -261,43 +261,43 @@ U0257	v4-core	test/Tick.t.sol	505		testTick_cross_twoFlipsAreNoOp	pool	TODO
 U0258	v4-core	test/Tick.t.sol	524		test_getPoolTickInfo	pool	TODO
 U0259	v4-core	test/Tick.t.sol	533		test_getPoolBitmapInfo	pool	TODO
 U0260	v4-core	test/Tick.t.sol	538		testTick_tickSpacingToParametersInvariants_fuzz	pool	TODO
-U0261	v4-core	test/libraries/BitMath.t.sol	8		test_mostSignificantBit_revertsWhenZero	math	TODO
-U0262	v4-core	test/libraries/BitMath.t.sol	13		test_mostSignificantBit_one	math	TODO
-U0263	v4-core	test/libraries/BitMath.t.sol	17		test_mostSignificantBit_two	math	TODO
-U0264	v4-core	test/libraries/BitMath.t.sol	21		test_mostSignificantBit_powersOfTwo	math	TODO
-U0265	v4-core	test/libraries/BitMath.t.sol	28		test_mostSignificantBit_maxUint256	math	TODO
-U0266	v4-core	test/libraries/BitMath.t.sol	32		test_fuzz_mostSignificantBit	math	TODO
-U0267	v4-core	test/libraries/BitMath.t.sol	37		test_invariant_mostSignificantBit	math	TODO
-U0268	v4-core	test/libraries/BitMath.t.sol	44		test_mostSignificantBit_gas	math	TODO
-U0269	v4-core	test/libraries/BitMath.t.sol	58		test_leastSignificantBit_revertsWhenZero	math	TODO
-U0270	v4-core	test/libraries/BitMath.t.sol	63		test_leastSignificantBit_one	math	TODO
-U0271	v4-core	test/libraries/BitMath.t.sol	67		test_leastSignificantBit_two	math	TODO
-U0272	v4-core	test/libraries/BitMath.t.sol	71		test_leastSignificantBit_powersOfTwo	math	TODO
-U0273	v4-core	test/libraries/BitMath.t.sol	78		test_leastSignificantBit_maxUint256	math	TODO
-U0274	v4-core	test/libraries/BitMath.t.sol	82		test_fuzz_leastSignificantBit	math	TODO
-U0275	v4-core	test/libraries/BitMath.t.sol	87		test_invariant_leastSignificantBit	math	TODO
-U0276	v4-core	test/libraries/BitMath.t.sol	94		test_leastSignificantBit_gas	math	TODO
-U0277	v4-core	test/libraries/FullMath.t.sol	13		test_fuzz_mulDiv_revertsWith0Denominator	math	TODO
-U0278	v4-core	test/libraries/FullMath.t.sol	18		test_mulDiv_revertsWithOverflowingNumeratorAndZeroDenominator	math	TODO
-U0279	v4-core	test/libraries/FullMath.t.sol	23		test_mulDiv_revertsIfOutputOverflows	math	TODO
-U0280	v4-core	test/libraries/FullMath.t.sol	28		test_mulDiv_revertsOverflowWithAllMaxInputs	math	TODO
-U0281	v4-core	test/libraries/FullMath.t.sol	33		test_mulDiv_validAllMaxInputs	math	TODO
-U0282	v4-core	test/libraries/FullMath.t.sol	37		test_mulDiv_validWithoutPhantomOverflow	math	TODO
-U0283	v4-core	test/libraries/FullMath.t.sol	42		test_mulDiv_validWithPhantomOverflow	math	TODO
-U0284	v4-core	test/libraries/FullMath.t.sol	47		test_mulDiv_phantomOverflowRepeatingDecimal	math	TODO
-U0285	v4-core	test/libraries/FullMath.t.sol	52		test_fuzz_mulDiv	math	TODO
-U0286	v4-core	test/libraries/FullMath.t.sol	59		test_fuzz_mulDivRoundingUp_revertsWith0Denominator	math	TODO
-U0287	v4-core	test/libraries/FullMath.t.sol	64		test_mulDivRoundingUp_validWithAllMaxInputs	math	TODO
-U0288	v4-core	test/libraries/FullMath.t.sol	68		test_mulDivRoundingUp_validWithNoPhantomOverflow	math	TODO
-U0289	v4-core	test/libraries/FullMath.t.sol	73		test_mulDivRoundingUp_validWithPhantomOverflow	math	TODO
-U0290	v4-core	test/libraries/FullMath.t.sol	78		test_mulDivRoundingUp_validWithPhantomOverflowRepeatingDecimal	math	TODO
-U0291	v4-core	test/libraries/FullMath.t.sol	83		test_mulDivRoundingUp_revertsIfMulDivOverflows256BitsAfterRoundingUp	math	TODO
-U0292	v4-core	test/libraries/FullMath.t.sol	88		test_mulDivRoundingUp_revertsIfMulDivOverflows256BitsAfterRoundingUpCase2	math	TODO
-U0293	v4-core	test/libraries/FullMath.t.sol	97		test_fuzz_mulDivRoundingUp	math	TODO
-U0294	v4-core	test/libraries/FullMath.t.sol	110		test_invariant_mulDivRounding	math	TODO
-U0295	v4-core	test/libraries/FullMath.t.sol	127		test_invariant_mulDiv	math	TODO
-U0296	v4-core	test/libraries/FullMath.t.sol	148		test_invariant_mulDivRoundingUp	math	TODO
-U0297	v4-core	test/libraries/FullMath.t.sol	171		test_resultOverflows_helper	math	TODO
+U0261	v4-core	test/libraries/BitMath.t.sol	8		test_mostSignificantBit_revertsWhenZero	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_reverts_when_zero
+U0262	v4-core	test/libraries/BitMath.t.sol	13		test_mostSignificantBit_one	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_one
+U0263	v4-core	test/libraries/BitMath.t.sol	17		test_mostSignificantBit_two	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_two
+U0264	v4-core	test/libraries/BitMath.t.sol	21		test_mostSignificantBit_powersOfTwo	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_powers_of_two
+U0265	v4-core	test/libraries/BitMath.t.sol	28		test_mostSignificantBit_maxUint256	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_max_uint256
+U0266	v4-core	test/libraries/BitMath.t.sol	32		test_fuzz_mostSignificantBit	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_fuzz_most_significant_bit
+U0267	v4-core	test/libraries/BitMath.t.sol	37		test_invariant_mostSignificantBit	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_invariant_most_significant_bit
+U0268	v4-core	test/libraries/BitMath.t.sol	44		test_mostSignificantBit_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0269	v4-core	test/libraries/BitMath.t.sol	58		test_leastSignificantBit_revertsWhenZero	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_reverts_when_zero
+U0270	v4-core	test/libraries/BitMath.t.sol	63		test_leastSignificantBit_one	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_one
+U0271	v4-core	test/libraries/BitMath.t.sol	67		test_leastSignificantBit_two	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_two
+U0272	v4-core	test/libraries/BitMath.t.sol	71		test_leastSignificantBit_powersOfTwo	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_powers_of_two
+U0273	v4-core	test/libraries/BitMath.t.sol	78		test_leastSignificantBit_maxUint256	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_max_uint256
+U0274	v4-core	test/libraries/BitMath.t.sol	82		test_fuzz_leastSignificantBit	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_fuzz_least_significant_bit
+U0275	v4-core	test/libraries/BitMath.t.sol	87		test_invariant_leastSignificantBit	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_invariant_least_significant_bit
+U0276	v4-core	test/libraries/BitMath.t.sol	94		test_leastSignificantBit_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0277	v4-core	test/libraries/FullMath.t.sol	13		test_fuzz_mulDiv_revertsWith0Denominator	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_fuzz_mul_div_reverts_with0_denominator
+U0278	v4-core	test/libraries/FullMath.t.sol	18		test_mulDiv_revertsWithOverflowingNumeratorAndZeroDenominator	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_reverts_with_overflowing_numerator_and_zero_denominator
+U0279	v4-core	test/libraries/FullMath.t.sol	23		test_mulDiv_revertsIfOutputOverflows	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_reverts_if_output_overflows
+U0280	v4-core	test/libraries/FullMath.t.sol	28		test_mulDiv_revertsOverflowWithAllMaxInputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_reverts_overflow_with_all_max_inputs
+U0281	v4-core	test/libraries/FullMath.t.sol	33		test_mulDiv_validAllMaxInputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_valid_all_max_inputs
+U0282	v4-core	test/libraries/FullMath.t.sol	37		test_mulDiv_validWithoutPhantomOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_valid_without_phantom_overflow
+U0283	v4-core	test/libraries/FullMath.t.sol	42		test_mulDiv_validWithPhantomOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_valid_with_phantom_overflow
+U0284	v4-core	test/libraries/FullMath.t.sol	47		test_mulDiv_phantomOverflowRepeatingDecimal	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_phantom_overflow_repeating_decimal
+U0285	v4-core	test/libraries/FullMath.t.sol	52		test_fuzz_mulDiv	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_fuzz_mul_div
+U0286	v4-core	test/libraries/FullMath.t.sol	59		test_fuzz_mulDivRoundingUp_revertsWith0Denominator	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_fuzz_mul_div_rounding_up_reverts_with0_denominator
+U0287	v4-core	test/libraries/FullMath.t.sol	64		test_mulDivRoundingUp_validWithAllMaxInputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_valid_with_all_max_inputs
+U0288	v4-core	test/libraries/FullMath.t.sol	68		test_mulDivRoundingUp_validWithNoPhantomOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_valid_with_no_phantom_overflow
+U0289	v4-core	test/libraries/FullMath.t.sol	73		test_mulDivRoundingUp_validWithPhantomOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_valid_with_phantom_overflow
+U0290	v4-core	test/libraries/FullMath.t.sol	78		test_mulDivRoundingUp_validWithPhantomOverflowRepeatingDecimal	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_valid_with_phantom_overflow_repeating_decimal
+U0291	v4-core	test/libraries/FullMath.t.sol	83		test_mulDivRoundingUp_revertsIfMulDivOverflows256BitsAfterRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_reverts_if_mul_div_overflows256_bits_after_rounding_up
+U0292	v4-core	test/libraries/FullMath.t.sol	88		test_mulDivRoundingUp_revertsIfMulDivOverflows256BitsAfterRoundingUpCase2	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_mul_div_rounding_up_reverts_if_mul_div_overflows256_bits_after_rounding_up_case2
+U0293	v4-core	test/libraries/FullMath.t.sol	97		test_fuzz_mulDivRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_fuzz_mul_div_rounding_up
+U0294	v4-core	test/libraries/FullMath.t.sol	110		test_invariant_mulDivRounding	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_invariant_mul_div_rounding
+U0295	v4-core	test/libraries/FullMath.t.sol	127		test_invariant_mulDiv	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_invariant_mul_div
+U0296	v4-core	test/libraries/FullMath.t.sol	148		test_invariant_mulDivRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_invariant_mul_div_rounding_up
+U0297	v4-core	test/libraries/FullMath.t.sol	171		test_resultOverflows_helper	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::test_result_overflows_helper
 U0298	v4-core	test/libraries/Hooks.t.sol	45		test_initialize_succeedsWithHook	na	na:hooks and dynamic fees are non-goals
 U0299	v4-core	test/libraries/Hooks.t.sol	54		test_beforeInitialize_invalidReturn	na	na:hooks and dynamic fees are non-goals
 U0300	v4-core	test/libraries/Hooks.t.sol	60		test_afterInitialize_invalidReturn	na	na:hooks and dynamic fees are non-goals
@@ -356,11 +356,11 @@ U0352	v4-core	test/libraries/LPFeeLibrary.t.sol	61		test_getInitialLPFee_reverts
 U0353	v4-core	test/libraries/LPFeeLibrary.t.sol	67		test_getInitialLPFee_forDynamicFeeIsZero	na	na:hooks and dynamic fees are non-goals
 U0354	v4-core	test/libraries/LPFeeLibrary.t.sol	72		test_getInitialLpFee_revertsWithNonExactDynamicFee	na	na:hooks and dynamic fees are non-goals
 U0355	v4-core	test/libraries/LPFeeLibrary.t.sol	78		test_fuzz_getInitialLPFee	na	na:hooks and dynamic fees are non-goals
-U0356	v4-core	test/libraries/LiquidityMath.t.sol	24		test_addDelta_throwsForUnderflow	math	TODO
-U0357	v4-core	test/libraries/LiquidityMath.t.sol	32		test_addDelta_throwsForOverflow	math	TODO
-U0358	v4-core	test/libraries/LiquidityMath.t.sol	37		test_addDelta_sub_int128min_throwsForReferenceOnly	math	TODO
-U0359	v4-core	test/libraries/LiquidityMath.t.sol	43		test_addDelta_sub_int128min_fuzz	math	TODO
-U0360	v4-core	test/libraries/LiquidityMath.t.sol	49		test_addDelta_fuzz	math	TODO
+U0356	v4-core	test/libraries/LiquidityMath.t.sol	24		test_addDelta_throwsForUnderflow	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::test_add_delta_throws_for_underflow
+U0357	v4-core	test/libraries/LiquidityMath.t.sol	32		test_addDelta_throwsForOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::test_add_delta_throws_for_overflow
+U0358	v4-core	test/libraries/LiquidityMath.t.sol	37		test_addDelta_sub_int128min_throwsForReferenceOnly	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::test_add_delta_sub_int128min_throws_for_reference_only
+U0359	v4-core	test/libraries/LiquidityMath.t.sol	43		test_addDelta_sub_int128min_fuzz	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::test_add_delta_sub_int128min_fuzz
+U0360	v4-core	test/libraries/LiquidityMath.t.sol	49		test_addDelta_fuzz	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::test_add_delta_fuzz
 U0361	v4-core	test/libraries/Lock.t.sol	8		test_lock	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0362	v4-core	test/libraries/Lock.t.sol	20		test_unlockedSlot	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0363	v4-core	test/libraries/NonzeroDeltaCount.t.sol	8		test_incrementNonzeroDeltaCount	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
@@ -383,59 +383,59 @@ U0379	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	27		test_isValidProtocolFe
 U0380	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	47		test_fuzz_isValidProtocolFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0381	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	55		test_calculateSwapFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0382	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	69		test_fuzz_calculateSwapFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
-U0383	v4-core	test/libraries/SafeCast.t.sol	9		test_fuzz_toUint160	math	TODO
-U0384	v4-core	test/libraries/SafeCast.t.sol	18		test_toUint160	math	TODO
-U0385	v4-core	test/libraries/SafeCast.t.sol	25		test_fuzz_toUint128_fromUint256	math	TODO
-U0386	v4-core	test/libraries/SafeCast.t.sol	34		test_fuzz_toUint128_fromInt128	math	TODO
-U0387	v4-core	test/libraries/SafeCast.t.sol	43		test_toUint128_fromUint256	math	TODO
-U0388	v4-core	test/libraries/SafeCast.t.sol	50		test_fuzz_toInt128_fromInt256	math	TODO
-U0389	v4-core	test/libraries/SafeCast.t.sol	59		test_toInt128_fromInt256	math	TODO
-U0390	v4-core	test/libraries/SafeCast.t.sol	69		test_fuzz_toInt256	math	TODO
-U0391	v4-core	test/libraries/SafeCast.t.sol	78		test_toInt256	math	TODO
-U0392	v4-core	test/libraries/SafeCast.t.sol	85		test_fuzz_toInt128_fromUint256	math	TODO
-U0393	v4-core	test/libraries/SafeCast.t.sol	94		test_toInt128_fromUint256	math	TODO
-U0394	v4-core	test/libraries/SqrtPriceMath.t.sol	10		test_getNextSqrtPriceFromInput_revertsIfPriceIsZero	math	TODO
-U0395	v4-core	test/libraries/SqrtPriceMath.t.sol	15		test_getNextSqrtPriceFromInput_revertsIfLiquidityIsZero	math	TODO
-U0396	v4-core	test/libraries/SqrtPriceMath.t.sol	20		test_getNextSqrtPriceFromInput_revertsIfInputAmountOverflowsThePrice	math	TODO
-U0397	v4-core	test/libraries/SqrtPriceMath.t.sol	29		test_getNextSqrtPriceFromInput_anyInputAmountCannotUnderflowThePrice	math	TODO
-U0398	v4-core	test/libraries/SqrtPriceMath.t.sol	39		test_getNextSqrtPriceFromInput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsTrue	math	TODO
-U0399	v4-core	test/libraries/SqrtPriceMath.t.sol	46		test_getNextSqrtPriceFromInput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsFalse	math	TODO
-U0400	v4-core	test/libraries/SqrtPriceMath.t.sol	53		test_getNextSqrtPriceFromInput_returnsTheMinimumPriceForMaxInputs	math	TODO
-U0401	v4-core	test/libraries/SqrtPriceMath.t.sol	61		test_getNextSqrtPriceFromInput_inputAmountOf0_1Currency1	math	TODO
-U0402	v4-core	test/libraries/SqrtPriceMath.t.sol	69		test_getNextSqrtPriceFromInput_inputAmountOf0_1Currency0	math	TODO
-U0403	v4-core	test/libraries/SqrtPriceMath.t.sol	77		test_getNextSqrtPriceFromInput_amountInGreaterThanType_uint96_maxAndZeroForOneEqualsTrue	math	TODO
-U0404	v4-core	test/libraries/SqrtPriceMath.t.sol	87		test_getNextSqrtPriceFromInput_canReturn1WithEnoughAmountInAndZeroForOneEqualsTrue	math	TODO
-U0405	v4-core	test/libraries/SqrtPriceMath.t.sol	96		test_getNextSqrtPriceFromInput_zeroForOneEqualsTrueGas	math	TODO
-U0406	v4-core	test/libraries/SqrtPriceMath.t.sol	104		test_getNextSqrtPriceFromInput_zeroForOneEqualsFalseGas	math	TODO
-U0407	v4-core	test/libraries/SqrtPriceMath.t.sol	112		test_getNextSqrtPriceFromOutput_revertsIfPriceIsZero	math	TODO
-U0408	v4-core	test/libraries/SqrtPriceMath.t.sol	117		test_getNextSqrtPriceFromOutput_revertsIfLiquidityIsZero	math	TODO
-U0409	v4-core	test/libraries/SqrtPriceMath.t.sol	122		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsExactlyTheVirtualReservesOfCurrency0	math	TODO
-U0410	v4-core	test/libraries/SqrtPriceMath.t.sol	131		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsGreaterThanTheVirtualReservesOfCurrency0	math	TODO
-U0411	v4-core	test/libraries/SqrtPriceMath.t.sol	140		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsGreaterThanTheVirtualReservesOfCurrency1	math	TODO
-U0412	v4-core	test/libraries/SqrtPriceMath.t.sol	149		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsExactlyTheVirtualReservesOfCurrency1	math	TODO
-U0413	v4-core	test/libraries/SqrtPriceMath.t.sol	158		test_getNextSqrtPriceFromOutput_succeedsIfOutputAmountIsJustLessThanTheVirtualReservesOfCurrency1	math	TODO
-U0414	v4-core	test/libraries/SqrtPriceMath.t.sol	171		test_getNextSqrtPriceFromOutput_puzzlingEchidnaTest	math	TODO
-U0415	v4-core	test/libraries/SqrtPriceMath.t.sol	180		test_getNextSqrtPriceFromOutput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsTrue	math	TODO
-U0416	v4-core	test/libraries/SqrtPriceMath.t.sol	188		test_getNextSqrtPriceFromOutput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsFalse	math	TODO
-U0417	v4-core	test/libraries/SqrtPriceMath.t.sol	196		test_getNextSqrtPriceFromOutput_outputAmountOf0_1Currency1	math	TODO
-U0418	v4-core	test/libraries/SqrtPriceMath.t.sol	204		test_getNextSqrtPriceFromOutput_outputAmountOf0_1Currency0	math	TODO
-U0419	v4-core	test/libraries/SqrtPriceMath.t.sol	212		test_getNextSqrtPriceFromOutput_revertsIfAmountOutIsImpossibleInZeroForOneDirection	math	TODO
-U0420	v4-core	test/libraries/SqrtPriceMath.t.sol	219		test_getNextSqrtPriceFromOutput_revertsIfAmountOutIsImpossibleInOneForZeroDirection	math	TODO
-U0421	v4-core	test/libraries/SqrtPriceMath.t.sol	226		test_getNextSqrtPriceFromOutput_zeroForOneEqualsTrueGas	math	TODO
-U0422	v4-core	test/libraries/SqrtPriceMath.t.sol	234		test_getNextSqrtPriceFromOutput_zeroForOneEqualsFalseGas	math	TODO
-U0423	v4-core	test/libraries/SqrtPriceMath.t.sol	242		test_getAmount0Delta_returns0IfLiquidityIs0	math	TODO
-U0424	v4-core	test/libraries/SqrtPriceMath.t.sol	248		test_getAmount0Delta_returns0IfPricesAreEqual	math	TODO
-U0425	v4-core	test/libraries/SqrtPriceMath.t.sol	254		test_getAmount0Delta_revertsIfPriceIsZero	math	TODO
-U0426	v4-core	test/libraries/SqrtPriceMath.t.sol	259		test_getAmount0Delta_1Amount1ForPriceOf1To1_21	math	TODO
-U0427	v4-core	test/libraries/SqrtPriceMath.t.sol	273		test_getAmount0Delta_worksForPricesThatOverflow	math	TODO
-U0428	v4-core	test/libraries/SqrtPriceMath.t.sol	286		test_getAmount0Delta_gasCostForAmount0WhereRoundUpIsTrue	math	TODO
-U0429	v4-core	test/libraries/SqrtPriceMath.t.sol	292		test_getAmount0Delta_gasCostForAmount0WhereRoundUpIsFalse	math	TODO
-U0430	v4-core	test/libraries/SqrtPriceMath.t.sol	298		test_getAmount1Delta_returns0IfLiquidityIs0	math	TODO
-U0431	v4-core	test/libraries/SqrtPriceMath.t.sol	304		test_getAmount1Delta_returns0IfPricesAreEqual	math	TODO
-U0432	v4-core	test/libraries/SqrtPriceMath.t.sol	310		test_getAmount1Delta_1Amount1ForPriceOf1To1_21	math	TODO
-U0433	v4-core	test/libraries/SqrtPriceMath.t.sol	324		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsTrue	math	TODO
-U0434	v4-core	test/libraries/SqrtPriceMath.t.sol	330		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsFalse	math	TODO
-U0435	v4-core	test/libraries/SqrtPriceMath.t.sol	336		test_swapComputation_sqrtPTimessqrtQOverflows	math	TODO
+U0383	v4-core	test/libraries/SafeCast.t.sol	9		test_fuzz_toUint160	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_uint160
+U0384	v4-core	test/libraries/SafeCast.t.sol	18		test_toUint160	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_to_uint160
+U0385	v4-core	test/libraries/SafeCast.t.sol	25		test_fuzz_toUint128_fromUint256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_uint128_from_uint256
+U0386	v4-core	test/libraries/SafeCast.t.sol	34		test_fuzz_toUint128_fromInt128	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_uint128_from_int128
+U0387	v4-core	test/libraries/SafeCast.t.sol	43		test_toUint128_fromUint256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_to_uint128_from_uint256
+U0388	v4-core	test/libraries/SafeCast.t.sol	50		test_fuzz_toInt128_fromInt256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_int128_from_int256
+U0389	v4-core	test/libraries/SafeCast.t.sol	59		test_toInt128_fromInt256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_to_int128_from_int256
+U0390	v4-core	test/libraries/SafeCast.t.sol	69		test_fuzz_toInt256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_int256
+U0391	v4-core	test/libraries/SafeCast.t.sol	78		test_toInt256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_to_int256
+U0392	v4-core	test/libraries/SafeCast.t.sol	85		test_fuzz_toInt128_fromUint256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_fuzz_to_int128_from_uint256
+U0393	v4-core	test/libraries/SafeCast.t.sol	94		test_toInt128_fromUint256	math	rust:backend/canisters/swapic_dex/core/src/math/safe_cast/tests.rs::test_to_int128_from_uint256
+U0394	v4-core	test/libraries/SqrtPriceMath.t.sol	10		test_getNextSqrtPriceFromInput_revertsIfPriceIsZero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_reverts_if_price_is_zero
+U0395	v4-core	test/libraries/SqrtPriceMath.t.sol	15		test_getNextSqrtPriceFromInput_revertsIfLiquidityIsZero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_reverts_if_liquidity_is_zero
+U0396	v4-core	test/libraries/SqrtPriceMath.t.sol	20		test_getNextSqrtPriceFromInput_revertsIfInputAmountOverflowsThePrice	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_reverts_if_input_amount_overflows_the_price
+U0397	v4-core	test/libraries/SqrtPriceMath.t.sol	29		test_getNextSqrtPriceFromInput_anyInputAmountCannotUnderflowThePrice	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_any_input_amount_cannot_underflow_the_price
+U0398	v4-core	test/libraries/SqrtPriceMath.t.sol	39		test_getNextSqrtPriceFromInput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsTrue	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_returns_input_price_if_amount_in_is_zero_and_zero_for_one_equals_true
+U0399	v4-core	test/libraries/SqrtPriceMath.t.sol	46		test_getNextSqrtPriceFromInput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsFalse	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_returns_input_price_if_amount_in_is_zero_and_zero_for_one_equals_false
+U0400	v4-core	test/libraries/SqrtPriceMath.t.sol	53		test_getNextSqrtPriceFromInput_returnsTheMinimumPriceForMaxInputs	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_returns_the_minimum_price_for_max_inputs
+U0401	v4-core	test/libraries/SqrtPriceMath.t.sol	61		test_getNextSqrtPriceFromInput_inputAmountOf0_1Currency1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_input_amount_of0_1_currency1
+U0402	v4-core	test/libraries/SqrtPriceMath.t.sol	69		test_getNextSqrtPriceFromInput_inputAmountOf0_1Currency0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_input_amount_of0_1_currency0
+U0403	v4-core	test/libraries/SqrtPriceMath.t.sol	77		test_getNextSqrtPriceFromInput_amountInGreaterThanType_uint96_maxAndZeroForOneEqualsTrue	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_amount_in_greater_than_type_uint96_max_and_zero_for_one_equals_true
+U0404	v4-core	test/libraries/SqrtPriceMath.t.sol	87		test_getNextSqrtPriceFromInput_canReturn1WithEnoughAmountInAndZeroForOneEqualsTrue	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_input_can_return1_with_enough_amount_in_and_zero_for_one_equals_true
+U0405	v4-core	test/libraries/SqrtPriceMath.t.sol	96		test_getNextSqrtPriceFromInput_zeroForOneEqualsTrueGas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0406	v4-core	test/libraries/SqrtPriceMath.t.sol	104		test_getNextSqrtPriceFromInput_zeroForOneEqualsFalseGas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0407	v4-core	test/libraries/SqrtPriceMath.t.sol	112		test_getNextSqrtPriceFromOutput_revertsIfPriceIsZero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_price_is_zero
+U0408	v4-core	test/libraries/SqrtPriceMath.t.sol	117		test_getNextSqrtPriceFromOutput_revertsIfLiquidityIsZero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_liquidity_is_zero
+U0409	v4-core	test/libraries/SqrtPriceMath.t.sol	122		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsExactlyTheVirtualReservesOfCurrency0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_output_amount_is_exactly_the_virtual_reserves_of_currency0
+U0410	v4-core	test/libraries/SqrtPriceMath.t.sol	131		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsGreaterThanTheVirtualReservesOfCurrency0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_output_amount_is_greater_than_the_virtual_reserves_of_currency0
+U0411	v4-core	test/libraries/SqrtPriceMath.t.sol	140		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsGreaterThanTheVirtualReservesOfCurrency1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_output_amount_is_greater_than_the_virtual_reserves_of_currency1
+U0412	v4-core	test/libraries/SqrtPriceMath.t.sol	149		test_getNextSqrtPriceFromOutput_revertsIfOutputAmountIsExactlyTheVirtualReservesOfCurrency1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_output_amount_is_exactly_the_virtual_reserves_of_currency1
+U0413	v4-core	test/libraries/SqrtPriceMath.t.sol	158		test_getNextSqrtPriceFromOutput_succeedsIfOutputAmountIsJustLessThanTheVirtualReservesOfCurrency1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_succeeds_if_output_amount_is_just_less_than_the_virtual_reserves_of_currency1
+U0414	v4-core	test/libraries/SqrtPriceMath.t.sol	171		test_getNextSqrtPriceFromOutput_puzzlingEchidnaTest	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_puzzling_echidna_test
+U0415	v4-core	test/libraries/SqrtPriceMath.t.sol	180		test_getNextSqrtPriceFromOutput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsTrue	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_returns_input_price_if_amount_in_is_zero_and_zero_for_one_equals_true
+U0416	v4-core	test/libraries/SqrtPriceMath.t.sol	188		test_getNextSqrtPriceFromOutput_returnsInputPriceIfAmountInIsZeroAndZeroForOneEqualsFalse	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_returns_input_price_if_amount_in_is_zero_and_zero_for_one_equals_false
+U0417	v4-core	test/libraries/SqrtPriceMath.t.sol	196		test_getNextSqrtPriceFromOutput_outputAmountOf0_1Currency1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_output_amount_of0_1_currency1
+U0418	v4-core	test/libraries/SqrtPriceMath.t.sol	204		test_getNextSqrtPriceFromOutput_outputAmountOf0_1Currency0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_output_amount_of0_1_currency0
+U0419	v4-core	test/libraries/SqrtPriceMath.t.sol	212		test_getNextSqrtPriceFromOutput_revertsIfAmountOutIsImpossibleInZeroForOneDirection	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_amount_out_is_impossible_in_zero_for_one_direction
+U0420	v4-core	test/libraries/SqrtPriceMath.t.sol	219		test_getNextSqrtPriceFromOutput_revertsIfAmountOutIsImpossibleInOneForZeroDirection	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_next_sqrt_price_from_output_reverts_if_amount_out_is_impossible_in_one_for_zero_direction
+U0421	v4-core	test/libraries/SqrtPriceMath.t.sol	226		test_getNextSqrtPriceFromOutput_zeroForOneEqualsTrueGas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0422	v4-core	test/libraries/SqrtPriceMath.t.sol	234		test_getNextSqrtPriceFromOutput_zeroForOneEqualsFalseGas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0423	v4-core	test/libraries/SqrtPriceMath.t.sol	242		test_getAmount0Delta_returns0IfLiquidityIs0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount0_delta_returns0_if_liquidity_is0
+U0424	v4-core	test/libraries/SqrtPriceMath.t.sol	248		test_getAmount0Delta_returns0IfPricesAreEqual	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount0_delta_returns0_if_prices_are_equal
+U0425	v4-core	test/libraries/SqrtPriceMath.t.sol	254		test_getAmount0Delta_revertsIfPriceIsZero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount0_delta_reverts_if_price_is_zero
+U0426	v4-core	test/libraries/SqrtPriceMath.t.sol	259		test_getAmount0Delta_1Amount1ForPriceOf1To1_21	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount0_delta_1_amount1_for_price_of1_to1_21
+U0427	v4-core	test/libraries/SqrtPriceMath.t.sol	273		test_getAmount0Delta_worksForPricesThatOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount0_delta_works_for_prices_that_overflow
+U0428	v4-core	test/libraries/SqrtPriceMath.t.sol	286		test_getAmount0Delta_gasCostForAmount0WhereRoundUpIsTrue	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0429	v4-core	test/libraries/SqrtPriceMath.t.sol	292		test_getAmount0Delta_gasCostForAmount0WhereRoundUpIsFalse	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0430	v4-core	test/libraries/SqrtPriceMath.t.sol	298		test_getAmount1Delta_returns0IfLiquidityIs0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount1_delta_returns0_if_liquidity_is0
+U0431	v4-core	test/libraries/SqrtPriceMath.t.sol	304		test_getAmount1Delta_returns0IfPricesAreEqual	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount1_delta_returns0_if_prices_are_equal
+U0432	v4-core	test/libraries/SqrtPriceMath.t.sol	310		test_getAmount1Delta_1Amount1ForPriceOf1To1_21	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount1_delta_1_amount1_for_price_of1_to1_21
+U0433	v4-core	test/libraries/SqrtPriceMath.t.sol	324		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsTrue	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0434	v4-core	test/libraries/SqrtPriceMath.t.sol	330		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsFalse	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0435	v4-core	test/libraries/SqrtPriceMath.t.sol	336		test_swapComputation_sqrtPTimessqrtQOverflows	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_swap_computation_sqrt_p_timessqrt_q_overflows
 U0436	v4-core	test/libraries/StateLibrary.t.sol	38		test_getSlot0	pool	TODO
 U0437	v4-core	test/libraries/StateLibrary.t.sol	62		test_getTickLiquidity	pool	TODO
 U0438	v4-core	test/libraries/StateLibrary.t.sol	75		test_fuzz_getTickLiquidity	pool	TODO
@@ -454,99 +454,99 @@ U0450	v4-core	test/libraries/StateLibrary.t.sol	413		test_getFeeGrowthInside	poo
 U0451	v4-core	test/libraries/StateLibrary.t.sol	448		test_fuzz_getFeeGrowthInside	pool	TODO
 U0452	v4-core	test/libraries/StateLibrary.t.sol	481		test_getPositionLiquidity	pool	TODO
 U0453	v4-core	test/libraries/StateLibrary.t.sol	496		test_fuzz_getPositionLiquidity	pool	TODO
-U0454	v4-core	test/libraries/SwapMath.t.sol	11		test_fuzz_getSqrtPriceTarget	math	TODO
-U0455	v4-core	test/libraries/SwapMath.t.sol	23		test_computeSwapStep_exactAmountIn_oneForZero_thatGetsCappedAtPriceTargetIn	math	TODO
-U0456	v4-core	test/libraries/SwapMath.t.sol	46		test_computeSwapStep_exactAmountOut_oneForZero_thatGetsCappedAtPriceTargetIn	math	TODO
-U0457	v4-core	test/libraries/SwapMath.t.sol	69		test_computeSwapStep_exactAmountIn_oneForZero_thatIsFullySpentIn	math	TODO
-U0458	v4-core	test/libraries/SwapMath.t.sol	92		test_computeSwapStep_exactAmountOut_oneForZero_thatIsFullyReceivedIn	math	TODO
-U0459	v4-core	test/libraries/SwapMath.t.sol	114		test_computeSwapStep_amountOut_isCappedAtTheDesiredAmountOut	math	TODO
-U0460	v4-core	test/libraries/SwapMath.t.sol	125		test_computeSwapStep_targetPriceOf1UsesPartialInputAmount	math	TODO
-U0461	v4-core	test/libraries/SwapMath.t.sol	135		test_computeSwapStep_notEntireInputAmountTakenAsFee	math	TODO
-U0462	v4-core	test/libraries/SwapMath.t.sol	145		test_computeSwapStep_zeroForOne_handlesIntermediateInsufficientLiquidityInExactOutputCase	math	TODO
-U0463	v4-core	test/libraries/SwapMath.t.sol	163		test_computeSwapStep_oneForZero_handlesIntermediateInsufficientLiquidityInExactOutputCase	math	TODO
-U0464	v4-core	test/libraries/SwapMath.t.sol	181		test_fuzz_computeSwapStep	math	TODO
-U0465	v4-core	test/libraries/SwapMath.t.sol	242		test_computeSwapStep_swapOneForZero_exactInCapped	math	TODO
-U0466	v4-core	test/libraries/SwapMath.t.sol	248		test_computeSwapStep_swapZeroForOne_exactInCapped	math	TODO
-U0467	v4-core	test/libraries/SwapMath.t.sol	254		test_computeSwapStep_swapOneForZero_exactOutCapped	math	TODO
-U0468	v4-core	test/libraries/SwapMath.t.sol	260		test_computeSwapStep_swapZeroForOne_exactOutCapped	math	TODO
-U0469	v4-core	test/libraries/SwapMath.t.sol	266		test_computeSwapStep_swapOneForZero_exactInPartial	math	TODO
-U0470	v4-core	test/libraries/SwapMath.t.sol	272		test_computeSwapStep_swapZeroForOne_exactInPartial	math	TODO
-U0471	v4-core	test/libraries/SwapMath.t.sol	278		test_computeSwapStep_swapOneForZero_exactOutPartial	math	TODO
-U0472	v4-core	test/libraries/SwapMath.t.sol	284		test_computeSwapStep_swapZeroForOne_exactOutPartial	math	TODO
-U0473	v4-core	test/libraries/TickBitmap.t.sol	27		test_fuzz_compress	math	TODO
-U0474	v4-core	test/libraries/TickBitmap.t.sol	34		test_fuzz_position	math	TODO
-U0475	v4-core	test/libraries/TickBitmap.t.sol	40		test_isInitialized_isFalseAtFirst	math	TODO
-U0476	v4-core	test/libraries/TickBitmap.t.sol	44		test_isInitialized_isFlippedByFlipTick	math	TODO
-U0477	v4-core	test/libraries/TickBitmap.t.sol	49		test_isInitialized_isFlippedBackByFlipTick	math	TODO
-U0478	v4-core	test/libraries/TickBitmap.t.sol	55		test_isInitialized_isNotChangedByAnotherFlipToADifferentTick	math	TODO
-U0479	v4-core	test/libraries/TickBitmap.t.sol	60		test_isInitialized_isNotChangedByAnotherFlipToADifferentTickOnAnotherWord	math	TODO
-U0480	v4-core	test/libraries/TickBitmap.t.sol	66		test_flipTick_flipsOnlyTheSpecifiedTick	math	TODO
-U0481	v4-core	test/libraries/TickBitmap.t.sol	84		test_flipTick_revertsOnlyItself	math	TODO
-U0482	v4-core	test/libraries/TickBitmap.t.sol	96		test_flipTick_flippingFirstTickInWordToInitialized_gas	math	TODO
-U0483	v4-core	test/libraries/TickBitmap.t.sol	102		test_flipTick_flippingSecondTickInWordToInitialized_gas	math	TODO
-U0484	v4-core	test/libraries/TickBitmap.t.sol	108		test_flipTick_flippingATickThatResultsInDeletingAWord_gas	math	TODO
-U0485	v4-core	test/libraries/TickBitmap.t.sol	114		test_fuzz_flipTick	math	TODO
-U0486	v4-core	test/libraries/TickBitmap.t.sol	130		test_nextInitializedTickWithinOneWord_lteFalse_returnsTickToRightIfAtInitializedTick	math	TODO
-U0487	v4-core	test/libraries/TickBitmap.t.sol	136		test_nextInitializedTickWithinOneWord_lteFalse_returnsTickToRightIfAtInitializedTick2	math	TODO
-U0488	v4-core	test/libraries/TickBitmap.t.sol	143		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheTickDirectlyToTheRight	math	TODO
-U0489	v4-core	test/libraries/TickBitmap.t.sol	149		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheTickDirectlyToTheRight2	math	TODO
-U0490	v4-core	test/libraries/TickBitmap.t.sol	155		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextWordsInitializedTickIfOnTheRightBoundary	math	TODO
-U0491	v4-core	test/libraries/TickBitmap.t.sol	164		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextWordsInitializedTickIfOnTheRightBoundary2	math	TODO
-U0492	v4-core	test/libraries/TickBitmap.t.sol	173		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextInitializedTickFromTheNextWord	math	TODO
-U0493	v4-core	test/libraries/TickBitmap.t.sol	181		test_nextInitializedTickWithinOneWord_lteFalse_doesNotExceedBoundary	math	TODO
-U0494	v4-core	test/libraries/TickBitmap.t.sol	187		test_nextInitializedTickWithinOneWord_lteFalse_skipsEntireWord	math	TODO
-U0495	v4-core	test/libraries/TickBitmap.t.sol	193		test_nextInitializedTickWithinOneWord_lteFalse_skipsHalfWord	math	TODO
-U0496	v4-core	test/libraries/TickBitmap.t.sol	199		test_nextInitializedTickWithinOneWord_lteFalse_onBoundary_gas	math	TODO
-U0497	v4-core	test/libraries/TickBitmap.t.sol	205		test_nextInitializedTickWithinOneWord_lteFalse_justBelowBoundary_gas	math	TODO
-U0498	v4-core	test/libraries/TickBitmap.t.sol	211		test_nextInitializedTickWithinOneWord_lteFalse_forEntireWord_gas	math	TODO
-U0499	v4-core	test/libraries/TickBitmap.t.sol	217		test_nextInitializedTickWithinOneWord_lteTrue_returnsSameTickIfInitialized	math	TODO
-U0500	v4-core	test/libraries/TickBitmap.t.sol	223		test_nextInitializedTickWithinOneWord_lteTrue_returnsTickDirectlyToTheLeftOfInputTickIfNotInitialized	math	TODO
-U0501	v4-core	test/libraries/TickBitmap.t.sol	232		test_nextInitializedTickWithinOneWord_lteTrue_willNotExceedTheWordBoundary	math	TODO
-U0502	v4-core	test/libraries/TickBitmap.t.sol	238		test_nextInitializedTickWithinOneWord_lteTrue_atTheWordBoundary	math	TODO
-U0503	v4-core	test/libraries/TickBitmap.t.sol	244		test_nextInitializedTickWithinOneWord_lteTrue_wordBoundaryLess1nextInitializedTickInNextWord	math	TODO
-U0504	v4-core	test/libraries/TickBitmap.t.sol	253		test_nextInitializedTickWithinOneWord_lteTrue_wordBoundary	math	TODO
-U0505	v4-core	test/libraries/TickBitmap.t.sol	259		test_nextInitializedTickWithinOneWord_lteTrue_entireEmptyWord	math	TODO
-U0506	v4-core	test/libraries/TickBitmap.t.sol	265		test_nextInitializedTickWithinOneWord_lteTrue_halfwayThroughEmptyWord	math	TODO
-U0507	v4-core	test/libraries/TickBitmap.t.sol	271		test_nextInitializedTickWithinOneWord_lteTrue_boundaryIsInitialized	math	TODO
-U0508	v4-core	test/libraries/TickBitmap.t.sol	278		test_nextInitializedTickWithinOneWord_lteTrue_onBoundary_gas	math	TODO
-U0509	v4-core	test/libraries/TickBitmap.t.sol	284		test_nextInitializedTickWithinOneWord_lteTrue_justBelowBoundary_gas	math	TODO
-U0510	v4-core	test/libraries/TickBitmap.t.sol	290		test_nextInitializedTickWithinOneWord_lteTrue_forEntireWord_gas	math	TODO
-U0511	v4-core	test/libraries/TickBitmap.t.sol	296		test_fuzz_nextInitializedTickWithinOneWord	math	TODO
-U0512	v4-core	test/libraries/TickBitmap.t.sol	321		test_fuzz_nextInitializedTickWithinOneWord_onEmptyBitmap	math	TODO
-U0513	v4-core	test/libraries/TickMath.t.sol	30		test_MIN_TICK_equalsNegativeMAX_TICK	math	TODO
-U0514	v4-core	test/libraries/TickMath.t.sol	37		test_MAX_TICK_equalsNegativeMIN_TICK	math	TODO
-U0515	v4-core	test/libraries/TickMath.t.sol	45		test_getSqrtPriceAtTick_throwsForInt24Min	math	TODO
-U0516	v4-core	test/libraries/TickMath.t.sol	51		test_getSqrtPriceAtTick_throwsForTooLow	math	TODO
-U0517	v4-core	test/libraries/TickMath.t.sol	57		test_getSqrtPriceAtTick_throwsForTooHigh	math	TODO
-U0518	v4-core	test/libraries/TickMath.t.sol	63		test_fuzz_getSqrtPriceAtTick_throwsForTooLarge	math	TODO
-U0519	v4-core	test/libraries/TickMath.t.sol	73		test_getSqrtPriceAtTick_isValidMinTick	math	TODO
-U0520	v4-core	test/libraries/TickMath.t.sol	78		test_getSqrtPriceAtTick_isValidMinTickAddOne	math	TODO
-U0521	v4-core	test/libraries/TickMath.t.sol	82		test_getSqrtPriceAtTick_isValidMaxTick	math	TODO
-U0522	v4-core	test/libraries/TickMath.t.sol	87		test_getSqrtPriceAtTick_isValidMaxTickSubOne	math	TODO
-U0523	v4-core	test/libraries/TickMath.t.sol	91		test_getSqrtPriceAtTick_isLessThanJSImplMinTick	math	TODO
-U0524	v4-core	test/libraries/TickMath.t.sol	98		test_getSqrtPriceAtTick_isGreaterThanJSImplMaxTick	math	TODO
-U0525	v4-core	test/libraries/TickMath.t.sol	105		test_getTickAtSqrtPrice_throwsForTooLow	math	TODO
-U0526	v4-core	test/libraries/TickMath.t.sol	111		test_getTickAtSqrtPrice_throwsForTooHigh	math	TODO
-U0527	v4-core	test/libraries/TickMath.t.sol	117		test_fuzz_getTickAtSqrtPrice_throwsForInvalid	math	TODO
-U0528	v4-core	test/libraries/TickMath.t.sol	127		test_getTickAtSqrtPrice_isValidMinSqrtPrice	math	TODO
-U0529	v4-core	test/libraries/TickMath.t.sol	131		test_getTickAtSqrtPrice_isValidMinSqrtPricePlusOne	math	TODO
-U0530	v4-core	test/libraries/TickMath.t.sol	135		test_getTickAtSqrtPrice_isValidPriceClosestToMaxTick	math	TODO
-U0531	v4-core	test/libraries/TickMath.t.sol	139		test_getTickAtSqrtPrice_isValidMaxSqrtPriceMinusOne	math	TODO
-U0532	v4-core	test/libraries/TickMath.t.sol	143		test_getSqrtPriceAtTick_matchesJavaScriptImplByOneHundrethOfABip	math	TODO
-U0533	v4-core	test/libraries/TickMath.t.sol	177		test_getTickAtSqrtPrice_matchesJavascriptImplWithin1	math	TODO
-U0534	v4-core	test/libraries/TickMath.t.sol	205		test_fuzz_getTickAtSqrtPrice_getSqrtPriceAtTick_relation	math	TODO
-U0535	v4-core	test/libraries/TickMath.t.sol	226		test_getSqrtPriceAtTick_gasCost	math	TODO
-U0536	v4-core	test/libraries/TickMath.t.sol	237		test_getTickAtSqrtPrice_gasCost	math	TODO
-U0537	v4-core	test/libraries/UnsafeMath.t.sol	13		test_divRoundingUp_zeroDoesNotRevert	math	TODO
-U0538	v4-core	test/libraries/UnsafeMath.t.sol	17		test_divRoundingUp_maxInput	math	TODO
-U0539	v4-core	test/libraries/UnsafeMath.t.sol	21		test_divRoundingUp_RoundsUp	math	TODO
-U0540	v4-core	test/libraries/UnsafeMath.t.sol	26		test_fuzz_divRoundingUp	math	TODO
-U0541	v4-core	test/libraries/UnsafeMath.t.sol	32		test_invariant_divRoundingUp	math	TODO
-U0542	v4-core	test/libraries/UnsafeMath.t.sol	43		test_simpleMulDiv_zeroDoesNotRevert	math	TODO
-U0543	v4-core	test/libraries/UnsafeMath.t.sol	47		test_simpleMulDiv_succeeds	math	TODO
-U0544	v4-core	test/libraries/UnsafeMath.t.sol	51		test_simpleMulDiv_noOverflow	math	TODO
-U0545	v4-core	test/libraries/UnsafeMath.t.sol	55		test_fuzz_simpleMulDiv_succeeds	math	TODO
-U0546	v4-core	test/libraries/UnsafeMath.t.sol	63		test_fuzz_simpleMulDiv_bounded	math	TODO
+U0454	v4-core	test/libraries/SwapMath.t.sol	11		test_fuzz_getSqrtPriceTarget	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_fuzz_get_sqrt_price_target
+U0455	v4-core	test/libraries/SwapMath.t.sol	23		test_computeSwapStep_exactAmountIn_oneForZero_thatGetsCappedAtPriceTargetIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_in_one_for_zero_that_gets_capped_at_price_target_in
+U0456	v4-core	test/libraries/SwapMath.t.sol	46		test_computeSwapStep_exactAmountOut_oneForZero_thatGetsCappedAtPriceTargetIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_out_one_for_zero_that_gets_capped_at_price_target_in
+U0457	v4-core	test/libraries/SwapMath.t.sol	69		test_computeSwapStep_exactAmountIn_oneForZero_thatIsFullySpentIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_in_one_for_zero_that_is_fully_spent_in
+U0458	v4-core	test/libraries/SwapMath.t.sol	92		test_computeSwapStep_exactAmountOut_oneForZero_thatIsFullyReceivedIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_out_one_for_zero_that_is_fully_received_in
+U0459	v4-core	test/libraries/SwapMath.t.sol	114		test_computeSwapStep_amountOut_isCappedAtTheDesiredAmountOut	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_amount_out_is_capped_at_the_desired_amount_out
+U0460	v4-core	test/libraries/SwapMath.t.sol	125		test_computeSwapStep_targetPriceOf1UsesPartialInputAmount	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_target_price_of1_uses_partial_input_amount
+U0461	v4-core	test/libraries/SwapMath.t.sol	135		test_computeSwapStep_notEntireInputAmountTakenAsFee	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_not_entire_input_amount_taken_as_fee
+U0462	v4-core	test/libraries/SwapMath.t.sol	145		test_computeSwapStep_zeroForOne_handlesIntermediateInsufficientLiquidityInExactOutputCase	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_zero_for_one_handles_intermediate_insufficient_liquidity_in_exact_output_case
+U0463	v4-core	test/libraries/SwapMath.t.sol	163		test_computeSwapStep_oneForZero_handlesIntermediateInsufficientLiquidityInExactOutputCase	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_one_for_zero_handles_intermediate_insufficient_liquidity_in_exact_output_case
+U0464	v4-core	test/libraries/SwapMath.t.sol	181		test_fuzz_computeSwapStep	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_fuzz_compute_swap_step
+U0465	v4-core	test/libraries/SwapMath.t.sol	242		test_computeSwapStep_swapOneForZero_exactInCapped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0466	v4-core	test/libraries/SwapMath.t.sol	248		test_computeSwapStep_swapZeroForOne_exactInCapped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0467	v4-core	test/libraries/SwapMath.t.sol	254		test_computeSwapStep_swapOneForZero_exactOutCapped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0468	v4-core	test/libraries/SwapMath.t.sol	260		test_computeSwapStep_swapZeroForOne_exactOutCapped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0469	v4-core	test/libraries/SwapMath.t.sol	266		test_computeSwapStep_swapOneForZero_exactInPartial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0470	v4-core	test/libraries/SwapMath.t.sol	272		test_computeSwapStep_swapZeroForOne_exactInPartial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0471	v4-core	test/libraries/SwapMath.t.sol	278		test_computeSwapStep_swapOneForZero_exactOutPartial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0472	v4-core	test/libraries/SwapMath.t.sol	284		test_computeSwapStep_swapZeroForOne_exactOutPartial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0473	v4-core	test/libraries/TickBitmap.t.sol	27		test_fuzz_compress	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_fuzz_compress
+U0474	v4-core	test/libraries/TickBitmap.t.sol	34		test_fuzz_position	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_fuzz_position
+U0475	v4-core	test/libraries/TickBitmap.t.sol	40		test_isInitialized_isFalseAtFirst	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_is_initialized_is_false_at_first
+U0476	v4-core	test/libraries/TickBitmap.t.sol	44		test_isInitialized_isFlippedByFlipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_is_initialized_is_flipped_by_flip_tick
+U0477	v4-core	test/libraries/TickBitmap.t.sol	49		test_isInitialized_isFlippedBackByFlipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_is_initialized_is_flipped_back_by_flip_tick
+U0478	v4-core	test/libraries/TickBitmap.t.sol	55		test_isInitialized_isNotChangedByAnotherFlipToADifferentTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_is_initialized_is_not_changed_by_another_flip_to_a_different_tick
+U0479	v4-core	test/libraries/TickBitmap.t.sol	60		test_isInitialized_isNotChangedByAnotherFlipToADifferentTickOnAnotherWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_is_initialized_is_not_changed_by_another_flip_to_a_different_tick_on_another_word
+U0480	v4-core	test/libraries/TickBitmap.t.sol	66		test_flipTick_flipsOnlyTheSpecifiedTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_flip_tick_flips_only_the_specified_tick
+U0481	v4-core	test/libraries/TickBitmap.t.sol	84		test_flipTick_revertsOnlyItself	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_flip_tick_reverts_only_itself
+U0482	v4-core	test/libraries/TickBitmap.t.sol	96		test_flipTick_flippingFirstTickInWordToInitialized_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0483	v4-core	test/libraries/TickBitmap.t.sol	102		test_flipTick_flippingSecondTickInWordToInitialized_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0484	v4-core	test/libraries/TickBitmap.t.sol	108		test_flipTick_flippingATickThatResultsInDeletingAWord_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0485	v4-core	test/libraries/TickBitmap.t.sol	114		test_fuzz_flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_fuzz_flip_tick
+U0486	v4-core	test/libraries/TickBitmap.t.sol	130		test_nextInitializedTickWithinOneWord_lteFalse_returnsTickToRightIfAtInitializedTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_tick_to_right_if_at_initialized_tick
+U0487	v4-core	test/libraries/TickBitmap.t.sol	136		test_nextInitializedTickWithinOneWord_lteFalse_returnsTickToRightIfAtInitializedTick2	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_tick_to_right_if_at_initialized_tick2
+U0488	v4-core	test/libraries/TickBitmap.t.sol	143		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheTickDirectlyToTheRight	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_the_tick_directly_to_the_right
+U0489	v4-core	test/libraries/TickBitmap.t.sol	149		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheTickDirectlyToTheRight2	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_the_tick_directly_to_the_right2
+U0490	v4-core	test/libraries/TickBitmap.t.sol	155		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextWordsInitializedTickIfOnTheRightBoundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_the_next_words_initialized_tick_if_on_the_right_boundary
+U0491	v4-core	test/libraries/TickBitmap.t.sol	164		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextWordsInitializedTickIfOnTheRightBoundary2	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_the_next_words_initialized_tick_if_on_the_right_boundary2
+U0492	v4-core	test/libraries/TickBitmap.t.sol	173		test_nextInitializedTickWithinOneWord_lteFalse_returnsTheNextInitializedTickFromTheNextWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_returns_the_next_initialized_tick_from_the_next_word
+U0493	v4-core	test/libraries/TickBitmap.t.sol	181		test_nextInitializedTickWithinOneWord_lteFalse_doesNotExceedBoundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_does_not_exceed_boundary
+U0494	v4-core	test/libraries/TickBitmap.t.sol	187		test_nextInitializedTickWithinOneWord_lteFalse_skipsEntireWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_skips_entire_word
+U0495	v4-core	test/libraries/TickBitmap.t.sol	193		test_nextInitializedTickWithinOneWord_lteFalse_skipsHalfWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_false_skips_half_word
+U0496	v4-core	test/libraries/TickBitmap.t.sol	199		test_nextInitializedTickWithinOneWord_lteFalse_onBoundary_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0497	v4-core	test/libraries/TickBitmap.t.sol	205		test_nextInitializedTickWithinOneWord_lteFalse_justBelowBoundary_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0498	v4-core	test/libraries/TickBitmap.t.sol	211		test_nextInitializedTickWithinOneWord_lteFalse_forEntireWord_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0499	v4-core	test/libraries/TickBitmap.t.sol	217		test_nextInitializedTickWithinOneWord_lteTrue_returnsSameTickIfInitialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_returns_same_tick_if_initialized
+U0500	v4-core	test/libraries/TickBitmap.t.sol	223		test_nextInitializedTickWithinOneWord_lteTrue_returnsTickDirectlyToTheLeftOfInputTickIfNotInitialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_returns_tick_directly_to_the_left_of_input_tick_if_not_initialized
+U0501	v4-core	test/libraries/TickBitmap.t.sol	232		test_nextInitializedTickWithinOneWord_lteTrue_willNotExceedTheWordBoundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_will_not_exceed_the_word_boundary
+U0502	v4-core	test/libraries/TickBitmap.t.sol	238		test_nextInitializedTickWithinOneWord_lteTrue_atTheWordBoundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_at_the_word_boundary
+U0503	v4-core	test/libraries/TickBitmap.t.sol	244		test_nextInitializedTickWithinOneWord_lteTrue_wordBoundaryLess1nextInitializedTickInNextWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_word_boundary_less1next_initialized_tick_in_next_word
+U0504	v4-core	test/libraries/TickBitmap.t.sol	253		test_nextInitializedTickWithinOneWord_lteTrue_wordBoundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_word_boundary
+U0505	v4-core	test/libraries/TickBitmap.t.sol	259		test_nextInitializedTickWithinOneWord_lteTrue_entireEmptyWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_entire_empty_word
+U0506	v4-core	test/libraries/TickBitmap.t.sol	265		test_nextInitializedTickWithinOneWord_lteTrue_halfwayThroughEmptyWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_halfway_through_empty_word
+U0507	v4-core	test/libraries/TickBitmap.t.sol	271		test_nextInitializedTickWithinOneWord_lteTrue_boundaryIsInitialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_next_initialized_tick_within_one_word_lte_true_boundary_is_initialized
+U0508	v4-core	test/libraries/TickBitmap.t.sol	278		test_nextInitializedTickWithinOneWord_lteTrue_onBoundary_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0509	v4-core	test/libraries/TickBitmap.t.sol	284		test_nextInitializedTickWithinOneWord_lteTrue_justBelowBoundary_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0510	v4-core	test/libraries/TickBitmap.t.sol	290		test_nextInitializedTickWithinOneWord_lteTrue_forEntireWord_gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0511	v4-core	test/libraries/TickBitmap.t.sol	296		test_fuzz_nextInitializedTickWithinOneWord	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_fuzz_next_initialized_tick_within_one_word
+U0512	v4-core	test/libraries/TickBitmap.t.sol	321		test_fuzz_nextInitializedTickWithinOneWord_onEmptyBitmap	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::test_fuzz_next_initialized_tick_within_one_word_on_empty_bitmap
+U0513	v4-core	test/libraries/TickMath.t.sol	30		test_MIN_TICK_equalsNegativeMAX_TICK	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_min_tick_equals_negative_max_tick
+U0514	v4-core	test/libraries/TickMath.t.sol	37		test_MAX_TICK_equalsNegativeMIN_TICK	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_max_tick_equals_negative_min_tick
+U0515	v4-core	test/libraries/TickMath.t.sol	45		test_getSqrtPriceAtTick_throwsForInt24Min	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_throws_for_int24_min
+U0516	v4-core	test/libraries/TickMath.t.sol	51		test_getSqrtPriceAtTick_throwsForTooLow	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_throws_for_too_low
+U0517	v4-core	test/libraries/TickMath.t.sol	57		test_getSqrtPriceAtTick_throwsForTooHigh	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_throws_for_too_high
+U0518	v4-core	test/libraries/TickMath.t.sol	63		test_fuzz_getSqrtPriceAtTick_throwsForTooLarge	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_fuzz_get_sqrt_price_at_tick_throws_for_too_large
+U0519	v4-core	test/libraries/TickMath.t.sol	73		test_getSqrtPriceAtTick_isValidMinTick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_valid_min_tick
+U0520	v4-core	test/libraries/TickMath.t.sol	78		test_getSqrtPriceAtTick_isValidMinTickAddOne	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_valid_min_tick_add_one
+U0521	v4-core	test/libraries/TickMath.t.sol	82		test_getSqrtPriceAtTick_isValidMaxTick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_valid_max_tick
+U0522	v4-core	test/libraries/TickMath.t.sol	87		test_getSqrtPriceAtTick_isValidMaxTickSubOne	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_valid_max_tick_sub_one
+U0523	v4-core	test/libraries/TickMath.t.sol	91		test_getSqrtPriceAtTick_isLessThanJSImplMinTick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_less_than_js_impl_min_tick
+U0524	v4-core	test/libraries/TickMath.t.sol	98		test_getSqrtPriceAtTick_isGreaterThanJSImplMaxTick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_sqrt_price_at_tick_is_greater_than_js_impl_max_tick
+U0525	v4-core	test/libraries/TickMath.t.sol	105		test_getTickAtSqrtPrice_throwsForTooLow	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_throws_for_too_low
+U0526	v4-core	test/libraries/TickMath.t.sol	111		test_getTickAtSqrtPrice_throwsForTooHigh	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_throws_for_too_high
+U0527	v4-core	test/libraries/TickMath.t.sol	117		test_fuzz_getTickAtSqrtPrice_throwsForInvalid	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_fuzz_get_tick_at_sqrt_price_throws_for_invalid
+U0528	v4-core	test/libraries/TickMath.t.sol	127		test_getTickAtSqrtPrice_isValidMinSqrtPrice	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_is_valid_min_sqrt_price
+U0529	v4-core	test/libraries/TickMath.t.sol	131		test_getTickAtSqrtPrice_isValidMinSqrtPricePlusOne	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_is_valid_min_sqrt_price_plus_one
+U0530	v4-core	test/libraries/TickMath.t.sol	135		test_getTickAtSqrtPrice_isValidPriceClosestToMaxTick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_is_valid_price_closest_to_max_tick
+U0531	v4-core	test/libraries/TickMath.t.sol	139		test_getTickAtSqrtPrice_isValidMaxSqrtPriceMinusOne	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_get_tick_at_sqrt_price_is_valid_max_sqrt_price_minus_one
+U0532	v4-core	test/libraries/TickMath.t.sol	143		test_getSqrtPriceAtTick_matchesJavaScriptImplByOneHundrethOfABip	math	rust:backend/canisters/swapic_dex/core/tests/math_fixtures.rs::test_get_sqrt_price_at_tick_matches_java_script_impl_by_one_hundreth_of_a_bip
+U0533	v4-core	test/libraries/TickMath.t.sol	177		test_getTickAtSqrtPrice_matchesJavascriptImplWithin1	math	rust:backend/canisters/swapic_dex/core/tests/math_fixtures.rs::test_get_tick_at_sqrt_price_matches_javascript_impl_within1
+U0534	v4-core	test/libraries/TickMath.t.sol	205		test_fuzz_getTickAtSqrtPrice_getSqrtPriceAtTick_relation	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::test_fuzz_get_tick_at_sqrt_price_get_sqrt_price_at_tick_relation
+U0535	v4-core	test/libraries/TickMath.t.sol	226		test_getSqrtPriceAtTick_gasCost	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0536	v4-core	test/libraries/TickMath.t.sol	237		test_getTickAtSqrtPrice_gasCost	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U0537	v4-core	test/libraries/UnsafeMath.t.sol	13		test_divRoundingUp_zeroDoesNotRevert	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_div_rounding_up_zero_does_not_revert
+U0538	v4-core	test/libraries/UnsafeMath.t.sol	17		test_divRoundingUp_maxInput	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_div_rounding_up_max_input
+U0539	v4-core	test/libraries/UnsafeMath.t.sol	21		test_divRoundingUp_RoundsUp	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_div_rounding_up_rounds_up
+U0540	v4-core	test/libraries/UnsafeMath.t.sol	26		test_fuzz_divRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_fuzz_div_rounding_up
+U0541	v4-core	test/libraries/UnsafeMath.t.sol	32		test_invariant_divRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_invariant_div_rounding_up
+U0542	v4-core	test/libraries/UnsafeMath.t.sol	43		test_simpleMulDiv_zeroDoesNotRevert	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_simple_mul_div_zero_does_not_revert
+U0543	v4-core	test/libraries/UnsafeMath.t.sol	47		test_simpleMulDiv_succeeds	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_simple_mul_div_succeeds
+U0544	v4-core	test/libraries/UnsafeMath.t.sol	51		test_simpleMulDiv_noOverflow	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_simple_mul_div_no_overflow
+U0545	v4-core	test/libraries/UnsafeMath.t.sol	55		test_fuzz_simpleMulDiv_succeeds	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_fuzz_simple_mul_div_succeeds
+U0546	v4-core	test/libraries/UnsafeMath.t.sol	63		test_fuzz_simpleMulDiv_bounded	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::test_fuzz_simple_mul_div_bounded
 U0547	v4-core	test/types/BalanceDelta.t.sol	8		test_toBalanceDelta	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0548	v4-core	test/types/BalanceDelta.t.sol	30		test_fuzz_toBalanceDelta	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0549	v4-core	test/types/BalanceDelta.t.sol	36		test_fuzz_amount0_amount1	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
@@ -1098,50 +1098,50 @@ U1094	v4-periphery	test/router/V4Router.t.sol	782		test_nativeIn_swapExactOut_2H
 U1095	v4-periphery	test/script/DeployPoolManager.t.sol	15		test_run_poolManager	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U1096	v4-periphery	test/script/DeployPoolMofifyLiquidityTest.t.sol	21		test_run_modifyLiquidityRouter	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U1097	v4-periphery	test/script/DeployPoolSwapTest.t.sol	21		test_run_testSwapRouter	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
-U1098	v3-core	test/BitMath.spec.ts	19	#mostSignificantBit	0	math	TODO
-U1099	v3-core	test/BitMath.spec.ts	22	#mostSignificantBit	1	math	TODO
-U1100	v3-core	test/BitMath.spec.ts	25	#mostSignificantBit	2	math	TODO
-U1101	v3-core	test/BitMath.spec.ts	28	#mostSignificantBit	all powers of 2	math	TODO
-U1102	v3-core	test/BitMath.spec.ts	34	#mostSignificantBit	uint256(-1)	math	TODO
-U1103	v3-core	test/BitMath.spec.ts	38		gas cost of smaller number	math	TODO
-U1104	v3-core	test/BitMath.spec.ts	41		gas cost of max uint128	math	TODO
-U1105	v3-core	test/BitMath.spec.ts	44		gas cost of max uint256	math	TODO
-U1106	v3-core	test/BitMath.spec.ts	50	#leastSignificantBit	0	math	TODO
-U1107	v3-core	test/BitMath.spec.ts	53	#leastSignificantBit	1	math	TODO
-U1108	v3-core	test/BitMath.spec.ts	56	#leastSignificantBit	2	math	TODO
-U1109	v3-core	test/BitMath.spec.ts	59	#leastSignificantBit	all powers of 2	math	TODO
-U1110	v3-core	test/BitMath.spec.ts	65	#leastSignificantBit	uint256(-1)	math	TODO
-U1111	v3-core	test/BitMath.spec.ts	69		gas cost of smaller number	math	TODO
-U1112	v3-core	test/BitMath.spec.ts	72		gas cost of max uint128	math	TODO
-U1113	v3-core	test/BitMath.spec.ts	75		gas cost of max uint256	math	TODO
-U1114	v3-core	test/FullMath.spec.ts	22	#mulDiv	reverts if denominator is 0	math	TODO
-U1115	v3-core	test/FullMath.spec.ts	25	#mulDiv	reverts if denominator is 0 and numerator overflows	math	TODO
-U1116	v3-core	test/FullMath.spec.ts	28	#mulDiv	reverts if output overflows uint256	math	TODO
-U1117	v3-core	test/FullMath.spec.ts	31	#mulDiv	reverts if output overflows uint256	math	TODO
-U1118	v3-core	test/FullMath.spec.ts	34	#mulDiv	reverts on overflow with all max inputs	math	TODO
-U1119	v3-core	test/FullMath.spec.ts	38		all max inputs	math	TODO
-U1120	v3-core	test/FullMath.spec.ts	42		accurate without phantom overflow	math	TODO
-U1121	v3-core	test/FullMath.spec.ts	53		accurate with phantom overflow	math	TODO
-U1122	v3-core	test/FullMath.spec.ts	58		accurate with phantom overflow and repeating decimal	math	TODO
-U1123	v3-core	test/FullMath.spec.ts	65	#mulDivRoundingUp	reverts if denominator is 0	math	TODO
-U1124	v3-core	test/FullMath.spec.ts	68	#mulDivRoundingUp	reverts if denominator is 0 and numerator overflows	math	TODO
-U1125	v3-core	test/FullMath.spec.ts	71	#mulDivRoundingUp	reverts if output overflows uint256	math	TODO
-U1126	v3-core	test/FullMath.spec.ts	74	#mulDivRoundingUp	reverts on overflow with all max inputs	math	TODO
-U1127	v3-core	test/FullMath.spec.ts	78		reverts if mulDiv overflows 256 bits after rounding up	math	TODO
-U1128	v3-core	test/FullMath.spec.ts	88		reverts if mulDiv overflows 256 bits after rounding up case 2	math	TODO
-U1129	v3-core	test/FullMath.spec.ts	98		all max inputs	math	TODO
-U1130	v3-core	test/FullMath.spec.ts	102		accurate without phantom overflow	math	TODO
-U1131	v3-core	test/FullMath.spec.ts	113		accurate with phantom overflow	math	TODO
-U1132	v3-core	test/FullMath.spec.ts	120		accurate with phantom overflow and repeating decimal	math	TODO
-U1133	v3-core	test/FullMath.spec.ts	133		check a bunch of random inputs against JS implementation	math	TODO
-U1134	v3-core	test/LiquidityMath.spec.ts	19	#addDelta	1 + 0	math	TODO
-U1135	v3-core	test/LiquidityMath.spec.ts	22	#addDelta	1 + -1	math	TODO
-U1136	v3-core	test/LiquidityMath.spec.ts	25	#addDelta	1 + 1	math	TODO
-U1137	v3-core	test/LiquidityMath.spec.ts	28	#addDelta	2**128-15 + 15 overflows	math	TODO
-U1138	v3-core	test/LiquidityMath.spec.ts	31	#addDelta	0 + -1 underflows	math	TODO
-U1139	v3-core	test/LiquidityMath.spec.ts	34	#addDelta	3 + -4 underflows	math	TODO
-U1140	v3-core	test/LiquidityMath.spec.ts	37	#addDelta	gas add	math	TODO
-U1141	v3-core	test/LiquidityMath.spec.ts	40	#addDelta	gas sub	math	TODO
+U1098	v3-core	test/BitMath.spec.ts	19	#mostSignificantBit	0	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_most_significant_bit_0
+U1099	v3-core	test/BitMath.spec.ts	22	#mostSignificantBit	1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_most_significant_bit_1
+U1100	v3-core	test/BitMath.spec.ts	25	#mostSignificantBit	2	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_most_significant_bit_2
+U1101	v3-core	test/BitMath.spec.ts	28	#mostSignificantBit	all powers of 2	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_most_significant_bit_all_powers_of_2
+U1102	v3-core	test/BitMath.spec.ts	34	#mostSignificantBit	uint256(-1)	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_most_significant_bit_uint256_minus_1
+U1103	v3-core	test/BitMath.spec.ts	38		gas cost of smaller number	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1104	v3-core	test/BitMath.spec.ts	41		gas cost of max uint128	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1105	v3-core	test/BitMath.spec.ts	44		gas cost of max uint256	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1106	v3-core	test/BitMath.spec.ts	50	#leastSignificantBit	0	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_least_significant_bit_0
+U1107	v3-core	test/BitMath.spec.ts	53	#leastSignificantBit	1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_least_significant_bit_1
+U1108	v3-core	test/BitMath.spec.ts	56	#leastSignificantBit	2	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_least_significant_bit_2
+U1109	v3-core	test/BitMath.spec.ts	59	#leastSignificantBit	all powers of 2	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_least_significant_bit_all_powers_of_2
+U1110	v3-core	test/BitMath.spec.ts	65	#leastSignificantBit	uint256(-1)	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::v3_least_significant_bit_uint256_minus_1
+U1111	v3-core	test/BitMath.spec.ts	69		gas cost of smaller number	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1112	v3-core	test/BitMath.spec.ts	72		gas cost of max uint128	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1113	v3-core	test/BitMath.spec.ts	75		gas cost of max uint256	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1114	v3-core	test/FullMath.spec.ts	22	#mulDiv	reverts if denominator is 0	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_reverts_if_denominator_is_0
+U1115	v3-core	test/FullMath.spec.ts	25	#mulDiv	reverts if denominator is 0 and numerator overflows	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_reverts_if_denominator_is_0_and_numerator_overflows
+U1116	v3-core	test/FullMath.spec.ts	28	#mulDiv	reverts if output overflows uint256	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_reverts_if_output_overflows_uint256
+U1117	v3-core	test/FullMath.spec.ts	31	#mulDiv	reverts if output overflows uint256	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_reverts_if_output_overflows_uint256
+U1118	v3-core	test/FullMath.spec.ts	34	#mulDiv	reverts on overflow with all max inputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_reverts_on_overflow_with_all_max_inputs
+U1119	v3-core	test/FullMath.spec.ts	38		all max inputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_all_max_inputs
+U1120	v3-core	test/FullMath.spec.ts	42		accurate without phantom overflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_accurate_without_phantom_overflow
+U1121	v3-core	test/FullMath.spec.ts	53		accurate with phantom overflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_accurate_with_phantom_overflow
+U1122	v3-core	test/FullMath.spec.ts	58		accurate with phantom overflow and repeating decimal	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_accurate_with_phantom_overflow_and_repeating_decimal
+U1123	v3-core	test/FullMath.spec.ts	65	#mulDivRoundingUp	reverts if denominator is 0	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_if_denominator_is_0
+U1124	v3-core	test/FullMath.spec.ts	68	#mulDivRoundingUp	reverts if denominator is 0 and numerator overflows	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_if_denominator_is_0_and_numerator_overflows
+U1125	v3-core	test/FullMath.spec.ts	71	#mulDivRoundingUp	reverts if output overflows uint256	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_if_output_overflows_uint256
+U1126	v3-core	test/FullMath.spec.ts	74	#mulDivRoundingUp	reverts on overflow with all max inputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_on_overflow_with_all_max_inputs
+U1127	v3-core	test/FullMath.spec.ts	78		reverts if mulDiv overflows 256 bits after rounding up	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_if_mul_div_overflows_256_bits_after_rounding_up
+U1128	v3-core	test/FullMath.spec.ts	88		reverts if mulDiv overflows 256 bits after rounding up case 2	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_reverts_if_mul_div_overflows_256_bits_after_rounding_up_case_2
+U1129	v3-core	test/FullMath.spec.ts	98		all max inputs	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_all_max_inputs
+U1130	v3-core	test/FullMath.spec.ts	102		accurate without phantom overflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_accurate_without_phantom_overflow
+U1131	v3-core	test/FullMath.spec.ts	113		accurate with phantom overflow	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_accurate_with_phantom_overflow
+U1132	v3-core	test/FullMath.spec.ts	120		accurate with phantom overflow and repeating decimal	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_mul_div_rounding_up_accurate_with_phantom_overflow_and_repeating_decimal
+U1133	v3-core	test/FullMath.spec.ts	133		check a bunch of random inputs against JS implementation	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::v3_check_a_bunch_of_random_inputs_against_js_implementation
+U1134	v3-core	test/LiquidityMath.spec.ts	19	#addDelta	1 + 0	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_1_plus_0
+U1135	v3-core	test/LiquidityMath.spec.ts	22	#addDelta	1 + -1	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_1_plus_minus_1
+U1136	v3-core	test/LiquidityMath.spec.ts	25	#addDelta	1 + 1	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_1_plus_1
+U1137	v3-core	test/LiquidityMath.spec.ts	28	#addDelta	2**128-15 + 15 overflows	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_2_128_minus_15_plus_15_overflows
+U1138	v3-core	test/LiquidityMath.spec.ts	31	#addDelta	0 + -1 underflows	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_0_plus_minus_1_underflows
+U1139	v3-core	test/LiquidityMath.spec.ts	34	#addDelta	3 + -4 underflows	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_math/tests.rs::v3_add_delta_3_plus_minus_4_underflows
+U1140	v3-core	test/LiquidityMath.spec.ts	37	#addDelta	gas add	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1141	v3-core	test/LiquidityMath.spec.ts	40	#addDelta	gas sub	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U1142	v3-core	test/NoDelegateCall.spec.ts	33		runtime overhead	na	na:EVM delegatecall guard; no equivalent on the IC
 U1143	v3-core	test/NoDelegateCall.spec.ts	39		proxy can call the method without the modifier	na	na:EVM delegatecall guard; no equivalent on the IC
 U1144	v3-core	test/NoDelegateCall.spec.ts	42		proxy cannot call the method with the modifier	na	na:EVM delegatecall guard; no equivalent on the IC
@@ -1226,64 +1226,64 @@ U1222	v3-core	test/Oracle.spec.ts	783		gas cost of observe(0) after 5 seconds	na
 U1223	v3-core	test/Oracle.spec.ts	787		gas cost of observe(5) after 5 seconds	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
 U1224	v3-core	test/Oracle.spec.ts	791		gas cost of observe(oldest)	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
 U1225	v3-core	test/Oracle.spec.ts	794		gas cost of observe(oldest) after 5 seconds	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
-U1226	v3-core	test/SqrtPriceMath.spec.ts	21	#getNextSqrtPriceFromInput	fails if price is zero	math	TODO
-U1227	v3-core	test/SqrtPriceMath.spec.ts	25		fails if liquidity is zero	math	TODO
-U1228	v3-core	test/SqrtPriceMath.spec.ts	29		fails if input amount overflows the price	math	TODO
-U1229	v3-core	test/SqrtPriceMath.spec.ts	36		any input amount cannot underflow the price	math	TODO
-U1230	v3-core	test/SqrtPriceMath.spec.ts	43		returns input price if amount in is zero and zeroForOne = true	math	TODO
-U1231	v3-core	test/SqrtPriceMath.spec.ts	48		returns input price if amount in is zero and zeroForOne = false	math	TODO
-U1232	v3-core	test/SqrtPriceMath.spec.ts	53		returns the minimum price for max inputs	math	TODO
-U1233	v3-core	test/SqrtPriceMath.spec.ts	60		input amount of 0.1 token1	math	TODO
-U1234	v3-core	test/SqrtPriceMath.spec.ts	70		input amount of 0.1 token0	math	TODO
-U1235	v3-core	test/SqrtPriceMath.spec.ts	80		amountIn > type(uint96).max and zeroForOne = true	math	TODO
-U1236	v3-core	test/SqrtPriceMath.spec.ts	93		can return 1 with enough amountIn and zeroForOne = true	math	TODO
-U1237	v3-core	test/SqrtPriceMath.spec.ts	99		zeroForOne = true gas	math	TODO
-U1238	v3-core	test/SqrtPriceMath.spec.ts	110		zeroForOne = false gas	math	TODO
-U1239	v3-core	test/SqrtPriceMath.spec.ts	123	#getNextSqrtPriceFromOutput	fails if price is zero	math	TODO
-U1240	v3-core	test/SqrtPriceMath.spec.ts	127		fails if liquidity is zero	math	TODO
-U1241	v3-core	test/SqrtPriceMath.spec.ts	131		fails if output amount is exactly the virtual reserves of token0	math	TODO
-U1242	v3-core	test/SqrtPriceMath.spec.ts	138		fails if output amount is greater than virtual reserves of token0	math	TODO
-U1243	v3-core	test/SqrtPriceMath.spec.ts	145		fails if output amount is greater than virtual reserves of token1	math	TODO
-U1244	v3-core	test/SqrtPriceMath.spec.ts	152		fails if output amount is exactly the virtual reserves of token1	math	TODO
-U1245	v3-core	test/SqrtPriceMath.spec.ts	159		succeeds if output amount is just less than the virtual reserves of token1	math	TODO
-U1246	v3-core	test/SqrtPriceMath.spec.ts	167		puzzling echidna test	math	TODO
-U1247	v3-core	test/SqrtPriceMath.spec.ts	175		returns input price if amount in is zero and zeroForOne = true	math	TODO
-U1248	v3-core	test/SqrtPriceMath.spec.ts	180		returns input price if amount in is zero and zeroForOne = false	math	TODO
-U1249	v3-core	test/SqrtPriceMath.spec.ts	187		output amount of 0.1 token1	math	TODO
-U1250	v3-core	test/SqrtPriceMath.spec.ts	197		output amount of 0.1 token1	math	TODO
-U1251	v3-core	test/SqrtPriceMath.spec.ts	207		reverts if amountOut is impossible in zero for one direction	math	TODO
-U1252	v3-core	test/SqrtPriceMath.spec.ts	212		reverts if amountOut is impossible in one for zero direction	math	TODO
-U1253	v3-core	test/SqrtPriceMath.spec.ts	217		zeroForOne = true gas	math	TODO
-U1254	v3-core	test/SqrtPriceMath.spec.ts	228		zeroForOne = false gas	math	TODO
-U1255	v3-core	test/SqrtPriceMath.spec.ts	241	#getAmount0Delta	returns 0 if liquidity is 0	math	TODO
-U1256	v3-core	test/SqrtPriceMath.spec.ts	246		returns 0 if prices are equal	math	TODO
-U1257	v3-core	test/SqrtPriceMath.spec.ts	252		returns 0.1 amount1 for price of 1 to 1.21	math	TODO
-U1258	v3-core	test/SqrtPriceMath.spec.ts	271		works for prices that overflow	math	TODO
-U1259	v3-core	test/SqrtPriceMath.spec.ts	287		gas cost for amount0 where roundUp = true	math	TODO
-U1260	v3-core	test/SqrtPriceMath.spec.ts	298		gas cost for amount0 where roundUp = true	math	TODO
-U1261	v3-core	test/SqrtPriceMath.spec.ts	311	#getAmount1Delta	returns 0 if liquidity is 0	math	TODO
-U1262	v3-core	test/SqrtPriceMath.spec.ts	316		returns 0 if prices are equal	math	TODO
-U1263	v3-core	test/SqrtPriceMath.spec.ts	322		returns 0.1 amount1 for price of 1 to 1.21	math	TODO
-U1264	v3-core	test/SqrtPriceMath.spec.ts	341		gas cost for amount0 where roundUp = true	math	TODO
-U1265	v3-core	test/SqrtPriceMath.spec.ts	352		gas cost for amount0 where roundUp = false	math	TODO
-U1266	v3-core	test/SqrtPriceMath.spec.ts	365	swap computation	sqrtP * sqrtQ overflows	math	TODO
-U1267	v3-core	test/SwapMath.spec.ts	21	#computeSwapStep	exact amount in that gets capped at price target in one for zero	math	TODO
-U1268	v3-core	test/SwapMath.spec.ts	53		exact amount out that gets capped at price target in one for zero	math	TODO
-U1269	v3-core	test/SwapMath.spec.ts	85		exact amount in that is fully spent in one for zero	math	TODO
-U1270	v3-core	test/SwapMath.spec.ts	117		exact amount out that is fully received in one for zero	math	TODO
-U1271	v3-core	test/SwapMath.spec.ts	148		amount out is capped at the desired amount out	math	TODO
-U1272	v3-core	test/SwapMath.spec.ts	162		target price of 1 uses partial input amount	math	TODO
-U1273	v3-core	test/SwapMath.spec.ts	177		entire input amount taken as fee	math	TODO
-U1274	v3-core	test/SwapMath.spec.ts	191		handles intermediate insufficient liquidity in zero for one exact output case	math	TODO
-U1275	v3-core	test/SwapMath.spec.ts	212		handles intermediate insufficient liquidity in one for zero exact output case	math	TODO
-U1276	v3-core	test/SwapMath.spec.ts	234	gas	swap one for zero exact in capped	math	TODO
-U1277	v3-core	test/SwapMath.spec.ts	245	gas	swap zero for one exact in capped	math	TODO
-U1278	v3-core	test/SwapMath.spec.ts	256	gas	swap one for zero exact out capped	math	TODO
-U1279	v3-core	test/SwapMath.spec.ts	267	gas	swap zero for one exact out capped	math	TODO
-U1280	v3-core	test/SwapMath.spec.ts	278	gas	swap one for zero exact in partial	math	TODO
-U1281	v3-core	test/SwapMath.spec.ts	289	gas	swap zero for one exact in partial	math	TODO
-U1282	v3-core	test/SwapMath.spec.ts	300	gas	swap one for zero exact out partial	math	TODO
-U1283	v3-core	test/SwapMath.spec.ts	311	gas	swap zero for one exact out partial	math	TODO
+U1226	v3-core	test/SqrtPriceMath.spec.ts	21	#getNextSqrtPriceFromInput	fails if price is zero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_fails_if_price_is_zero
+U1227	v3-core	test/SqrtPriceMath.spec.ts	25		fails if liquidity is zero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_fails_if_liquidity_is_zero
+U1228	v3-core	test/SqrtPriceMath.spec.ts	29		fails if input amount overflows the price	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_fails_if_input_amount_overflows_the_price
+U1229	v3-core	test/SqrtPriceMath.spec.ts	36		any input amount cannot underflow the price	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_any_input_amount_cannot_underflow_the_price
+U1230	v3-core	test/SqrtPriceMath.spec.ts	43		returns input price if amount in is zero and zeroForOne = true	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_returns_input_price_if_amount_in_is_zero_and_zero_for_one_true
+U1231	v3-core	test/SqrtPriceMath.spec.ts	48		returns input price if amount in is zero and zeroForOne = false	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_returns_input_price_if_amount_in_is_zero_and_zero_for_one_false
+U1232	v3-core	test/SqrtPriceMath.spec.ts	53		returns the minimum price for max inputs	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_returns_the_minimum_price_for_max_inputs
+U1233	v3-core	test/SqrtPriceMath.spec.ts	60		input amount of 0.1 token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_input_amount_of_0_1_token1
+U1234	v3-core	test/SqrtPriceMath.spec.ts	70		input amount of 0.1 token0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_input_amount_of_0_1_token0
+U1235	v3-core	test/SqrtPriceMath.spec.ts	80		amountIn > type(uint96).max and zeroForOne = true	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_amount_in_greater_than_uint96_max_and_zero_for_one_true
+U1236	v3-core	test/SqrtPriceMath.spec.ts	93		can return 1 with enough amountIn and zeroForOne = true	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_input_can_return_1_with_enough_amount_in_and_zero_for_one_true
+U1237	v3-core	test/SqrtPriceMath.spec.ts	99		zeroForOne = true gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1238	v3-core	test/SqrtPriceMath.spec.ts	110		zeroForOne = false gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1239	v3-core	test/SqrtPriceMath.spec.ts	123	#getNextSqrtPriceFromOutput	fails if price is zero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_price_is_zero
+U1240	v3-core	test/SqrtPriceMath.spec.ts	127		fails if liquidity is zero	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_liquidity_is_zero
+U1241	v3-core	test/SqrtPriceMath.spec.ts	131		fails if output amount is exactly the virtual reserves of token0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_output_amount_is_exactly_the_virtual_reserves_of_token0
+U1242	v3-core	test/SqrtPriceMath.spec.ts	138		fails if output amount is greater than virtual reserves of token0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_output_amount_is_greater_than_virtual_reserves_of_token0
+U1243	v3-core	test/SqrtPriceMath.spec.ts	145		fails if output amount is greater than virtual reserves of token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_output_amount_is_greater_than_virtual_reserves_of_token1
+U1244	v3-core	test/SqrtPriceMath.spec.ts	152		fails if output amount is exactly the virtual reserves of token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_fails_if_output_amount_is_exactly_the_virtual_reserves_of_token1
+U1245	v3-core	test/SqrtPriceMath.spec.ts	159		succeeds if output amount is just less than the virtual reserves of token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_succeeds_if_output_amount_is_just_less_than_the_virtual_reserves_of_token1
+U1246	v3-core	test/SqrtPriceMath.spec.ts	167		puzzling echidna test	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_puzzling_echidna_test
+U1247	v3-core	test/SqrtPriceMath.spec.ts	175		returns input price if amount in is zero and zeroForOne = true	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_returns_input_price_if_amount_in_is_zero_and_zero_for_one_true
+U1248	v3-core	test/SqrtPriceMath.spec.ts	180		returns input price if amount in is zero and zeroForOne = false	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_returns_input_price_if_amount_in_is_zero_and_zero_for_one_false
+U1249	v3-core	test/SqrtPriceMath.spec.ts	187		output amount of 0.1 token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_output_amount_of_0_1_token1
+U1250	v3-core	test/SqrtPriceMath.spec.ts	197		output amount of 0.1 token1	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_output_amount_of_0_1_token1_zero_for_one
+U1251	v3-core	test/SqrtPriceMath.spec.ts	207		reverts if amountOut is impossible in zero for one direction	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_reverts_if_amount_out_is_impossible_in_zero_for_one_direction
+U1252	v3-core	test/SqrtPriceMath.spec.ts	212		reverts if amountOut is impossible in one for zero direction	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_next_sqrt_price_from_output_reverts_if_amount_out_is_impossible_in_one_for_zero_direction
+U1253	v3-core	test/SqrtPriceMath.spec.ts	217		zeroForOne = true gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1254	v3-core	test/SqrtPriceMath.spec.ts	228		zeroForOne = false gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1255	v3-core	test/SqrtPriceMath.spec.ts	241	#getAmount0Delta	returns 0 if liquidity is 0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount0_delta_returns_0_if_liquidity_is_0
+U1256	v3-core	test/SqrtPriceMath.spec.ts	246		returns 0 if prices are equal	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount0_delta_returns_0_if_prices_are_equal
+U1257	v3-core	test/SqrtPriceMath.spec.ts	252		returns 0.1 amount1 for price of 1 to 1.21	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount0_delta_returns_0_1_amount1_for_price_of_1_to_1_21
+U1258	v3-core	test/SqrtPriceMath.spec.ts	271		works for prices that overflow	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount0_delta_works_for_prices_that_overflow
+U1259	v3-core	test/SqrtPriceMath.spec.ts	287		gas cost for amount0 where roundUp = true	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1260	v3-core	test/SqrtPriceMath.spec.ts	298		gas cost for amount0 where roundUp = true	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1261	v3-core	test/SqrtPriceMath.spec.ts	311	#getAmount1Delta	returns 0 if liquidity is 0	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount1_delta_returns_0_if_liquidity_is_0
+U1262	v3-core	test/SqrtPriceMath.spec.ts	316		returns 0 if prices are equal	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount1_delta_returns_0_if_prices_are_equal
+U1263	v3-core	test/SqrtPriceMath.spec.ts	322		returns 0.1 amount1 for price of 1 to 1.21	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_get_amount1_delta_returns_0_1_amount1_for_price_of_1_to_1_21
+U1264	v3-core	test/SqrtPriceMath.spec.ts	341		gas cost for amount0 where roundUp = true	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1265	v3-core	test/SqrtPriceMath.spec.ts	352		gas cost for amount0 where roundUp = false	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1266	v3-core	test/SqrtPriceMath.spec.ts	365	swap computation	sqrtP * sqrtQ overflows	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::v3_swap_computation_sqrt_p_times_sqrt_q_overflows
+U1267	v3-core	test/SwapMath.spec.ts	21	#computeSwapStep	exact amount in that gets capped at price target in one for zero	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_exact_amount_in_that_gets_capped_at_price_target_in_one_for_zero
+U1268	v3-core	test/SwapMath.spec.ts	53		exact amount out that gets capped at price target in one for zero	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_exact_amount_out_that_gets_capped_at_price_target_in_one_for_zero
+U1269	v3-core	test/SwapMath.spec.ts	85		exact amount in that is fully spent in one for zero	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_exact_amount_in_that_is_fully_spent_in_one_for_zero
+U1270	v3-core	test/SwapMath.spec.ts	117		exact amount out that is fully received in one for zero	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_exact_amount_out_that_is_fully_received_in_one_for_zero
+U1271	v3-core	test/SwapMath.spec.ts	148		amount out is capped at the desired amount out	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_amount_out_is_capped_at_the_desired_amount_out
+U1272	v3-core	test/SwapMath.spec.ts	162		target price of 1 uses partial input amount	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_target_price_of_1_uses_partial_input_amount
+U1273	v3-core	test/SwapMath.spec.ts	177		entire input amount taken as fee	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_entire_input_amount_taken_as_fee
+U1274	v3-core	test/SwapMath.spec.ts	191		handles intermediate insufficient liquidity in zero for one exact output case	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_handles_intermediate_insufficient_liquidity_in_zero_for_one_exact_output_case
+U1275	v3-core	test/SwapMath.spec.ts	212		handles intermediate insufficient liquidity in one for zero exact output case	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::v3_compute_swap_step_handles_intermediate_insufficient_liquidity_in_one_for_zero_exact_output_case
+U1276	v3-core	test/SwapMath.spec.ts	234	gas	swap one for zero exact in capped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1277	v3-core	test/SwapMath.spec.ts	245	gas	swap zero for one exact in capped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1278	v3-core	test/SwapMath.spec.ts	256	gas	swap one for zero exact out capped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1279	v3-core	test/SwapMath.spec.ts	267	gas	swap zero for one exact out capped	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1280	v3-core	test/SwapMath.spec.ts	278	gas	swap one for zero exact in partial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1281	v3-core	test/SwapMath.spec.ts	289	gas	swap zero for one exact in partial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1282	v3-core	test/SwapMath.spec.ts	300	gas	swap one for zero exact out partial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1283	v3-core	test/SwapMath.spec.ts	311	gas	swap zero for one exact out partial	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U1284	v3-core	test/Tick.spec.ts	20	#tickSpacingToMaxLiquidityPerTick	returns the correct value for low fee	pool	TODO
 U1285	v3-core	test/Tick.spec.ts	25	#tickSpacingToMaxLiquidityPerTick	returns the correct value for medium fee	pool	TODO
 U1286	v3-core	test/Tick.spec.ts	30	#tickSpacingToMaxLiquidityPerTick	returns the correct value for high fee	pool	TODO
@@ -1310,64 +1310,64 @@ U1306	v3-core	test/Tick.spec.ts	222	#update	does not set any growth fields for t
 U1307	v3-core	test/Tick.spec.ts	243	#clear	deletes all the data in the tick	pool	TODO
 U1308	v3-core	test/Tick.spec.ts	277	#cross	flips the growth variables	pool	TODO
 U1309	v3-core	test/Tick.spec.ts	302	#cross	two flips are no op	pool	TODO
-U1310	v3-core	test/TickBitmap.spec.ts	21	#isInitialized	is false at first	math	TODO
-U1311	v3-core	test/TickBitmap.spec.ts	24	#isInitialized	is flipped by #flipTick	math	TODO
-U1312	v3-core	test/TickBitmap.spec.ts	28	#isInitialized	is flipped back by #flipTick	math	TODO
-U1313	v3-core	test/TickBitmap.spec.ts	33	#isInitialized	is not changed by another flip to a different tick	math	TODO
-U1314	v3-core	test/TickBitmap.spec.ts	37	#isInitialized	is not changed by another flip to a different tick on another word	math	TODO
-U1315	v3-core	test/TickBitmap.spec.ts	45	#flipTick	flips only the specified tick	math	TODO
-U1316	v3-core	test/TickBitmap.spec.ts	60		reverts only itself	math	TODO
-U1317	v3-core	test/TickBitmap.spec.ts	73		gas cost of flipping first tick in word to initialized	math	TODO
-U1318	v3-core	test/TickBitmap.spec.ts	76		gas cost of flipping second tick in word to initialized	math	TODO
-U1319	v3-core	test/TickBitmap.spec.ts	80		gas cost of flipping a tick that results in deleting a word	math	TODO
-U1320	v3-core	test/TickBitmap.spec.ts	93	lte = false	returns tick to right if at initialized tick	math	TODO
-U1321	v3-core	test/TickBitmap.spec.ts	98	lte = false	returns tick to right if at initialized tick	math	TODO
-U1322	v3-core	test/TickBitmap.spec.ts	104		returns the tick directly to the right	math	TODO
-U1323	v3-core	test/TickBitmap.spec.ts	109		returns the tick directly to the right	math	TODO
-U1324	v3-core	test/TickBitmap.spec.ts	115		returns the next words initialized tick if on the right boundary	math	TODO
-U1325	v3-core	test/TickBitmap.spec.ts	120		returns the next words initialized tick if on the right boundary	math	TODO
-U1326	v3-core	test/TickBitmap.spec.ts	126		returns the next initialized tick from the next word	math	TODO
-U1327	v3-core	test/TickBitmap.spec.ts	132		does not exceed boundary	math	TODO
-U1328	v3-core	test/TickBitmap.spec.ts	137		skips entire word	math	TODO
-U1329	v3-core	test/TickBitmap.spec.ts	142		skips half word	math	TODO
-U1330	v3-core	test/TickBitmap.spec.ts	148		gas cost on boundary	math	TODO
-U1331	v3-core	test/TickBitmap.spec.ts	151		gas cost just below boundary	math	TODO
-U1332	v3-core	test/TickBitmap.spec.ts	154		gas cost for entire word	math	TODO
-U1333	v3-core	test/TickBitmap.spec.ts	160	lte = true	returns same tick if initialized	math	TODO
-U1334	v3-core	test/TickBitmap.spec.ts	166		returns tick directly to the left of input tick if not initialized	math	TODO
-U1335	v3-core	test/TickBitmap.spec.ts	172		will not exceed the word boundary	math	TODO
-U1336	v3-core	test/TickBitmap.spec.ts	178		at the word boundary	math	TODO
-U1337	v3-core	test/TickBitmap.spec.ts	184		word boundary less 1 (next initialized tick in next word)	math	TODO
-U1338	v3-core	test/TickBitmap.spec.ts	190		word boundary	math	TODO
-U1339	v3-core	test/TickBitmap.spec.ts	196		entire empty word	math	TODO
-U1340	v3-core	test/TickBitmap.spec.ts	202		halfway through empty word	math	TODO
-U1341	v3-core	test/TickBitmap.spec.ts	208		boundary is initialized	math	TODO
-U1342	v3-core	test/TickBitmap.spec.ts	216		gas cost on boundary	math	TODO
-U1343	v3-core	test/TickBitmap.spec.ts	219		gas cost just below boundary	math	TODO
-U1344	v3-core	test/TickBitmap.spec.ts	222		gas cost for entire word	math	TODO
-U1345	v3-core	test/TickMath.spec.ts	23	#getSqrtRatioAtTick	throws for too low	math	TODO
-U1346	v3-core	test/TickMath.spec.ts	27		throws for too low	math	TODO
-U1347	v3-core	test/TickMath.spec.ts	31		min tick	math	TODO
-U1348	v3-core	test/TickMath.spec.ts	35		min tick +1	math	TODO
-U1349	v3-core	test/TickMath.spec.ts	39		max tick - 1	math	TODO
-U1350	v3-core	test/TickMath.spec.ts	43		min tick ratio is less than js implementation	math	TODO
-U1351	v3-core	test/TickMath.spec.ts	47		max tick ratio is greater than js implementation	math	TODO
-U1352	v3-core	test/TickMath.spec.ts	51		max tick	math	TODO
-U1353	v3-core	test/TickMath.spec.ts	73	tick ${tick}	is at most off by 1/100th of a bips	math	TODO
-U1354	v3-core	test/TickMath.spec.ts	79	tick ${tick}	result	math	TODO
-U1355	v3-core	test/TickMath.spec.ts	82	tick ${tick}	gas	math	TODO
-U1356	v3-core	test/TickMath.spec.ts	91	#MIN_SQRT_RATIO	equals #getSqrtRatioAtTick(MIN_TICK)	math	TODO
-U1357	v3-core	test/TickMath.spec.ts	99	#MAX_SQRT_RATIO	equals #getSqrtRatioAtTick(MAX_TICK)	math	TODO
-U1358	v3-core	test/TickMath.spec.ts	107	#getTickAtSqrtRatio	throws for too low	math	TODO
-U1359	v3-core	test/TickMath.spec.ts	111		throws for too high	math	TODO
-U1360	v3-core	test/TickMath.spec.ts	115		ratio of min tick	math	TODO
-U1361	v3-core	test/TickMath.spec.ts	118		ratio of min tick + 1	math	TODO
-U1362	v3-core	test/TickMath.spec.ts	121		ratio of max tick - 1	math	TODO
-U1363	v3-core	test/TickMath.spec.ts	124		ratio closest to max tick	math	TODO
-U1364	v3-core	test/TickMath.spec.ts	144	ratio ${ratio}	is at most off by 1	math	TODO
-U1365	v3-core	test/TickMath.spec.ts	150	ratio ${ratio}	ratio is between the tick and tick+1	math	TODO
-U1366	v3-core	test/TickMath.spec.ts	157	ratio ${ratio}	result	math	TODO
-U1367	v3-core	test/TickMath.spec.ts	160	ratio ${ratio}	gas	math	TODO
+U1310	v3-core	test/TickBitmap.spec.ts	21	#isInitialized	is false at first	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_false_at_first
+U1311	v3-core	test/TickBitmap.spec.ts	24	#isInitialized	is flipped by #flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_flipped_by_flip_tick
+U1312	v3-core	test/TickBitmap.spec.ts	28	#isInitialized	is flipped back by #flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_flipped_back_by_flip_tick
+U1313	v3-core	test/TickBitmap.spec.ts	33	#isInitialized	is not changed by another flip to a different tick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_not_changed_by_another_flip_to_a_different_tick
+U1314	v3-core	test/TickBitmap.spec.ts	37	#isInitialized	is not changed by another flip to a different tick on another word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_not_changed_by_another_flip_to_a_different_tick_on_another_word
+U1315	v3-core	test/TickBitmap.spec.ts	45	#flipTick	flips only the specified tick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_flip_tick_flips_only_the_specified_tick
+U1316	v3-core	test/TickBitmap.spec.ts	60		reverts only itself	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_flip_tick_reverts_only_itself
+U1317	v3-core	test/TickBitmap.spec.ts	73		gas cost of flipping first tick in word to initialized	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1318	v3-core	test/TickBitmap.spec.ts	76		gas cost of flipping second tick in word to initialized	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1319	v3-core	test/TickBitmap.spec.ts	80		gas cost of flipping a tick that results in deleting a word	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1320	v3-core	test/TickBitmap.spec.ts	93	lte = false	returns tick to right if at initialized tick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_tick_to_right_if_at_initialized_tick
+U1321	v3-core	test/TickBitmap.spec.ts	98	lte = false	returns tick to right if at initialized tick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_tick_to_right_if_at_initialized_tick_2
+U1322	v3-core	test/TickBitmap.spec.ts	104		returns the tick directly to the right	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_the_tick_directly_to_the_right
+U1323	v3-core	test/TickBitmap.spec.ts	109		returns the tick directly to the right	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_the_tick_directly_to_the_right_2
+U1324	v3-core	test/TickBitmap.spec.ts	115		returns the next words initialized tick if on the right boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_the_next_words_initialized_tick_if_on_the_right_boundary
+U1325	v3-core	test/TickBitmap.spec.ts	120		returns the next words initialized tick if on the right boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_the_next_words_initialized_tick_if_on_the_right_boundary_2
+U1326	v3-core	test/TickBitmap.spec.ts	126		returns the next initialized tick from the next word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_returns_the_next_initialized_tick_from_the_next_word
+U1327	v3-core	test/TickBitmap.spec.ts	132		does not exceed boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_does_not_exceed_boundary
+U1328	v3-core	test/TickBitmap.spec.ts	137		skips entire word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_skips_entire_word
+U1329	v3-core	test/TickBitmap.spec.ts	142		skips half word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_false_skips_half_word
+U1330	v3-core	test/TickBitmap.spec.ts	148		gas cost on boundary	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1331	v3-core	test/TickBitmap.spec.ts	151		gas cost just below boundary	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1332	v3-core	test/TickBitmap.spec.ts	154		gas cost for entire word	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1333	v3-core	test/TickBitmap.spec.ts	160	lte = true	returns same tick if initialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_returns_same_tick_if_initialized
+U1334	v3-core	test/TickBitmap.spec.ts	166		returns tick directly to the left of input tick if not initialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_returns_tick_directly_to_the_left_of_input_tick_if_not_initialized
+U1335	v3-core	test/TickBitmap.spec.ts	172		will not exceed the word boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_will_not_exceed_the_word_boundary
+U1336	v3-core	test/TickBitmap.spec.ts	178		at the word boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_at_the_word_boundary
+U1337	v3-core	test/TickBitmap.spec.ts	184		word boundary less 1 (next initialized tick in next word)	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_word_boundary_less_1_next_initialized_tick_in_next_word
+U1338	v3-core	test/TickBitmap.spec.ts	190		word boundary	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_word_boundary
+U1339	v3-core	test/TickBitmap.spec.ts	196		entire empty word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_entire_empty_word
+U1340	v3-core	test/TickBitmap.spec.ts	202		halfway through empty word	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_halfway_through_empty_word
+U1341	v3-core	test/TickBitmap.spec.ts	208		boundary is initialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_lte_true_boundary_is_initialized
+U1342	v3-core	test/TickBitmap.spec.ts	216		gas cost on boundary	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1343	v3-core	test/TickBitmap.spec.ts	219		gas cost just below boundary	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1344	v3-core	test/TickBitmap.spec.ts	222		gas cost for entire word	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1345	v3-core	test/TickMath.spec.ts	23	#getSqrtRatioAtTick	throws for too low	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_throws_for_too_low
+U1346	v3-core	test/TickMath.spec.ts	27		throws for too low	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_throws_for_too_high
+U1347	v3-core	test/TickMath.spec.ts	31		min tick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_min_tick
+U1348	v3-core	test/TickMath.spec.ts	35		min tick +1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_min_tick_plus_1
+U1349	v3-core	test/TickMath.spec.ts	39		max tick - 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_max_tick_minus_1
+U1350	v3-core	test/TickMath.spec.ts	43		min tick ratio is less than js implementation	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_min_tick_ratio_is_less_than_js_implementation
+U1351	v3-core	test/TickMath.spec.ts	47		max tick ratio is greater than js implementation	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_max_tick_ratio_is_greater_than_js_implementation
+U1352	v3-core	test/TickMath.spec.ts	51		max tick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_sqrt_ratio_at_tick_max_tick
+U1353	v3-core	test/TickMath.spec.ts	73	tick ${tick}	is at most off by 1/100th of a bips	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_is_at_most_off_by_1_100th_of_a_bips
+U1354	v3-core	test/TickMath.spec.ts	79	tick ${tick}	result	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1355	v3-core	test/TickMath.spec.ts	82	tick ${tick}	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1356	v3-core	test/TickMath.spec.ts	91	#MIN_SQRT_RATIO	equals #getSqrtRatioAtTick(MIN_TICK)	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_min_sqrt_ratio_equals_get_sqrt_ratio_at_tick_min_tick
+U1357	v3-core	test/TickMath.spec.ts	99	#MAX_SQRT_RATIO	equals #getSqrtRatioAtTick(MAX_TICK)	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_max_sqrt_ratio_equals_get_sqrt_ratio_at_tick_max_tick
+U1358	v3-core	test/TickMath.spec.ts	107	#getTickAtSqrtRatio	throws for too low	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_throws_for_too_low
+U1359	v3-core	test/TickMath.spec.ts	111		throws for too high	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_throws_for_too_high
+U1360	v3-core	test/TickMath.spec.ts	115		ratio of min tick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_ratio_of_min_tick
+U1361	v3-core	test/TickMath.spec.ts	118		ratio of min tick + 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_ratio_of_min_tick_plus_1
+U1362	v3-core	test/TickMath.spec.ts	121		ratio of max tick - 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_ratio_of_max_tick_minus_1
+U1363	v3-core	test/TickMath.spec.ts	124		ratio closest to max tick	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_get_tick_at_sqrt_ratio_ratio_closest_to_max_tick
+U1364	v3-core	test/TickMath.spec.ts	144	ratio ${ratio}	is at most off by 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_is_at_most_off_by_1
+U1365	v3-core	test/TickMath.spec.ts	150	ratio ${ratio}	ratio is between the tick and tick+1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_is_between_the_tick_and_tick_plus_1
+U1366	v3-core	test/TickMath.spec.ts	157	ratio ${ratio}	result	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1367	v3-core	test/TickMath.spec.ts	160	ratio ${ratio}	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U1368	v3-core	test/UniswapV3Factory.spec.ts	40		owner is deployer	ops	TODO
 U1369	v3-core	test/UniswapV3Factory.spec.ts	44		factory bytecode size	ops	TODO
 U1370	v3-core	test/UniswapV3Factory.spec.ts	48		pool bytecode size	ops	TODO
@@ -1589,14 +1589,14 @@ U1585	v3-core	test/UniswapV3Pool.spec.ts	2031		pay in the wrong token one for ze
 U1586	v3-core	test/UniswapV3Pool.spec.ts	2036		overpay one for zero and exact out	pool	TODO
 U1587	v3-core	test/UniswapV3Router.spec.ts	84		constructor initializes immutables	route	TODO
 U1588	v3-core	test/UniswapV3Router.spec.ts	108		multi-swap	route	TODO
-U1589	v3-core	test/__snapshots__/BitMath.spec.ts.snap	3	snapshot	BitMath #leastSignificantBit gas cost of max uint128 1	math	TODO
-U1590	v3-core	test/__snapshots__/BitMath.spec.ts.snap	5	snapshot	BitMath #leastSignificantBit gas cost of max uint256 1	math	TODO
-U1591	v3-core	test/__snapshots__/BitMath.spec.ts.snap	7	snapshot	BitMath #leastSignificantBit gas cost of smaller number 1	math	TODO
-U1592	v3-core	test/__snapshots__/BitMath.spec.ts.snap	9	snapshot	BitMath #mostSignificantBit gas cost of max uint128 1	math	TODO
-U1593	v3-core	test/__snapshots__/BitMath.spec.ts.snap	11	snapshot	BitMath #mostSignificantBit gas cost of max uint256 1	math	TODO
-U1594	v3-core	test/__snapshots__/BitMath.spec.ts.snap	13	snapshot	BitMath #mostSignificantBit gas cost of smaller number 1	math	TODO
-U1595	v3-core	test/__snapshots__/LiquidityMath.spec.ts.snap	3	snapshot	LiquidityMath #addDelta gas add 1	math	TODO
-U1596	v3-core	test/__snapshots__/LiquidityMath.spec.ts.snap	5	snapshot	LiquidityMath #addDelta gas sub 1	math	TODO
+U1589	v3-core	test/__snapshots__/BitMath.spec.ts.snap	3	snapshot	BitMath #leastSignificantBit gas cost of max uint128 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1590	v3-core	test/__snapshots__/BitMath.spec.ts.snap	5	snapshot	BitMath #leastSignificantBit gas cost of max uint256 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1591	v3-core	test/__snapshots__/BitMath.spec.ts.snap	7	snapshot	BitMath #leastSignificantBit gas cost of smaller number 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1592	v3-core	test/__snapshots__/BitMath.spec.ts.snap	9	snapshot	BitMath #mostSignificantBit gas cost of max uint128 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1593	v3-core	test/__snapshots__/BitMath.spec.ts.snap	11	snapshot	BitMath #mostSignificantBit gas cost of max uint256 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1594	v3-core	test/__snapshots__/BitMath.spec.ts.snap	13	snapshot	BitMath #mostSignificantBit gas cost of smaller number 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1595	v3-core	test/__snapshots__/LiquidityMath.spec.ts.snap	3	snapshot	LiquidityMath #addDelta gas add 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1596	v3-core	test/__snapshots__/LiquidityMath.spec.ts.snap	5	snapshot	LiquidityMath #addDelta gas sub 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U1597	v3-core	test/__snapshots__/NoDelegateCall.spec.ts.snap	3	snapshot	NoDelegateCall runtime overhead 1	na	na:EVM delegatecall guard; no equivalent on the IC
 U1598	v3-core	test/__snapshots__/Oracle.spec.ts.snap	3	snapshot	Oracle #grow gas for growing by 1 slot when index != cardinality - 1 1	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
 U1599	v3-core	test/__snapshots__/Oracle.spec.ts.snap	5	snapshot	Oracle #grow gas for growing by 1 slot when index == cardinality - 1 1	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
@@ -1620,113 +1620,113 @@ U1616	v3-core	test/__snapshots__/Oracle.spec.ts.snap	81	snapshot	Oracle #observe
 U1617	v3-core	test/__snapshots__/Oracle.spec.ts.snap	83	snapshot	Oracle #observe initialized with 5 observations with starting time of 4294967291 gas latest transform 1	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
 U1618	v3-core	test/__snapshots__/Oracle.spec.ts.snap	85	snapshot	Oracle #observe initialized with 5 observations with starting time of 4294967291 gas middle 1	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
 U1619	v3-core	test/__snapshots__/Oracle.spec.ts.snap	87	snapshot	Oracle #observe initialized with 5 observations with starting time of 4294967291 gas oldest 1	na	na:oracle observations are a non-goal (Jeff 2026-12-08: no on-chain price oracle)
-U1620	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	3	snapshot	SqrtPriceMath #getAmount0Delta gas cost for amount0 where roundUp = true 1	math	TODO
-U1621	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	5	snapshot	SqrtPriceMath #getAmount0Delta gas cost for amount0 where roundUp = true 2	math	TODO
-U1622	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	7	snapshot	SqrtPriceMath #getAmount1Delta gas cost for amount0 where roundUp = false 1	math	TODO
-U1623	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	9	snapshot	SqrtPriceMath #getAmount1Delta gas cost for amount0 where roundUp = true 1	math	TODO
-U1624	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	11	snapshot	SqrtPriceMath #getNextSqrtPriceFromInput zeroForOne = false gas 1	math	TODO
-U1625	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	13	snapshot	SqrtPriceMath #getNextSqrtPriceFromInput zeroForOne = true gas 1	math	TODO
-U1626	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	15	snapshot	SqrtPriceMath #getNextSqrtPriceFromOutput zeroForOne = false gas 1	math	TODO
-U1627	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	17	snapshot	SqrtPriceMath #getNextSqrtPriceFromOutput zeroForOne = true gas 1	math	TODO
-U1628	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	3	snapshot	SwapMath #computeSwapStep gas swap one for zero exact in capped 1	math	TODO
-U1629	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	5	snapshot	SwapMath #computeSwapStep gas swap one for zero exact in partial 1	math	TODO
-U1630	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	7	snapshot	SwapMath #computeSwapStep gas swap one for zero exact out capped 1	math	TODO
-U1631	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	9	snapshot	SwapMath #computeSwapStep gas swap one for zero exact out partial 1	math	TODO
-U1632	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	11	snapshot	SwapMath #computeSwapStep gas swap zero for one exact in capped 1	math	TODO
-U1633	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	13	snapshot	SwapMath #computeSwapStep gas swap zero for one exact in partial 1	math	TODO
-U1634	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	15	snapshot	SwapMath #computeSwapStep gas swap zero for one exact out capped 1	math	TODO
-U1635	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	17	snapshot	SwapMath #computeSwapStep gas swap zero for one exact out partial 1	math	TODO
-U1636	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	3	snapshot	TickBitmap #flipTick gas cost of flipping a tick that results in deleting a word 1	math	TODO
-U1637	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	5	snapshot	TickBitmap #flipTick gas cost of flipping first tick in word to initialized 1	math	TODO
-U1638	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	7	snapshot	TickBitmap #flipTick gas cost of flipping second tick in word to initialized 1	math	TODO
-U1639	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	9	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost for entire word 1	math	TODO
-U1640	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	11	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost just below boundary 1	math	TODO
-U1641	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	13	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost on boundary 1	math	TODO
-U1642	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	15	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost for entire word 1	math	TODO
-U1643	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	17	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost just below boundary 1	math	TODO
-U1644	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	19	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost on boundary 1	math	TODO
-U1645	v3-core	test/__snapshots__/TickMath.spec.ts.snap	3	snapshot	TickMath #getSqrtRatioAtTick tick -50 gas 1	math	TODO
-U1646	v3-core	test/__snapshots__/TickMath.spec.ts.snap	5	snapshot	TickMath #getSqrtRatioAtTick tick -50 result 1	math	TODO
-U1647	v3-core	test/__snapshots__/TickMath.spec.ts.snap	7	snapshot	TickMath #getSqrtRatioAtTick tick -100 gas 1	math	TODO
-U1648	v3-core	test/__snapshots__/TickMath.spec.ts.snap	9	snapshot	TickMath #getSqrtRatioAtTick tick -100 result 1	math	TODO
-U1649	v3-core	test/__snapshots__/TickMath.spec.ts.snap	11	snapshot	TickMath #getSqrtRatioAtTick tick -250 gas 1	math	TODO
-U1650	v3-core	test/__snapshots__/TickMath.spec.ts.snap	13	snapshot	TickMath #getSqrtRatioAtTick tick -250 result 1	math	TODO
-U1651	v3-core	test/__snapshots__/TickMath.spec.ts.snap	15	snapshot	TickMath #getSqrtRatioAtTick tick -500 gas 1	math	TODO
-U1652	v3-core	test/__snapshots__/TickMath.spec.ts.snap	17	snapshot	TickMath #getSqrtRatioAtTick tick -500 result 1	math	TODO
-U1653	v3-core	test/__snapshots__/TickMath.spec.ts.snap	19	snapshot	TickMath #getSqrtRatioAtTick tick -1000 gas 1	math	TODO
-U1654	v3-core	test/__snapshots__/TickMath.spec.ts.snap	21	snapshot	TickMath #getSqrtRatioAtTick tick -1000 result 1	math	TODO
-U1655	v3-core	test/__snapshots__/TickMath.spec.ts.snap	23	snapshot	TickMath #getSqrtRatioAtTick tick -2500 gas 1	math	TODO
-U1656	v3-core	test/__snapshots__/TickMath.spec.ts.snap	25	snapshot	TickMath #getSqrtRatioAtTick tick -2500 result 1	math	TODO
-U1657	v3-core	test/__snapshots__/TickMath.spec.ts.snap	27	snapshot	TickMath #getSqrtRatioAtTick tick -3000 gas 1	math	TODO
-U1658	v3-core	test/__snapshots__/TickMath.spec.ts.snap	29	snapshot	TickMath #getSqrtRatioAtTick tick -3000 result 1	math	TODO
-U1659	v3-core	test/__snapshots__/TickMath.spec.ts.snap	31	snapshot	TickMath #getSqrtRatioAtTick tick -4000 gas 1	math	TODO
-U1660	v3-core	test/__snapshots__/TickMath.spec.ts.snap	33	snapshot	TickMath #getSqrtRatioAtTick tick -4000 result 1	math	TODO
-U1661	v3-core	test/__snapshots__/TickMath.spec.ts.snap	35	snapshot	TickMath #getSqrtRatioAtTick tick -5000 gas 1	math	TODO
-U1662	v3-core	test/__snapshots__/TickMath.spec.ts.snap	37	snapshot	TickMath #getSqrtRatioAtTick tick -5000 result 1	math	TODO
-U1663	v3-core	test/__snapshots__/TickMath.spec.ts.snap	39	snapshot	TickMath #getSqrtRatioAtTick tick -50000 gas 1	math	TODO
-U1664	v3-core	test/__snapshots__/TickMath.spec.ts.snap	41	snapshot	TickMath #getSqrtRatioAtTick tick -50000 result 1	math	TODO
-U1665	v3-core	test/__snapshots__/TickMath.spec.ts.snap	43	snapshot	TickMath #getSqrtRatioAtTick tick -150000 gas 1	math	TODO
-U1666	v3-core	test/__snapshots__/TickMath.spec.ts.snap	45	snapshot	TickMath #getSqrtRatioAtTick tick -150000 result 1	math	TODO
-U1667	v3-core	test/__snapshots__/TickMath.spec.ts.snap	47	snapshot	TickMath #getSqrtRatioAtTick tick -250000 gas 1	math	TODO
-U1668	v3-core	test/__snapshots__/TickMath.spec.ts.snap	49	snapshot	TickMath #getSqrtRatioAtTick tick -250000 result 1	math	TODO
-U1669	v3-core	test/__snapshots__/TickMath.spec.ts.snap	51	snapshot	TickMath #getSqrtRatioAtTick tick -500000 gas 1	math	TODO
-U1670	v3-core	test/__snapshots__/TickMath.spec.ts.snap	53	snapshot	TickMath #getSqrtRatioAtTick tick -500000 result 1	math	TODO
-U1671	v3-core	test/__snapshots__/TickMath.spec.ts.snap	55	snapshot	TickMath #getSqrtRatioAtTick tick -738203 gas 1	math	TODO
-U1672	v3-core	test/__snapshots__/TickMath.spec.ts.snap	57	snapshot	TickMath #getSqrtRatioAtTick tick -738203 result 1	math	TODO
-U1673	v3-core	test/__snapshots__/TickMath.spec.ts.snap	59	snapshot	TickMath #getSqrtRatioAtTick tick 50 gas 1	math	TODO
-U1674	v3-core	test/__snapshots__/TickMath.spec.ts.snap	61	snapshot	TickMath #getSqrtRatioAtTick tick 50 result 1	math	TODO
-U1675	v3-core	test/__snapshots__/TickMath.spec.ts.snap	63	snapshot	TickMath #getSqrtRatioAtTick tick 100 gas 1	math	TODO
-U1676	v3-core	test/__snapshots__/TickMath.spec.ts.snap	65	snapshot	TickMath #getSqrtRatioAtTick tick 100 result 1	math	TODO
-U1677	v3-core	test/__snapshots__/TickMath.spec.ts.snap	67	snapshot	TickMath #getSqrtRatioAtTick tick 250 gas 1	math	TODO
-U1678	v3-core	test/__snapshots__/TickMath.spec.ts.snap	69	snapshot	TickMath #getSqrtRatioAtTick tick 250 result 1	math	TODO
-U1679	v3-core	test/__snapshots__/TickMath.spec.ts.snap	71	snapshot	TickMath #getSqrtRatioAtTick tick 500 gas 1	math	TODO
-U1680	v3-core	test/__snapshots__/TickMath.spec.ts.snap	73	snapshot	TickMath #getSqrtRatioAtTick tick 500 result 1	math	TODO
-U1681	v3-core	test/__snapshots__/TickMath.spec.ts.snap	75	snapshot	TickMath #getSqrtRatioAtTick tick 1000 gas 1	math	TODO
-U1682	v3-core	test/__snapshots__/TickMath.spec.ts.snap	77	snapshot	TickMath #getSqrtRatioAtTick tick 1000 result 1	math	TODO
-U1683	v3-core	test/__snapshots__/TickMath.spec.ts.snap	79	snapshot	TickMath #getSqrtRatioAtTick tick 2500 gas 1	math	TODO
-U1684	v3-core	test/__snapshots__/TickMath.spec.ts.snap	81	snapshot	TickMath #getSqrtRatioAtTick tick 2500 result 1	math	TODO
-U1685	v3-core	test/__snapshots__/TickMath.spec.ts.snap	83	snapshot	TickMath #getSqrtRatioAtTick tick 3000 gas 1	math	TODO
-U1686	v3-core	test/__snapshots__/TickMath.spec.ts.snap	85	snapshot	TickMath #getSqrtRatioAtTick tick 3000 result 1	math	TODO
-U1687	v3-core	test/__snapshots__/TickMath.spec.ts.snap	87	snapshot	TickMath #getSqrtRatioAtTick tick 4000 gas 1	math	TODO
-U1688	v3-core	test/__snapshots__/TickMath.spec.ts.snap	89	snapshot	TickMath #getSqrtRatioAtTick tick 4000 result 1	math	TODO
-U1689	v3-core	test/__snapshots__/TickMath.spec.ts.snap	91	snapshot	TickMath #getSqrtRatioAtTick tick 5000 gas 1	math	TODO
-U1690	v3-core	test/__snapshots__/TickMath.spec.ts.snap	93	snapshot	TickMath #getSqrtRatioAtTick tick 5000 result 1	math	TODO
-U1691	v3-core	test/__snapshots__/TickMath.spec.ts.snap	95	snapshot	TickMath #getSqrtRatioAtTick tick 50000 gas 1	math	TODO
-U1692	v3-core	test/__snapshots__/TickMath.spec.ts.snap	97	snapshot	TickMath #getSqrtRatioAtTick tick 50000 result 1	math	TODO
-U1693	v3-core	test/__snapshots__/TickMath.spec.ts.snap	99	snapshot	TickMath #getSqrtRatioAtTick tick 150000 gas 1	math	TODO
-U1694	v3-core	test/__snapshots__/TickMath.spec.ts.snap	101	snapshot	TickMath #getSqrtRatioAtTick tick 150000 result 1	math	TODO
-U1695	v3-core	test/__snapshots__/TickMath.spec.ts.snap	103	snapshot	TickMath #getSqrtRatioAtTick tick 250000 gas 1	math	TODO
-U1696	v3-core	test/__snapshots__/TickMath.spec.ts.snap	105	snapshot	TickMath #getSqrtRatioAtTick tick 250000 result 1	math	TODO
-U1697	v3-core	test/__snapshots__/TickMath.spec.ts.snap	107	snapshot	TickMath #getSqrtRatioAtTick tick 500000 gas 1	math	TODO
-U1698	v3-core	test/__snapshots__/TickMath.spec.ts.snap	109	snapshot	TickMath #getSqrtRatioAtTick tick 500000 result 1	math	TODO
-U1699	v3-core	test/__snapshots__/TickMath.spec.ts.snap	111	snapshot	TickMath #getSqrtRatioAtTick tick 738203 gas 1	math	TODO
-U1700	v3-core	test/__snapshots__/TickMath.spec.ts.snap	113	snapshot	TickMath #getSqrtRatioAtTick tick 738203 result 1	math	TODO
-U1701	v3-core	test/__snapshots__/TickMath.spec.ts.snap	115	snapshot	TickMath #getTickAtSqrtRatio ratio 4295128739 gas 1	math	TODO
-U1702	v3-core	test/__snapshots__/TickMath.spec.ts.snap	117	snapshot	TickMath #getTickAtSqrtRatio ratio 4295128739 result 1	math	TODO
-U1703	v3-core	test/__snapshots__/TickMath.spec.ts.snap	119	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543 gas 1	math	TODO
-U1704	v3-core	test/__snapshots__/TickMath.spec.ts.snap	121	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543 result 1	math	TODO
-U1705	v3-core	test/__snapshots__/TickMath.spec.ts.snap	123	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950 gas 1	math	TODO
-U1706	v3-core	test/__snapshots__/TickMath.spec.ts.snap	125	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950 result 1	math	TODO
-U1707	v3-core	test/__snapshots__/TickMath.spec.ts.snap	127	snapshot	TickMath #getTickAtSqrtRatio ratio 9903520314283042199192993792 gas 1	math	TODO
-U1708	v3-core	test/__snapshots__/TickMath.spec.ts.snap	129	snapshot	TickMath #getTickAtSqrtRatio ratio 9903520314283042199192993792 result 1	math	TODO
-U1709	v3-core	test/__snapshots__/TickMath.spec.ts.snap	131	snapshot	TickMath #getTickAtSqrtRatio ratio 28011385487393069959365969113 gas 1	math	TODO
-U1710	v3-core	test/__snapshots__/TickMath.spec.ts.snap	133	snapshot	TickMath #getTickAtSqrtRatio ratio 28011385487393069959365969113 result 1	math	TODO
-U1711	v3-core	test/__snapshots__/TickMath.spec.ts.snap	135	snapshot	TickMath #getTickAtSqrtRatio ratio 56022770974786139918731938227 gas 1	math	TODO
-U1712	v3-core	test/__snapshots__/TickMath.spec.ts.snap	137	snapshot	TickMath #getTickAtSqrtRatio ratio 56022770974786139918731938227 result 1	math	TODO
-U1713	v3-core	test/__snapshots__/TickMath.spec.ts.snap	139	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336 gas 1	math	TODO
-U1714	v3-core	test/__snapshots__/TickMath.spec.ts.snap	141	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336 result 1	math	TODO
-U1715	v3-core	test/__snapshots__/TickMath.spec.ts.snap	143	snapshot	TickMath #getTickAtSqrtRatio ratio 112045541949572279837463876454 gas 1	math	TODO
-U1716	v3-core	test/__snapshots__/TickMath.spec.ts.snap	145	snapshot	TickMath #getTickAtSqrtRatio ratio 112045541949572279837463876454 result 1	math	TODO
-U1717	v3-core	test/__snapshots__/TickMath.spec.ts.snap	147	snapshot	TickMath #getTickAtSqrtRatio ratio 224091083899144559674927752909 gas 1	math	TODO
-U1718	v3-core	test/__snapshots__/TickMath.spec.ts.snap	149	snapshot	TickMath #getTickAtSqrtRatio ratio 224091083899144559674927752909 result 1	math	TODO
-U1719	v3-core	test/__snapshots__/TickMath.spec.ts.snap	151	snapshot	TickMath #getTickAtSqrtRatio ratio 633825300114114700748351602688 gas 1	math	TODO
-U1720	v3-core	test/__snapshots__/TickMath.spec.ts.snap	153	snapshot	TickMath #getTickAtSqrtRatio ratio 633825300114114700748351602688 result 1	math	TODO
-U1721	v3-core	test/__snapshots__/TickMath.spec.ts.snap	155	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000 gas 1	math	TODO
-U1722	v3-core	test/__snapshots__/TickMath.spec.ts.snap	157	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000 result 1	math	TODO
-U1723	v3-core	test/__snapshots__/TickMath.spec.ts.snap	159	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000000 gas 1	math	TODO
-U1724	v3-core	test/__snapshots__/TickMath.spec.ts.snap	161	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000000 result 1	math	TODO
-U1725	v3-core	test/__snapshots__/TickMath.spec.ts.snap	163	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 gas 1	math	TODO
-U1726	v3-core	test/__snapshots__/TickMath.spec.ts.snap	165	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 result 1	math	TODO
+U1620	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	3	snapshot	SqrtPriceMath #getAmount0Delta gas cost for amount0 where roundUp = true 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1621	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	5	snapshot	SqrtPriceMath #getAmount0Delta gas cost for amount0 where roundUp = true 2	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1622	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	7	snapshot	SqrtPriceMath #getAmount1Delta gas cost for amount0 where roundUp = false 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1623	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	9	snapshot	SqrtPriceMath #getAmount1Delta gas cost for amount0 where roundUp = true 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1624	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	11	snapshot	SqrtPriceMath #getNextSqrtPriceFromInput zeroForOne = false gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1625	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	13	snapshot	SqrtPriceMath #getNextSqrtPriceFromInput zeroForOne = true gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1626	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	15	snapshot	SqrtPriceMath #getNextSqrtPriceFromOutput zeroForOne = false gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1627	v3-core	test/__snapshots__/SqrtPriceMath.spec.ts.snap	17	snapshot	SqrtPriceMath #getNextSqrtPriceFromOutput zeroForOne = true gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1628	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	3	snapshot	SwapMath #computeSwapStep gas swap one for zero exact in capped 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1629	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	5	snapshot	SwapMath #computeSwapStep gas swap one for zero exact in partial 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1630	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	7	snapshot	SwapMath #computeSwapStep gas swap one for zero exact out capped 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1631	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	9	snapshot	SwapMath #computeSwapStep gas swap one for zero exact out partial 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1632	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	11	snapshot	SwapMath #computeSwapStep gas swap zero for one exact in capped 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1633	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	13	snapshot	SwapMath #computeSwapStep gas swap zero for one exact in partial 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1634	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	15	snapshot	SwapMath #computeSwapStep gas swap zero for one exact out capped 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1635	v3-core	test/__snapshots__/SwapMath.spec.ts.snap	17	snapshot	SwapMath #computeSwapStep gas swap zero for one exact out partial 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1636	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	3	snapshot	TickBitmap #flipTick gas cost of flipping a tick that results in deleting a word 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1637	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	5	snapshot	TickBitmap #flipTick gas cost of flipping first tick in word to initialized 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1638	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	7	snapshot	TickBitmap #flipTick gas cost of flipping second tick in word to initialized 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1639	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	9	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost for entire word 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1640	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	11	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost just below boundary 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1641	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	13	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = false gas cost on boundary 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1642	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	15	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost for entire word 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1643	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	17	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost just below boundary 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1644	v3-core	test/__snapshots__/TickBitmap.spec.ts.snap	19	snapshot	TickBitmap #nextInitializedTickWithinOneWord lte = true gas cost on boundary 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1645	v3-core	test/__snapshots__/TickMath.spec.ts.snap	3	snapshot	TickMath #getSqrtRatioAtTick tick -50 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1646	v3-core	test/__snapshots__/TickMath.spec.ts.snap	5	snapshot	TickMath #getSqrtRatioAtTick tick -50 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1647	v3-core	test/__snapshots__/TickMath.spec.ts.snap	7	snapshot	TickMath #getSqrtRatioAtTick tick -100 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1648	v3-core	test/__snapshots__/TickMath.spec.ts.snap	9	snapshot	TickMath #getSqrtRatioAtTick tick -100 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1649	v3-core	test/__snapshots__/TickMath.spec.ts.snap	11	snapshot	TickMath #getSqrtRatioAtTick tick -250 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1650	v3-core	test/__snapshots__/TickMath.spec.ts.snap	13	snapshot	TickMath #getSqrtRatioAtTick tick -250 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1651	v3-core	test/__snapshots__/TickMath.spec.ts.snap	15	snapshot	TickMath #getSqrtRatioAtTick tick -500 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1652	v3-core	test/__snapshots__/TickMath.spec.ts.snap	17	snapshot	TickMath #getSqrtRatioAtTick tick -500 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1653	v3-core	test/__snapshots__/TickMath.spec.ts.snap	19	snapshot	TickMath #getSqrtRatioAtTick tick -1000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1654	v3-core	test/__snapshots__/TickMath.spec.ts.snap	21	snapshot	TickMath #getSqrtRatioAtTick tick -1000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1655	v3-core	test/__snapshots__/TickMath.spec.ts.snap	23	snapshot	TickMath #getSqrtRatioAtTick tick -2500 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1656	v3-core	test/__snapshots__/TickMath.spec.ts.snap	25	snapshot	TickMath #getSqrtRatioAtTick tick -2500 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1657	v3-core	test/__snapshots__/TickMath.spec.ts.snap	27	snapshot	TickMath #getSqrtRatioAtTick tick -3000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1658	v3-core	test/__snapshots__/TickMath.spec.ts.snap	29	snapshot	TickMath #getSqrtRatioAtTick tick -3000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1659	v3-core	test/__snapshots__/TickMath.spec.ts.snap	31	snapshot	TickMath #getSqrtRatioAtTick tick -4000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1660	v3-core	test/__snapshots__/TickMath.spec.ts.snap	33	snapshot	TickMath #getSqrtRatioAtTick tick -4000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1661	v3-core	test/__snapshots__/TickMath.spec.ts.snap	35	snapshot	TickMath #getSqrtRatioAtTick tick -5000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1662	v3-core	test/__snapshots__/TickMath.spec.ts.snap	37	snapshot	TickMath #getSqrtRatioAtTick tick -5000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1663	v3-core	test/__snapshots__/TickMath.spec.ts.snap	39	snapshot	TickMath #getSqrtRatioAtTick tick -50000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1664	v3-core	test/__snapshots__/TickMath.spec.ts.snap	41	snapshot	TickMath #getSqrtRatioAtTick tick -50000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1665	v3-core	test/__snapshots__/TickMath.spec.ts.snap	43	snapshot	TickMath #getSqrtRatioAtTick tick -150000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1666	v3-core	test/__snapshots__/TickMath.spec.ts.snap	45	snapshot	TickMath #getSqrtRatioAtTick tick -150000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1667	v3-core	test/__snapshots__/TickMath.spec.ts.snap	47	snapshot	TickMath #getSqrtRatioAtTick tick -250000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1668	v3-core	test/__snapshots__/TickMath.spec.ts.snap	49	snapshot	TickMath #getSqrtRatioAtTick tick -250000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1669	v3-core	test/__snapshots__/TickMath.spec.ts.snap	51	snapshot	TickMath #getSqrtRatioAtTick tick -500000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1670	v3-core	test/__snapshots__/TickMath.spec.ts.snap	53	snapshot	TickMath #getSqrtRatioAtTick tick -500000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1671	v3-core	test/__snapshots__/TickMath.spec.ts.snap	55	snapshot	TickMath #getSqrtRatioAtTick tick -738203 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1672	v3-core	test/__snapshots__/TickMath.spec.ts.snap	57	snapshot	TickMath #getSqrtRatioAtTick tick -738203 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1673	v3-core	test/__snapshots__/TickMath.spec.ts.snap	59	snapshot	TickMath #getSqrtRatioAtTick tick 50 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1674	v3-core	test/__snapshots__/TickMath.spec.ts.snap	61	snapshot	TickMath #getSqrtRatioAtTick tick 50 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1675	v3-core	test/__snapshots__/TickMath.spec.ts.snap	63	snapshot	TickMath #getSqrtRatioAtTick tick 100 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1676	v3-core	test/__snapshots__/TickMath.spec.ts.snap	65	snapshot	TickMath #getSqrtRatioAtTick tick 100 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1677	v3-core	test/__snapshots__/TickMath.spec.ts.snap	67	snapshot	TickMath #getSqrtRatioAtTick tick 250 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1678	v3-core	test/__snapshots__/TickMath.spec.ts.snap	69	snapshot	TickMath #getSqrtRatioAtTick tick 250 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1679	v3-core	test/__snapshots__/TickMath.spec.ts.snap	71	snapshot	TickMath #getSqrtRatioAtTick tick 500 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1680	v3-core	test/__snapshots__/TickMath.spec.ts.snap	73	snapshot	TickMath #getSqrtRatioAtTick tick 500 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1681	v3-core	test/__snapshots__/TickMath.spec.ts.snap	75	snapshot	TickMath #getSqrtRatioAtTick tick 1000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1682	v3-core	test/__snapshots__/TickMath.spec.ts.snap	77	snapshot	TickMath #getSqrtRatioAtTick tick 1000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1683	v3-core	test/__snapshots__/TickMath.spec.ts.snap	79	snapshot	TickMath #getSqrtRatioAtTick tick 2500 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1684	v3-core	test/__snapshots__/TickMath.spec.ts.snap	81	snapshot	TickMath #getSqrtRatioAtTick tick 2500 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1685	v3-core	test/__snapshots__/TickMath.spec.ts.snap	83	snapshot	TickMath #getSqrtRatioAtTick tick 3000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1686	v3-core	test/__snapshots__/TickMath.spec.ts.snap	85	snapshot	TickMath #getSqrtRatioAtTick tick 3000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1687	v3-core	test/__snapshots__/TickMath.spec.ts.snap	87	snapshot	TickMath #getSqrtRatioAtTick tick 4000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1688	v3-core	test/__snapshots__/TickMath.spec.ts.snap	89	snapshot	TickMath #getSqrtRatioAtTick tick 4000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1689	v3-core	test/__snapshots__/TickMath.spec.ts.snap	91	snapshot	TickMath #getSqrtRatioAtTick tick 5000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1690	v3-core	test/__snapshots__/TickMath.spec.ts.snap	93	snapshot	TickMath #getSqrtRatioAtTick tick 5000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1691	v3-core	test/__snapshots__/TickMath.spec.ts.snap	95	snapshot	TickMath #getSqrtRatioAtTick tick 50000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1692	v3-core	test/__snapshots__/TickMath.spec.ts.snap	97	snapshot	TickMath #getSqrtRatioAtTick tick 50000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1693	v3-core	test/__snapshots__/TickMath.spec.ts.snap	99	snapshot	TickMath #getSqrtRatioAtTick tick 150000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1694	v3-core	test/__snapshots__/TickMath.spec.ts.snap	101	snapshot	TickMath #getSqrtRatioAtTick tick 150000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1695	v3-core	test/__snapshots__/TickMath.spec.ts.snap	103	snapshot	TickMath #getSqrtRatioAtTick tick 250000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1696	v3-core	test/__snapshots__/TickMath.spec.ts.snap	105	snapshot	TickMath #getSqrtRatioAtTick tick 250000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1697	v3-core	test/__snapshots__/TickMath.spec.ts.snap	107	snapshot	TickMath #getSqrtRatioAtTick tick 500000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1698	v3-core	test/__snapshots__/TickMath.spec.ts.snap	109	snapshot	TickMath #getSqrtRatioAtTick tick 500000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1699	v3-core	test/__snapshots__/TickMath.spec.ts.snap	111	snapshot	TickMath #getSqrtRatioAtTick tick 738203 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1700	v3-core	test/__snapshots__/TickMath.spec.ts.snap	113	snapshot	TickMath #getSqrtRatioAtTick tick 738203 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_tick_result
+U1701	v3-core	test/__snapshots__/TickMath.spec.ts.snap	115	snapshot	TickMath #getTickAtSqrtRatio ratio 4295128739 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1702	v3-core	test/__snapshots__/TickMath.spec.ts.snap	117	snapshot	TickMath #getTickAtSqrtRatio ratio 4295128739 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1703	v3-core	test/__snapshots__/TickMath.spec.ts.snap	119	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1704	v3-core	test/__snapshots__/TickMath.spec.ts.snap	121	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1705	v3-core	test/__snapshots__/TickMath.spec.ts.snap	123	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1706	v3-core	test/__snapshots__/TickMath.spec.ts.snap	125	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1707	v3-core	test/__snapshots__/TickMath.spec.ts.snap	127	snapshot	TickMath #getTickAtSqrtRatio ratio 9903520314283042199192993792 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1708	v3-core	test/__snapshots__/TickMath.spec.ts.snap	129	snapshot	TickMath #getTickAtSqrtRatio ratio 9903520314283042199192993792 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1709	v3-core	test/__snapshots__/TickMath.spec.ts.snap	131	snapshot	TickMath #getTickAtSqrtRatio ratio 28011385487393069959365969113 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1710	v3-core	test/__snapshots__/TickMath.spec.ts.snap	133	snapshot	TickMath #getTickAtSqrtRatio ratio 28011385487393069959365969113 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1711	v3-core	test/__snapshots__/TickMath.spec.ts.snap	135	snapshot	TickMath #getTickAtSqrtRatio ratio 56022770974786139918731938227 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1712	v3-core	test/__snapshots__/TickMath.spec.ts.snap	137	snapshot	TickMath #getTickAtSqrtRatio ratio 56022770974786139918731938227 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1713	v3-core	test/__snapshots__/TickMath.spec.ts.snap	139	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1714	v3-core	test/__snapshots__/TickMath.spec.ts.snap	141	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1715	v3-core	test/__snapshots__/TickMath.spec.ts.snap	143	snapshot	TickMath #getTickAtSqrtRatio ratio 112045541949572279837463876454 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1716	v3-core	test/__snapshots__/TickMath.spec.ts.snap	145	snapshot	TickMath #getTickAtSqrtRatio ratio 112045541949572279837463876454 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1717	v3-core	test/__snapshots__/TickMath.spec.ts.snap	147	snapshot	TickMath #getTickAtSqrtRatio ratio 224091083899144559674927752909 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1718	v3-core	test/__snapshots__/TickMath.spec.ts.snap	149	snapshot	TickMath #getTickAtSqrtRatio ratio 224091083899144559674927752909 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1719	v3-core	test/__snapshots__/TickMath.spec.ts.snap	151	snapshot	TickMath #getTickAtSqrtRatio ratio 633825300114114700748351602688 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1720	v3-core	test/__snapshots__/TickMath.spec.ts.snap	153	snapshot	TickMath #getTickAtSqrtRatio ratio 633825300114114700748351602688 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1721	v3-core	test/__snapshots__/TickMath.spec.ts.snap	155	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1722	v3-core	test/__snapshots__/TickMath.spec.ts.snap	157	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1723	v3-core	test/__snapshots__/TickMath.spec.ts.snap	159	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000000 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1724	v3-core	test/__snapshots__/TickMath.spec.ts.snap	161	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
+U1725	v3-core	test/__snapshots__/TickMath.spec.ts.snap	163	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U1726	v3-core	test/__snapshots__/TickMath.spec.ts.snap	165	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
 U1727	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	3	snapshot	UniswapV3Factory #createPool gas 1	ops	TODO
 U1728	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	5	snapshot	UniswapV3Factory factory bytecode size 1	ops	TODO
 U1729	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	7	snapshot	UniswapV3Factory pool bytecode size 1	ops	TODO
@@ -2109,26 +2109,26 @@ U2105	v3-periphery	test/Base64.spec.ts	56	max size string (24kB)	correctness	na	
 U2106	v3-periphery	test/Base64.spec.ts	59	max size string (24kB)	gas cost	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2107	v3-periphery	test/Base64.spec.ts	64		tiny fuzzing	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2108	v3-periphery	test/CallbackValidation.spec.ts	49		reverts when called from an address other than the associated UniswapV3Pool	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2109	v3-periphery	test/LiquidityAmounts.spec.ts	17	#getLiquidityForAmount0	gas	math	TODO
-U2110	v3-periphery	test/LiquidityAmounts.spec.ts	25	#getLiquidityForAmount1	gas	math	TODO
-U2111	v3-periphery	test/LiquidityAmounts.spec.ts	33	#getLiquidityForAmounts	amounts for price inside	math	TODO
-U2112	v3-periphery	test/LiquidityAmounts.spec.ts	47		amounts for price below	math	TODO
-U2113	v3-periphery	test/LiquidityAmounts.spec.ts	61		amounts for price above	math	TODO
-U2114	v3-periphery	test/LiquidityAmounts.spec.ts	75		amounts for price equal to lower boundary	math	TODO
-U2115	v3-periphery	test/LiquidityAmounts.spec.ts	89		amounts for price equal to upper boundary	math	TODO
-U2116	v3-periphery	test/LiquidityAmounts.spec.ts	103		gas for price below	math	TODO
-U2117	v3-periphery	test/LiquidityAmounts.spec.ts	111		gas for price above	math	TODO
-U2118	v3-periphery	test/LiquidityAmounts.spec.ts	119		gas for price inside	math	TODO
-U2119	v3-periphery	test/LiquidityAmounts.spec.ts	130	#getAmount0ForLiquidity	gas	math	TODO
-U2120	v3-periphery	test/LiquidityAmounts.spec.ts	138	#getLiquidityForAmount1	gas	math	TODO
-U2121	v3-periphery	test/LiquidityAmounts.spec.ts	146	#getAmountsForLiquidity	amounts for price inside	math	TODO
-U2122	v3-periphery	test/LiquidityAmounts.spec.ts	160		amounts for price below	math	TODO
-U2123	v3-periphery	test/LiquidityAmounts.spec.ts	174		amounts for price above	math	TODO
-U2124	v3-periphery	test/LiquidityAmounts.spec.ts	188		amounts for price on lower boundary	math	TODO
-U2125	v3-periphery	test/LiquidityAmounts.spec.ts	202		amounts for price on upper boundary	math	TODO
-U2126	v3-periphery	test/LiquidityAmounts.spec.ts	216		gas for price below	math	TODO
-U2127	v3-periphery	test/LiquidityAmounts.spec.ts	224		gas for price above	math	TODO
-U2128	v3-periphery	test/LiquidityAmounts.spec.ts	232		gas for price inside	math	TODO
+U2109	v3-periphery	test/LiquidityAmounts.spec.ts	17	#getLiquidityForAmount0	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2110	v3-periphery	test/LiquidityAmounts.spec.ts	25	#getLiquidityForAmount1	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2111	v3-periphery	test/LiquidityAmounts.spec.ts	33	#getLiquidityForAmounts	amounts for price inside	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_liquidity_for_amounts_amounts_for_price_inside
+U2112	v3-periphery	test/LiquidityAmounts.spec.ts	47		amounts for price below	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_liquidity_for_amounts_amounts_for_price_below
+U2113	v3-periphery	test/LiquidityAmounts.spec.ts	61		amounts for price above	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_liquidity_for_amounts_amounts_for_price_above
+U2114	v3-periphery	test/LiquidityAmounts.spec.ts	75		amounts for price equal to lower boundary	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_liquidity_for_amounts_amounts_for_price_equal_to_lower_boundary
+U2115	v3-periphery	test/LiquidityAmounts.spec.ts	89		amounts for price equal to upper boundary	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_liquidity_for_amounts_amounts_for_price_equal_to_upper_boundary
+U2116	v3-periphery	test/LiquidityAmounts.spec.ts	103		gas for price below	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2117	v3-periphery	test/LiquidityAmounts.spec.ts	111		gas for price above	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2118	v3-periphery	test/LiquidityAmounts.spec.ts	119		gas for price inside	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2119	v3-periphery	test/LiquidityAmounts.spec.ts	130	#getAmount0ForLiquidity	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2120	v3-periphery	test/LiquidityAmounts.spec.ts	138	#getLiquidityForAmount1	gas	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2121	v3-periphery	test/LiquidityAmounts.spec.ts	146	#getAmountsForLiquidity	amounts for price inside	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_amounts_for_liquidity_amounts_for_price_inside
+U2122	v3-periphery	test/LiquidityAmounts.spec.ts	160		amounts for price below	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_amounts_for_liquidity_amounts_for_price_below
+U2123	v3-periphery	test/LiquidityAmounts.spec.ts	174		amounts for price above	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_amounts_for_liquidity_amounts_for_price_above
+U2124	v3-periphery	test/LiquidityAmounts.spec.ts	188		amounts for price on lower boundary	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_amounts_for_liquidity_amounts_for_price_on_lower_boundary
+U2125	v3-periphery	test/LiquidityAmounts.spec.ts	202		amounts for price on upper boundary	math	rust:backend/canisters/swapic_dex/core/src/math/liquidity_amounts/tests.rs::v3_get_amounts_for_liquidity_amounts_for_price_on_upper_boundary
+U2126	v3-periphery	test/LiquidityAmounts.spec.ts	216		gas for price below	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2127	v3-periphery	test/LiquidityAmounts.spec.ts	224		gas for price above	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2128	v3-periphery	test/LiquidityAmounts.spec.ts	232		gas for price inside	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U2129	v3-periphery	test/Multicall.spec.ts	22		revert messages are returned	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2130	v3-periphery	test/Multicall.spec.ts	28		return data is properly encoded	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2131	v3-periphery	test/Multicall.spec.ts	40	context is preserved	msg.value	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
@@ -2491,16 +2491,16 @@ U2487	v3-periphery	test/__snapshots__/Base64.spec.ts.snap	26	snapshot	Base64 #en
 U2488	v3-periphery	test/__snapshots__/Base64.spec.ts.snap	28	snapshot	Base64 #encode gas cost of encode(this is a very long string that should cost a lot of gas to encode :)) 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2489	v3-periphery	test/__snapshots__/Base64.spec.ts.snap	30	snapshot	Base64 #encode gas cost of encode(😀) 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2490	v3-periphery	test/__snapshots__/Base64.spec.ts.snap	32	snapshot	Base64 #encode max size string (24kB) gas cost 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
-U2491	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	3	snapshot	LiquidityAmounts #getAmount0ForLiquidity gas 1	math	TODO
-U2492	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	5	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price above 1	math	TODO
-U2493	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	7	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price below 1	math	TODO
-U2494	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	9	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price inside 1	math	TODO
-U2495	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	11	snapshot	LiquidityAmounts #getLiquidityForAmount0 gas 1	math	TODO
-U2496	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	13	snapshot	LiquidityAmounts #getLiquidityForAmount1 gas 1	math	TODO
-U2497	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	15	snapshot	LiquidityAmounts #getLiquidityForAmount1 gas 2	math	TODO
-U2498	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	17	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price above 1	math	TODO
-U2499	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	19	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price below 1	math	TODO
-U2500	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	21	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price inside 1	math	TODO
+U2491	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	3	snapshot	LiquidityAmounts #getAmount0ForLiquidity gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2492	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	5	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price above 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2493	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	7	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price below 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2494	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	9	snapshot	LiquidityAmounts #getAmountsForLiquidity gas for price inside 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2495	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	11	snapshot	LiquidityAmounts #getLiquidityForAmount0 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2496	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	13	snapshot	LiquidityAmounts #getLiquidityForAmount1 gas 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2497	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	15	snapshot	LiquidityAmounts #getLiquidityForAmount1 gas 2	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2498	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	17	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price above 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2499	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	19	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price below 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
+U2500	v3-periphery	test/__snapshots__/LiquidityAmounts.spec.ts.snap	21	snapshot	LiquidityAmounts #getLiquidityForAmounts gas for price inside 1	math	na:EVM gas measurement; EVM gas costs do not apply on the IC
 U2501	v3-periphery	test/__snapshots__/Multicall.spec.ts.snap	3	snapshot	Multicall gas cost of pay w/ multicall 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2502	v3-periphery	test/__snapshots__/Multicall.spec.ts.snap	5	snapshot	Multicall gas cost of pay w/o multicall 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2503	v3-periphery	test/__snapshots__/NFTDescriptor.spec.ts.snap	3	snapshot	NFTDescriptor #constructTokenURI gas 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
@@ -2581,11 +2581,11 @@ U2577	v3-periphery	test/__snapshots__/SwapRouter.spec.ts.snap	3	snapshot	SwapRou
 U2578	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	3	snapshot	TickLens #getPopulatedTicksInWord fully populated ticks 1	impl	TODO
 U2579	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	5	snapshot	TickLens #getPopulatedTicksInWord gas for single populated tick 1	impl	TODO
 U2580	v3-periphery	test/__snapshots__/V3Migrator.spec.ts.snap	3	snapshot	V3Migrator #migrate gas 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2581	v3-core	contracts/test/BitMathEchidnaTest.sol	7	echidna	mostSignificantBitInvariant	math	TODO
-U2582	v3-core	contracts/test/BitMathEchidnaTest.sol	13	echidna	leastSignificantBitInvariant	math	TODO
-U2583	v3-core	contracts/test/FullMathEchidnaTest.sol	7	echidna	checkMulDivRounding	math	TODO
-U2584	v3-core	contracts/test/FullMathEchidnaTest.sol	24	echidna	checkMulDiv	math	TODO
-U2585	v3-core	contracts/test/FullMathEchidnaTest.sol	46	echidna	checkMulDivRoundingUp	math	TODO
+U2581	v3-core	contracts/test/BitMathEchidnaTest.sol	7	echidna	mostSignificantBitInvariant	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::echidna_most_significant_bit_invariant
+U2582	v3-core	contracts/test/BitMathEchidnaTest.sol	13	echidna	leastSignificantBitInvariant	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::echidna_least_significant_bit_invariant
+U2583	v3-core	contracts/test/FullMathEchidnaTest.sol	7	echidna	checkMulDivRounding	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::echidna_check_mul_div_rounding
+U2584	v3-core	contracts/test/FullMathEchidnaTest.sol	24	echidna	checkMulDiv	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::echidna_check_mul_div
+U2585	v3-core	contracts/test/FullMathEchidnaTest.sol	46	echidna	checkMulDivRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/full_math/tests.rs::echidna_check_mul_div_rounding_up
 U2586	v3-core	contracts/test/LowGasSafeMathEchidnaTest.sol	7	echidna	checkAdd	na	na:EVM gas-saving checked arithmetic; Rust uses checked_* operations, covered by the clippy arithmetic lint
 U2587	v3-core	contracts/test/LowGasSafeMathEchidnaTest.sol	13	echidna	checkSub	na	na:EVM gas-saving checked arithmetic; Rust uses checked_* operations, covered by the clippy arithmetic lint
 U2588	v3-core	contracts/test/LowGasSafeMathEchidnaTest.sol	19	echidna	checkMul	na	na:EVM gas-saving checked arithmetic; Rust uses checked_* operations, covered by the clippy arithmetic lint
@@ -2603,27 +2603,27 @@ U2599	v3-core	contracts/test/OracleEchidnaTest.sol	82	echidna	echidna_cardinalit
 U2600	v3-core	contracts/test/OracleEchidnaTest.sol	86	echidna	echidna_canAlwaysObserve0IfInitialized	na	na:oracle observations are a non-goal (no on-chain price oracle)
 U2601	v3-core	contracts/test/OracleEchidnaTest.sol	96	echidna	checkTwoAdjacentObservationsTickCumulativeModTimeElapsedAlways0	na	na:oracle observations are a non-goal (no on-chain price oracle)
 U2602	v3-core	contracts/test/OracleEchidnaTest.sol	113	echidna	checkTimeWeightedAveragesAlwaysFitsType	na	na:oracle observations are a non-goal (no on-chain price oracle)
-U2603	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	9	echidna	mulDivRoundingUpInvariants	math	TODO
-U2604	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	26	echidna	getNextSqrtPriceFromInputInvariants	math	TODO
-U2605	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	43	echidna	getNextSqrtPriceFromOutputInvariants	math	TODO
-U2606	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	61	echidna	getNextSqrtPriceFromAmount0RoundingUpInvariants	math	TODO
-U2607	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	82	echidna	getNextSqrtPriceFromAmount1RoundingDownInvariants	math	TODO
-U2608	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	103	echidna	getAmount0DeltaInvariants	math	TODO
-U2609	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	123	echidna	getAmount0DeltaEquivalency	math	TODO
-U2610	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	146	echidna	getAmount1DeltaInvariants	math	TODO
-U2611	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	164	echidna	getAmount0DeltaSignedInvariants	math	TODO
-U2612	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	180	echidna	getAmount1DeltaSignedInvariants	math	TODO
-U2613	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	196	echidna	getOutOfRangeMintInvariants	math	TODO
-U2614	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	216	echidna	getInRangeMintInvariants	math	TODO
-U2615	v3-core	contracts/test/SwapMathEchidnaTest.sol	7	echidna	checkComputeSwapStepInvariants	math	TODO
-U2616	v3-core	contracts/test/TickBitmapEchidnaTest.sol	12	echidna	isInitialized	math	TODO
-U2617	v3-core	contracts/test/TickBitmapEchidnaTest.sol	17	echidna	flipTick	math	TODO
-U2618	v3-core	contracts/test/TickBitmapEchidnaTest.sol	23	echidna	checkNextInitializedTickWithinOneWordInvariants	math	TODO
+U2603	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	9	echidna	mulDivRoundingUpInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_mul_div_rounding_up_invariants
+U2604	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	26	echidna	getNextSqrtPriceFromInputInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_next_sqrt_price_from_input_invariants
+U2605	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	43	echidna	getNextSqrtPriceFromOutputInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_next_sqrt_price_from_output_invariants
+U2606	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	61	echidna	getNextSqrtPriceFromAmount0RoundingUpInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_next_sqrt_price_from_amount0_rounding_up_invariants
+U2607	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	82	echidna	getNextSqrtPriceFromAmount1RoundingDownInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_next_sqrt_price_from_amount1_rounding_down_invariants
+U2608	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	103	echidna	getAmount0DeltaInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_amount0_delta_invariants
+U2609	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	123	echidna	getAmount0DeltaEquivalency	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_amount0_delta_equivalency
+U2610	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	146	echidna	getAmount1DeltaInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_amount1_delta_invariants
+U2611	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	164	echidna	getAmount0DeltaSignedInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_amount0_delta_signed_invariants
+U2612	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	180	echidna	getAmount1DeltaSignedInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_amount1_delta_signed_invariants
+U2613	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	196	echidna	getOutOfRangeMintInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_out_of_range_mint_invariants
+U2614	v3-core	contracts/test/SqrtPriceMathEchidnaTest.sol	216	echidna	getInRangeMintInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::echidna_get_in_range_mint_invariants
+U2615	v3-core	contracts/test/SwapMathEchidnaTest.sol	7	echidna	checkComputeSwapStepInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::echidna_check_compute_swap_step_invariants
+U2616	v3-core	contracts/test/TickBitmapEchidnaTest.sol	12	echidna	isInitialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_is_initialized
+U2617	v3-core	contracts/test/TickBitmapEchidnaTest.sol	17	echidna	flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_flip_tick
+U2618	v3-core	contracts/test/TickBitmapEchidnaTest.sol	23	echidna	checkNextInitializedTickWithinOneWordInvariants	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_check_next_initialized_tick_within_one_word_invariants
 U2619	v3-core	contracts/test/TickEchidnaTest.sol	7	echidna	checkTickSpacingToParametersInvariants	pool	TODO
-U2620	v3-core	contracts/test/TickMathEchidnaTest.sol	8	echidna	checkGetSqrtRatioAtTickInvariants	math	TODO
-U2621	v3-core	contracts/test/TickMathEchidnaTest.sol	16	echidna	checkGetTickAtSqrtRatioInvariants	math	TODO
+U2620	v3-core	contracts/test/TickMathEchidnaTest.sol	8	echidna	checkGetSqrtRatioAtTickInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::echidna_check_get_sqrt_ratio_at_tick_invariants
+U2621	v3-core	contracts/test/TickMathEchidnaTest.sol	16	echidna	checkGetTickAtSqrtRatioInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::echidna_check_get_tick_at_sqrt_ratio_invariants
 U2622	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	25	echidna	increaseFeeGrowthGlobal0X128	pool	TODO
 U2623	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	31	echidna	increaseFeeGrowthGlobal1X128	pool	TODO
 U2624	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	37	echidna	setPosition	pool	TODO
 U2625	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	96	echidna	moveToTick	pool	TODO
-U2626	v3-core	contracts/test/UnsafeMathEchidnaTest.sol	7	echidna	checkDivRoundingUp	math	TODO
+U2626	v3-core	contracts/test/UnsafeMathEchidnaTest.sol	7	echidna	checkDivRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::echidna_check_div_rounding_up
