@@ -55,14 +55,28 @@ pub fn account(index: u8) -> Account {
     Account::new(Principal::from_slice(&[0x10, index]), None)
 }
 
-/// v3's `encodePriceSqrt(reserve1, reserve0)`: `floor(sqrt(reserve1 / reserve0) * 2^96)`.
+/// v3's `encodePriceSqrt(reserve1, reserve0)`, as its tests compute it with bignumber.js at
+/// 40 decimal places: the quotient and its square root are each rounded half up to 40 places,
+/// then multiplied by 2^96 and rounded down. Far from 1 the rounding shows: (1, 2^127) gives
+/// 6085630636 where `sqrt(1 / 2^127) * 2^96` is 6074000999.
 pub fn encode_price_sqrt(reserve1: u128, reserve0: u128) -> U256 {
     encode_price_sqrt_wide(U256::from(reserve1), U256::from(reserve0))
 }
 
 pub fn encode_price_sqrt_wide(reserve1: U256, reserve0: U256) -> U256 {
-    let ratio: U512 = (U512::from(reserve1) << 192) / U512::from(reserve0);
-    isqrt(ratio).to::<U256>()
+    let scale = U512::from(10).pow(U512::from(40));
+    let (reserve1, reserve0) = (U512::from(reserve1), U512::from(reserve0));
+    let two = U512::from(2);
+    let quotient = (reserve1 * scale * two + reserve0) / (reserve0 * two);
+    let square = quotient * scale;
+    let floor = isqrt(square);
+    let root = if square - floor * floor > floor {
+        floor + U512::ONE
+    } else {
+        floor
+    };
+    let price: U512 = (root << 96) / scale;
+    price.to::<U256>()
 }
 
 /// `floor(sqrt(value))`, by Newton's method from above.
