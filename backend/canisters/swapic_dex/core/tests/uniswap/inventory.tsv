@@ -1368,30 +1368,30 @@ U1364	v3-core	test/TickMath.spec.ts	144	ratio ${ratio}	is at most off by 1	math	
 U1365	v3-core	test/TickMath.spec.ts	150	ratio ${ratio}	ratio is between the tick and tick+1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_is_between_the_tick_and_tick_plus_1
 U1366	v3-core	test/TickMath.spec.ts	157	ratio ${ratio}	result	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
 U1367	v3-core	test/TickMath.spec.ts	160	ratio ${ratio}	gas	math	rust:backend/canisters/swapic_dex/core/tests/math_fixtures.rs::v3_get_tick_at_sqrt_ratio_gas
-U1368	v3-core	test/UniswapV3Factory.spec.ts	40		owner is deployer	ops	TODO
-U1369	v3-core	test/UniswapV3Factory.spec.ts	44		factory bytecode size	ops	TODO
-U1370	v3-core	test/UniswapV3Factory.spec.ts	48		pool bytecode size	ops	TODO
-U1371	v3-core	test/UniswapV3Factory.spec.ts	54		initial enabled fee amounts	ops	TODO
-U1372	v3-core	test/UniswapV3Factory.spec.ts	87	#createPool	succeeds for low fee pool	ops	TODO
-U1373	v3-core	test/UniswapV3Factory.spec.ts	91		succeeds for medium fee pool	ops	TODO
-U1374	v3-core	test/UniswapV3Factory.spec.ts	94		succeeds for high fee pool	ops	TODO
-U1375	v3-core	test/UniswapV3Factory.spec.ts	98		succeeds if tokens are passed in reverse	ops	TODO
-U1376	v3-core	test/UniswapV3Factory.spec.ts	102		fails if token a == token b	ops	TODO
-U1377	v3-core	test/UniswapV3Factory.spec.ts	106		fails if token a is 0 or token b is 0	ops	TODO
-U1378	v3-core	test/UniswapV3Factory.spec.ts	114		fails if fee amount is not enabled	ops	TODO
-U1379	v3-core	test/UniswapV3Factory.spec.ts	118		gas	ops	TODO
-U1380	v3-core	test/UniswapV3Factory.spec.ts	124	#setOwner	fails if caller is not owner	ops	TODO
-U1381	v3-core	test/UniswapV3Factory.spec.ts	128		updates owner	ops	TODO
-U1382	v3-core	test/UniswapV3Factory.spec.ts	133		emits event	ops	TODO
-U1383	v3-core	test/UniswapV3Factory.spec.ts	139		cannot be called by original owner	ops	TODO
+U1368	v3-core	test/UniswapV3Factory.spec.ts	40		owner is deployer	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
+U1369	v3-core	test/UniswapV3Factory.spec.ts	44		factory bytecode size	ops	na:EVM bytecode size and init code hash; a canister has neither
+U1370	v3-core	test/UniswapV3Factory.spec.ts	48		pool bytecode size	ops	na:EVM bytecode size and init code hash; a canister has neither
+U1371	v3-core	test/UniswapV3Factory.spec.ts	54		initial enabled fee amounts	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::initial_enabled_fee_amounts
+U1372	v3-core	test/UniswapV3Factory.spec.ts	87	#createPool	succeeds for low fee pool	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_succeeds_for_low_fee_pool
+U1373	v3-core	test/UniswapV3Factory.spec.ts	91		succeeds for medium fee pool	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_succeeds_for_medium_fee_pool
+U1374	v3-core	test/UniswapV3Factory.spec.ts	94		succeeds for high fee pool	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_succeeds_for_high_fee_pool
+U1375	v3-core	test/UniswapV3Factory.spec.ts	98		succeeds if tokens are passed in reverse	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_refuses_tokens_passed_in_reverse
+U1376	v3-core	test/UniswapV3Factory.spec.ts	102		fails if token a == token b	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_fails_if_token_a_equals_token_b
+U1377	v3-core	test/UniswapV3Factory.spec.ts	106		fails if token a is 0 or token b is 0	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_fails_if_a_token_is_not_approved
+U1378	v3-core	test/UniswapV3Factory.spec.ts	114		fails if fee amount is not enabled	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_fails_if_fee_amount_is_not_enabled
+U1379	v3-core	test/UniswapV3Factory.spec.ts	118		gas	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_gas
+U1380	v3-core	test/UniswapV3Factory.spec.ts	124	#setOwner	fails if caller is not owner	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
+U1381	v3-core	test/UniswapV3Factory.spec.ts	128		updates owner	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
+U1382	v3-core	test/UniswapV3Factory.spec.ts	133		emits event	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
+U1383	v3-core	test/UniswapV3Factory.spec.ts	139		cannot be called by original owner	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
 U1384	v3-core	test/UniswapV3Factory.spec.ts	146	#enableFeeAmount	fails if caller is not owner	ops	TODO
-U1385	v3-core	test/UniswapV3Factory.spec.ts	149	#enableFeeAmount	fails if fee is too great	ops	TODO
-U1386	v3-core	test/UniswapV3Factory.spec.ts	152	#enableFeeAmount	fails if tick spacing is too small	ops	TODO
-U1387	v3-core	test/UniswapV3Factory.spec.ts	155	#enableFeeAmount	fails if tick spacing is too large	ops	TODO
+U1385	v3-core	test/UniswapV3Factory.spec.ts	149	#enableFeeAmount	fails if fee is too great	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::fee_must_be_below_one_million_pips
+U1386	v3-core	test/UniswapV3Factory.spec.ts	152	#enableFeeAmount	fails if tick spacing is too small	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::tick_spacing_must_be_1_to_16383
+U1387	v3-core	test/UniswapV3Factory.spec.ts	155	#enableFeeAmount	fails if tick spacing is too large	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::tick_spacing_must_be_1_to_16383
 U1388	v3-core	test/UniswapV3Factory.spec.ts	158	#enableFeeAmount	fails if already initialized	ops	TODO
-U1389	v3-core	test/UniswapV3Factory.spec.ts	162	#enableFeeAmount	sets the fee amount in the mapping	ops	TODO
+U1389	v3-core	test/UniswapV3Factory.spec.ts	162	#enableFeeAmount	sets the fee amount in the mapping	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::enable_fee_amount_enables_pool_creation
 U1390	v3-core	test/UniswapV3Factory.spec.ts	166	#enableFeeAmount	emits an event	ops	TODO
-U1391	v3-core	test/UniswapV3Factory.spec.ts	169	#enableFeeAmount	enables pool creation	ops	TODO
+U1391	v3-core	test/UniswapV3Factory.spec.ts	169	#enableFeeAmount	enables pool creation	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::enable_fee_amount_enables_pool_creation
 U1392	v3-core	test/UniswapV3Pool.arbitrage.spec.ts	185		not sandwiched	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::not_sandwiched
 U1393	v3-core	test/UniswapV3Pool.arbitrage.spec.ts	199		sandwiched with swap to execution price then mint max liquidity/target/burn max liquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::sandwiched_with_swap_to_execution_price_then_mint_max_liquidity_target_burn_max_liquidity
 U1394	v3-core	test/UniswapV3Pool.arbitrage.spec.ts	329		backrun to true price after swap only	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::backrun_to_true_price_after_swap_only
@@ -1587,8 +1587,8 @@ U1583	v3-core	test/UniswapV3Pool.spec.ts	2021		overpay one for zero and exact in
 U1584	v3-core	test/UniswapV3Pool.spec.ts	2026		underpay one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::underpay_one_for_zero_and_exact_out
 U1585	v3-core	test/UniswapV3Pool.spec.ts	2031		pay in the wrong token one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::pay_in_the_wrong_token_one_for_zero_and_exact_out
 U1586	v3-core	test/UniswapV3Pool.spec.ts	2036		overpay one for zero and exact out	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3.rs::overpay_one_for_zero_and_exact_out
-U1587	v3-core	test/UniswapV3Router.spec.ts	84		constructor initializes immutables	route	TODO
-U1588	v3-core	test/UniswapV3Router.spec.ts	108		multi-swap	route	TODO
+U1587	v3-core	test/UniswapV3Router.spec.ts	84		constructor initializes immutables	route	na:v3-core's test router contract; the core has no deployable router
+U1588	v3-core	test/UniswapV3Router.spec.ts	108		multi-swap	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::multi_swap
 U1589	v3-core	test/__snapshots__/BitMath.spec.ts.snap	3	snapshot	BitMath #leastSignificantBit gas cost of max uint128 1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_gas
 U1590	v3-core	test/__snapshots__/BitMath.spec.ts.snap	5	snapshot	BitMath #leastSignificantBit gas cost of max uint256 1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_gas
 U1591	v3-core	test/__snapshots__/BitMath.spec.ts.snap	7	snapshot	BitMath #leastSignificantBit gas cost of smaller number 1	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_least_significant_bit_gas
@@ -1727,9 +1727,9 @@ U1723	v3-core	test/__snapshots__/TickMath.spec.ts.snap	159	snapshot	TickMath #ge
 U1724	v3-core	test/__snapshots__/TickMath.spec.ts.snap	161	snapshot	TickMath #getTickAtSqrtRatio ratio 79228162514264337593543950336000000 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
 U1725	v3-core	test/__snapshots__/TickMath.spec.ts.snap	163	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 gas 1	math	rust:backend/canisters/swapic_dex/core/tests/math_fixtures.rs::v3_get_tick_at_sqrt_ratio_gas
 U1726	v3-core	test/__snapshots__/TickMath.spec.ts.snap	165	snapshot	TickMath #getTickAtSqrtRatio ratio 1461446703485210103287273052203988822378723970341 result 1	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::v3_ratio_result
-U1727	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	3	snapshot	UniswapV3Factory #createPool gas 1	ops	TODO
-U1728	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	5	snapshot	UniswapV3Factory factory bytecode size 1	ops	TODO
-U1729	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	7	snapshot	UniswapV3Factory pool bytecode size 1	ops	TODO
+U1727	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	3	snapshot	UniswapV3Factory #createPool gas 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_gas
+U1728	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	5	snapshot	UniswapV3Factory factory bytecode size 1	ops	na:EVM bytecode size and init code hash; a canister has neither
+U1729	v3-core	test/__snapshots__/UniswapV3Factory.spec.ts.snap	7	snapshot	UniswapV3Factory pool bytecode size 1	ops	na:EVM bytecode size and init code hash; a canister has neither
 U1730	v3-core	test/__snapshots__/UniswapV3Pool.arbitrage.spec.ts.snap	3	snapshot	UniswapV3Pool arbitrage tests protocol fee = 0; passive liquidity of 0.010000 exact input of 10e18 token0 with starting price of 1.0 and true price of 0.98 backrun to true price after swap only 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::backrun_to_true_price_after_swap_only
 U1731	v3-core	test/__snapshots__/UniswapV3Pool.arbitrage.spec.ts.snap	19	snapshot	UniswapV3Pool arbitrage tests protocol fee = 0; passive liquidity of 0.010000 exact input of 10e18 token0 with starting price of 1.0 and true price of 0.98 not sandwiched 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::not_sandwiched
 U1732	v3-core	test/__snapshots__/UniswapV3Pool.arbitrage.spec.ts.snap	28	snapshot	UniswapV3Pool arbitrage tests protocol fee = 0; passive liquidity of 0.010000 exact input of 10e18 token0 with starting price of 1.0 and true price of 0.98 sandwiched with swap to execution price then mint max liquidity/target/burn max liquidity 1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::sandwiched_with_swap_to_execution_price_then_mint_max_liquidity_target_burn_max_liquidity
@@ -2214,78 +2214,78 @@ U2210	v3-periphery	test/NFTDescriptor.spec.ts	830		matches the current snapshot	
 U2211	v3-periphery	test/NFTDescriptor.spec.ts	852		returns a valid SVG	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2212	v3-periphery	test/NFTDescriptor.spec.ts	874	#isRare	returns true sometimes	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2213	v3-periphery	test/NFTDescriptor.spec.ts	878		returns false sometimes	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
-U2214	v3-periphery	test/NonfungiblePositionManager.spec.ts	78		bytecode size	ops	TODO
-U2215	v3-periphery	test/NonfungiblePositionManager.spec.ts	83	#createAndInitializePoolIfNecessary	creates the pool at the expected address	ops	TODO
-U2216	v3-periphery	test/NonfungiblePositionManager.spec.ts	101		is payable	ops	TODO
-U2217	v3-periphery	test/NonfungiblePositionManager.spec.ts	111		works if pool is created but not initialized	ops	TODO
-U2218	v3-periphery	test/NonfungiblePositionManager.spec.ts	128		works if pool is created and initialized	ops	TODO
-U2219	v3-periphery	test/NonfungiblePositionManager.spec.ts	148		could theoretically use eth via multicall	ops	TODO
-U2220	v3-periphery	test/NonfungiblePositionManager.spec.ts	159		gas	ops	TODO
-U2221	v3-periphery	test/NonfungiblePositionManager.spec.ts	172	#mint	fails if pool does not exist	ops	TODO
-U2222	v3-periphery	test/NonfungiblePositionManager.spec.ts	190		fails if cannot transfer	ops	TODO
-U2223	v3-periphery	test/NonfungiblePositionManager.spec.ts	215		creates a token	ops	TODO
-U2224	v3-periphery	test/NonfungiblePositionManager.spec.ts	262		can use eth via multicall	ops	TODO
-U2225	v3-periphery	test/NonfungiblePositionManager.spec.ts	302		emits an event	ops	TODO
-U2226	v3-periphery	test/NonfungiblePositionManager.spec.ts	304		gas first mint for pool	ops	TODO
-U2227	v3-periphery	test/NonfungiblePositionManager.spec.ts	329		gas first mint for pool using eth with zero refund	ops	TODO
-U2228	v3-periphery	test/NonfungiblePositionManager.spec.ts	363		gas first mint for pool using eth with non-zero refund	ops	TODO
-U2229	v3-periphery	test/NonfungiblePositionManager.spec.ts	397		gas mint on same ticks	ops	TODO
-U2230	v3-periphery	test/NonfungiblePositionManager.spec.ts	436		gas mint for same pool, different ticks	ops	TODO
-U2231	v3-periphery	test/NonfungiblePositionManager.spec.ts	501		increases position liquidity	ops	TODO
-U2232	v3-periphery	test/NonfungiblePositionManager.spec.ts	514		emits an event	ops	TODO
-U2233	v3-periphery	test/NonfungiblePositionManager.spec.ts	516		can be paid with ETH	ops	TODO
-U2234	v3-periphery	test/NonfungiblePositionManager.spec.ts	559		gas	ops	TODO
-U2235	v3-periphery	test/NonfungiblePositionManager.spec.ts	598		emits an event	ops	TODO
-U2236	v3-periphery	test/NonfungiblePositionManager.spec.ts	600		fails if past deadline	ops	TODO
-U2237	v3-periphery	test/NonfungiblePositionManager.spec.ts	607		cannot be called by other addresses	ops	TODO
-U2238	v3-periphery	test/NonfungiblePositionManager.spec.ts	613		decreases position liquidity	ops	TODO
-U2239	v3-periphery	test/NonfungiblePositionManager.spec.ts	619		is payable	ops	TODO
-U2240	v3-periphery	test/NonfungiblePositionManager.spec.ts	625		accounts for tokens owed	ops	TODO
-U2241	v3-periphery	test/NonfungiblePositionManager.spec.ts	632		can decrease for all the liquidity	ops	TODO
-U2242	v3-periphery	test/NonfungiblePositionManager.spec.ts	638		cannot decrease for more than all the liquidity	ops	TODO
-U2243	v3-periphery	test/NonfungiblePositionManager.spec.ts	644		cannot decrease for more than the liquidity of the nft position	ops	TODO
-U2244	v3-periphery	test/NonfungiblePositionManager.spec.ts	663		gas partial decrease	ops	TODO
-U2245	v3-periphery	test/NonfungiblePositionManager.spec.ts	669		gas complete decrease	ops	TODO
-U2246	v3-periphery	test/NonfungiblePositionManager.spec.ts	701		emits an event	ops	TODO
-U2247	v3-periphery	test/NonfungiblePositionManager.spec.ts	703		cannot be called by other addresses	ops	TODO
-U2248	v3-periphery	test/NonfungiblePositionManager.spec.ts	714		cannot be called with 0 for both amounts	ops	TODO
-U2249	v3-periphery	test/NonfungiblePositionManager.spec.ts	725		no op if no tokens are owed	ops	TODO
-U2250	v3-periphery	test/NonfungiblePositionManager.spec.ts	738		transfers tokens owed from burn	ops	TODO
-U2251	v3-periphery	test/NonfungiblePositionManager.spec.ts	755		gas transfers both	ops	TODO
-U2252	v3-periphery	test/NonfungiblePositionManager.spec.ts	767		gas transfers token0 only	ops	TODO
-U2253	v3-periphery	test/NonfungiblePositionManager.spec.ts	779		gas transfers token1 only	ops	TODO
-U2254	v3-periphery	test/NonfungiblePositionManager.spec.ts	817		emits an event	ops	TODO
-U2255	v3-periphery	test/NonfungiblePositionManager.spec.ts	819		cannot be called by other addresses	ops	TODO
-U2256	v3-periphery	test/NonfungiblePositionManager.spec.ts	823		cannot be called while there is still liquidity	ops	TODO
-U2257	v3-periphery	test/NonfungiblePositionManager.spec.ts	827		cannot be called while there is still partial liquidity	ops	TODO
-U2258	v3-periphery	test/NonfungiblePositionManager.spec.ts	832		cannot be called while there is still tokens owed	ops	TODO
-U2259	v3-periphery	test/NonfungiblePositionManager.spec.ts	837		deletes the token	ops	TODO
-U2260	v3-periphery	test/NonfungiblePositionManager.spec.ts	849		gas	ops	TODO
-U2261	v3-periphery	test/NonfungiblePositionManager.spec.ts	886		can only be called by authorized or owner	ops	TODO
-U2262	v3-periphery	test/NonfungiblePositionManager.spec.ts	892		changes the owner	ops	TODO
-U2263	v3-periphery	test/NonfungiblePositionManager.spec.ts	897		removes existing approval	ops	TODO
-U2264	v3-periphery	test/NonfungiblePositionManager.spec.ts	904		gas	ops	TODO
-U2265	v3-periphery	test/NonfungiblePositionManager.spec.ts	908		gas comes from approved	ops	TODO
-U2266	v3-periphery	test/NonfungiblePositionManager.spec.ts	915	#permit	emits an event	ops	TODO
-U2267	v3-periphery	test/NonfungiblePositionManager.spec.ts	942		changes the operator of the position and increments the nonce	ops	TODO
-U2268	v3-periphery	test/NonfungiblePositionManager.spec.ts	949		cannot be called twice with the same signature	ops	TODO
-U2269	v3-periphery	test/NonfungiblePositionManager.spec.ts	955		fails with invalid signature	ops	TODO
-U2270	v3-periphery	test/NonfungiblePositionManager.spec.ts	960		fails with signature not from owner	ops	TODO
-U2271	v3-periphery	test/NonfungiblePositionManager.spec.ts	965		fails with expired signature	ops	TODO
-U2272	v3-periphery	test/NonfungiblePositionManager.spec.ts	971		gas	ops	TODO
-U2273	v3-periphery	test/NonfungiblePositionManager.spec.ts	1007		changes the operator of the position and increments the nonce	ops	TODO
-U2274	v3-periphery	test/NonfungiblePositionManager.spec.ts	1015		fails if owner contract is owned by different address	ops	TODO
-U2275	v3-periphery	test/NonfungiblePositionManager.spec.ts	1021		fails with signature not from owner	ops	TODO
-U2276	v3-periphery	test/NonfungiblePositionManager.spec.ts	1027		fails with expired signature	ops	TODO
-U2277	v3-periphery	test/NonfungiblePositionManager.spec.ts	1034		gas	ops	TODO
-U2278	v3-periphery	test/NonfungiblePositionManager.spec.ts	1098		executes all the actions	ops	TODO
-U2279	v3-periphery	test/NonfungiblePositionManager.spec.ts	1117		gas	ops	TODO
-U2280	v3-periphery	test/NonfungiblePositionManager.spec.ts	1156		reverts for invalid token id	ops	TODO
-U2281	v3-periphery	test/NonfungiblePositionManager.spec.ts	1160		returns a data URI with correct mime type	ops	TODO
-U2282	v3-periphery	test/NonfungiblePositionManager.spec.ts	1164		content is valid JSON and structure	ops	TODO
-U2283	v3-periphery	test/NonfungiblePositionManager.spec.ts	1223	10k of token0 fees collect	expected amounts	ops	TODO
-U2284	v3-periphery	test/NonfungiblePositionManager.spec.ts	1242		actually collected	ops	TODO
-U2285	v3-periphery	test/NonfungiblePositionManager.spec.ts	1276	#positions	gas	ops	TODO
+U2214	v3-periphery	test/NonfungiblePositionManager.spec.ts	78		bytecode size	ops	na:EVM bytecode size and init code hash; a canister has neither
+U2215	v3-periphery	test/NonfungiblePositionManager.spec.ts	83	#createAndInitializePoolIfNecessary	creates the pool at the expected address	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_succeeds_for_medium_fee_pool
+U2216	v3-periphery	test/NonfungiblePositionManager.spec.ts	101		is payable	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2217	v3-periphery	test/NonfungiblePositionManager.spec.ts	111		works if pool is created but not initialized	ops	na:a pool is created with its price; there is no uninitialized pool
+U2218	v3-periphery	test/NonfungiblePositionManager.spec.ts	128		works if pool is created and initialized	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_and_initialize_pool_refuses_an_existing_pool
+U2219	v3-periphery	test/NonfungiblePositionManager.spec.ts	148		could theoretically use eth via multicall	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2220	v3-periphery	test/NonfungiblePositionManager.spec.ts	159		gas	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_gas
+U2221	v3-periphery	test/NonfungiblePositionManager.spec.ts	172	#mint	fails if pool does not exist	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_fails_if_pool_does_not_exist
+U2222	v3-periphery	test/NonfungiblePositionManager.spec.ts	190		fails if cannot transfer	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_fails_if_cannot_transfer
+U2223	v3-periphery	test/NonfungiblePositionManager.spec.ts	215		creates a token	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
+U2224	v3-periphery	test/NonfungiblePositionManager.spec.ts	262		can use eth via multicall	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2225	v3-periphery	test/NonfungiblePositionManager.spec.ts	302		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
+U2226	v3-periphery	test/NonfungiblePositionManager.spec.ts	304		gas first mint for pool	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
+U2227	v3-periphery	test/NonfungiblePositionManager.spec.ts	329		gas first mint for pool using eth with zero refund	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2228	v3-periphery	test/NonfungiblePositionManager.spec.ts	363		gas first mint for pool using eth with non-zero refund	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2229	v3-periphery	test/NonfungiblePositionManager.spec.ts	397		gas mint on same ticks	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_on_same_ticks_and_for_same_pool_different_ticks
+U2230	v3-periphery	test/NonfungiblePositionManager.spec.ts	436		gas mint for same pool, different ticks	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_on_same_ticks_and_for_same_pool_different_ticks
+U2231	v3-periphery	test/NonfungiblePositionManager.spec.ts	501		increases position liquidity	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::increase_liquidity_increases_position_liquidity
+U2232	v3-periphery	test/NonfungiblePositionManager.spec.ts	514		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::increase_liquidity_increases_position_liquidity
+U2233	v3-periphery	test/NonfungiblePositionManager.spec.ts	516		can be paid with ETH	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2234	v3-periphery	test/NonfungiblePositionManager.spec.ts	559		gas	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::increase_liquidity_increases_position_liquidity
+U2235	v3-periphery	test/NonfungiblePositionManager.spec.ts	598		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_decreases_position_liquidity
+U2236	v3-periphery	test/NonfungiblePositionManager.spec.ts	600		fails if past deadline	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_fails_if_past_deadline
+U2237	v3-periphery	test/NonfungiblePositionManager.spec.ts	607		cannot be called by other addresses	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_cannot_be_called_by_other_addresses
+U2238	v3-periphery	test/NonfungiblePositionManager.spec.ts	613		decreases position liquidity	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_decreases_position_liquidity
+U2239	v3-periphery	test/NonfungiblePositionManager.spec.ts	619		is payable	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2240	v3-periphery	test/NonfungiblePositionManager.spec.ts	625		accounts for tokens owed	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_accounts_for_tokens_owed
+U2241	v3-periphery	test/NonfungiblePositionManager.spec.ts	632		can decrease for all the liquidity	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_can_decrease_for_all_the_liquidity
+U2242	v3-periphery	test/NonfungiblePositionManager.spec.ts	638		cannot decrease for more than all the liquidity	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_cannot_decrease_for_more_than_all_the_liquidity
+U2243	v3-periphery	test/NonfungiblePositionManager.spec.ts	644		cannot decrease for more than the liquidity of the nft position	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_cannot_decrease_for_more_than_the_liquidity_of_the_nft_position
+U2244	v3-periphery	test/NonfungiblePositionManager.spec.ts	663		gas partial decrease	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_decreases_position_liquidity
+U2245	v3-periphery	test/NonfungiblePositionManager.spec.ts	669		gas complete decrease	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_can_decrease_for_all_the_liquidity
+U2246	v3-periphery	test/NonfungiblePositionManager.spec.ts	701		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_no_op_if_no_tokens_are_owed
+U2247	v3-periphery	test/NonfungiblePositionManager.spec.ts	703		cannot be called by other addresses	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_cannot_be_called_by_other_addresses
+U2248	v3-periphery	test/NonfungiblePositionManager.spec.ts	714		cannot be called with 0 for both amounts	ops	na:collect has no maximum amounts; it pays every fee owed
+U2249	v3-periphery	test/NonfungiblePositionManager.spec.ts	725		no op if no tokens are owed	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_no_op_if_no_tokens_are_owed
+U2250	v3-periphery	test/NonfungiblePositionManager.spec.ts	738		transfers tokens owed from burn	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_transfers_tokens_owed_from_burn
+U2251	v3-periphery	test/NonfungiblePositionManager.spec.ts	755		gas transfers both	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_both
+U2252	v3-periphery	test/NonfungiblePositionManager.spec.ts	767		gas transfers token0 only	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_token0_only
+U2253	v3-periphery	test/NonfungiblePositionManager.spec.ts	779		gas transfers token1 only	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_token1_only
+U2254	v3-periphery	test/NonfungiblePositionManager.spec.ts	817		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::burn_deletes_the_token
+U2255	v3-periphery	test/NonfungiblePositionManager.spec.ts	819		cannot be called by other addresses	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_cannot_be_called_by_other_addresses
+U2256	v3-periphery	test/NonfungiblePositionManager.spec.ts	823		cannot be called while there is still liquidity	ops	na:a position is deleted when its last liquidity is removed, paying every fee; there is no separate burn
+U2257	v3-periphery	test/NonfungiblePositionManager.spec.ts	827		cannot be called while there is still partial liquidity	ops	na:a position is deleted when its last liquidity is removed, paying every fee; there is no separate burn
+U2258	v3-periphery	test/NonfungiblePositionManager.spec.ts	832		cannot be called while there is still tokens owed	ops	na:a position is deleted when its last liquidity is removed, paying every fee; there is no separate burn
+U2259	v3-periphery	test/NonfungiblePositionManager.spec.ts	837		deletes the token	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::burn_deletes_the_token
+U2260	v3-periphery	test/NonfungiblePositionManager.spec.ts	849		gas	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::burn_deletes_the_token
+U2261	v3-periphery	test/NonfungiblePositionManager.spec.ts	886		can only be called by authorized or owner	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2262	v3-periphery	test/NonfungiblePositionManager.spec.ts	892		changes the owner	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2263	v3-periphery	test/NonfungiblePositionManager.spec.ts	897		removes existing approval	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2264	v3-periphery	test/NonfungiblePositionManager.spec.ts	904		gas	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2265	v3-periphery	test/NonfungiblePositionManager.spec.ts	908		gas comes from approved	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2266	v3-periphery	test/NonfungiblePositionManager.spec.ts	915	#permit	emits an event	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2267	v3-periphery	test/NonfungiblePositionManager.spec.ts	942		changes the operator of the position and increments the nonce	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2268	v3-periphery	test/NonfungiblePositionManager.spec.ts	949		cannot be called twice with the same signature	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2269	v3-periphery	test/NonfungiblePositionManager.spec.ts	955		fails with invalid signature	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2270	v3-periphery	test/NonfungiblePositionManager.spec.ts	960		fails with signature not from owner	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2271	v3-periphery	test/NonfungiblePositionManager.spec.ts	965		fails with expired signature	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2272	v3-periphery	test/NonfungiblePositionManager.spec.ts	971		gas	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2273	v3-periphery	test/NonfungiblePositionManager.spec.ts	1007		changes the operator of the position and increments the nonce	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2274	v3-periphery	test/NonfungiblePositionManager.spec.ts	1015		fails if owner contract is owned by different address	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2275	v3-periphery	test/NonfungiblePositionManager.spec.ts	1021		fails with signature not from owner	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2276	v3-periphery	test/NonfungiblePositionManager.spec.ts	1027		fails with expired signature	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2277	v3-periphery	test/NonfungiblePositionManager.spec.ts	1034		gas	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2278	v3-periphery	test/NonfungiblePositionManager.spec.ts	1098		executes all the actions	ops	na:no multicall; every operation is one canister call
+U2279	v3-periphery	test/NonfungiblePositionManager.spec.ts	1117		gas	ops	na:no multicall; every operation is one canister call
+U2280	v3-periphery	test/NonfungiblePositionManager.spec.ts	1156		reverts for invalid token id	ops	na:no NFT metadata; positions are numbered rows
+U2281	v3-periphery	test/NonfungiblePositionManager.spec.ts	1160		returns a data URI with correct mime type	ops	na:no NFT metadata; positions are numbered rows
+U2282	v3-periphery	test/NonfungiblePositionManager.spec.ts	1164		content is valid JSON and structure	ops	na:no NFT metadata; positions are numbered rows
+U2283	v3-periphery	test/NonfungiblePositionManager.spec.ts	1223	10k of token0 fees collect	expected amounts	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::ten_k_of_token0_fees_collect_expected_amounts
+U2284	v3-periphery	test/NonfungiblePositionManager.spec.ts	1242		actually collected	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::ten_k_of_token0_fees_collect_actually_collected
+U2285	v3-periphery	test/NonfungiblePositionManager.spec.ts	1276	#positions	gas	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
 U2286	v3-periphery	test/NonfungibleTokenPositionDescriptor.spec.ts	63	#tokenRatioPriority	returns -100 for WETH9	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2287	v3-periphery	test/NonfungibleTokenPositionDescriptor.spec.ts	67		returns 200 for USDC	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2288	v3-periphery	test/NonfungibleTokenPositionDescriptor.spec.ts	71		returns 100 for DAI	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
@@ -2341,24 +2341,24 @@ U2337	v3-periphery	test/PoolAddress.spec.ts	34	#computeAddress	all arguments equ
 U2338	v3-periphery	test/PoolAddress.spec.ts	39		matches example from core repo	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2339	v3-periphery	test/PoolAddress.spec.ts	50		token argument order cannot be in reverse	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2340	v3-periphery	test/PoolAddress.spec.ts	61		gas cost	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2341	v3-periphery	test/PoolTicksCounter.spec.ts	32	[Tick Spacing: ${TICK_SPACING}]: tick after is bigger	same tick initialized	route	TODO
-U2342	v3-periphery	test/PoolTicksCounter.spec.ts	42		same tick not-initialized	route	TODO
-U2343	v3-periphery	test/PoolTicksCounter.spec.ts	52		same page	route	TODO
-U2344	v3-periphery	test/PoolTicksCounter.spec.ts	62		multiple pages	route	TODO
-U2345	v3-periphery	test/PoolTicksCounter.spec.ts	73		counts all ticks in a page except ending tick	route	TODO
-U2346	v3-periphery	test/PoolTicksCounter.spec.ts	84		counts ticks to left of start and right of end on same page	route	TODO
-U2347	v3-periphery	test/PoolTicksCounter.spec.ts	94		counts ticks to left of start and right of end across on multiple pages	route	TODO
-U2348	v3-periphery	test/PoolTicksCounter.spec.ts	105		counts ticks when before and after are initialized on same page	route	TODO
-U2349	v3-periphery	test/PoolTicksCounter.spec.ts	127		counts ticks when before and after are initialized on multiple page	route	TODO
-U2350	v3-periphery	test/PoolTicksCounter.spec.ts	150		counts ticks with lots of pages	route	TODO
-U2351	v3-periphery	test/PoolTicksCounter.spec.ts	167	[Tick Spacing: ${TICK_SPACING}]: tick after is smaller	same page	route	TODO
-U2352	v3-periphery	test/PoolTicksCounter.spec.ts	177		multiple pages	route	TODO
-U2353	v3-periphery	test/PoolTicksCounter.spec.ts	188		counts all ticks in a page	route	TODO
-U2354	v3-periphery	test/PoolTicksCounter.spec.ts	199		counts ticks to right of start and left of end on same page	route	TODO
-U2355	v3-periphery	test/PoolTicksCounter.spec.ts	209		counts ticks to right of start and left of end on multiple pages	route	TODO
-U2356	v3-periphery	test/PoolTicksCounter.spec.ts	220		counts ticks when before and after are initialized on same page	route	TODO
-U2357	v3-periphery	test/PoolTicksCounter.spec.ts	242		counts ticks when before and after are initialized on multiple page	route	TODO
-U2358	v3-periphery	test/PoolTicksCounter.spec.ts	265		counts ticks with lots of pages	route	TODO
+U2341	v3-periphery	test/PoolTicksCounter.spec.ts	32	[Tick Spacing: ${TICK_SPACING}]: tick after is bigger	same tick initialized	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2342	v3-periphery	test/PoolTicksCounter.spec.ts	42		same tick not-initialized	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2343	v3-periphery	test/PoolTicksCounter.spec.ts	52		same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2344	v3-periphery	test/PoolTicksCounter.spec.ts	62		multiple pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2345	v3-periphery	test/PoolTicksCounter.spec.ts	73		counts all ticks in a page except ending tick	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2346	v3-periphery	test/PoolTicksCounter.spec.ts	84		counts ticks to left of start and right of end on same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2347	v3-periphery	test/PoolTicksCounter.spec.ts	94		counts ticks to left of start and right of end across on multiple pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2348	v3-periphery	test/PoolTicksCounter.spec.ts	105		counts ticks when before and after are initialized on same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2349	v3-periphery	test/PoolTicksCounter.spec.ts	127		counts ticks when before and after are initialized on multiple page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2350	v3-periphery	test/PoolTicksCounter.spec.ts	150		counts ticks with lots of pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2351	v3-periphery	test/PoolTicksCounter.spec.ts	167	[Tick Spacing: ${TICK_SPACING}]: tick after is smaller	same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2352	v3-periphery	test/PoolTicksCounter.spec.ts	177		multiple pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2353	v3-periphery	test/PoolTicksCounter.spec.ts	188		counts all ticks in a page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2354	v3-periphery	test/PoolTicksCounter.spec.ts	199		counts ticks to right of start and left of end on same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2355	v3-periphery	test/PoolTicksCounter.spec.ts	209		counts ticks to right of start and left of end on multiple pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2356	v3-periphery	test/PoolTicksCounter.spec.ts	220		counts ticks when before and after are initialized on same page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2357	v3-periphery	test/PoolTicksCounter.spec.ts	242		counts ticks when before and after are initialized on multiple page	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
+U2358	v3-periphery	test/PoolTicksCounter.spec.ts	265		counts ticks with lots of pages	route	na:a quote reports the loop passes it took, not a count of initialized ticks crossed; there is no ticks counter
 U2359	v3-periphery	test/PositionValue.spec.ts	126		returns the correct amount	ops	TODO
 U2360	v3-periphery	test/PositionValue.spec.ts	135		gas	ops	TODO
 U2361	v3-periphery	test/PositionValue.spec.ts	148		returns the correct values when price is in the middle of the range	ops	TODO
@@ -2374,43 +2374,43 @@ U2370	v3-periphery	test/PositionValue.spec.ts	417		returns the correct amount of
 U2371	v3-periphery	test/PositionValue.spec.ts	430		gas	ops	TODO
 U2372	v3-periphery	test/PositionValue.spec.ts	473		returns the correct amount of fees	ops	TODO
 U2373	v3-periphery	test/PositionValue.spec.ts	485		gas	ops	TODO
-U2374	v3-periphery	test/Quoter.spec.ts	66	#quoteExactInput	0 -> 1	route	TODO
-U2375	v3-periphery	test/Quoter.spec.ts	75		1 -> 0	route	TODO
-U2376	v3-periphery	test/Quoter.spec.ts	84		0 -> 1 -> 2	route	TODO
-U2377	v3-periphery	test/Quoter.spec.ts	96		2 -> 1 -> 0	route	TODO
-U2378	v3-periphery	test/Quoter.spec.ts	107	#quoteExactInputSingle	0 -> 1	route	TODO
-U2379	v3-periphery	test/Quoter.spec.ts	120		1 -> 0	route	TODO
-U2380	v3-periphery	test/Quoter.spec.ts	135	#quoteExactOutput	0 -> 1	route	TODO
-U2381	v3-periphery	test/Quoter.spec.ts	144		1 -> 0	route	TODO
-U2382	v3-periphery	test/Quoter.spec.ts	153		0 -> 1 -> 2	route	TODO
-U2383	v3-periphery	test/Quoter.spec.ts	162		2 -> 1 -> 0	route	TODO
-U2384	v3-periphery	test/Quoter.spec.ts	176	#quoteExactOutputSingle	0 -> 1	route	TODO
-U2385	v3-periphery	test/Quoter.spec.ts	188		1 -> 0	route	TODO
-U2386	v3-periphery	test/QuoterV2.spec.ts	69	#quoteExactInput	0 -> 2 cross 2 tick	route	TODO
-U2387	v3-periphery	test/QuoterV2.spec.ts	87		0 -> 2 cross 2 tick where after is initialized	route	TODO
-U2388	v3-periphery	test/QuoterV2.spec.ts	108		0 -> 2 cross 1 tick	route	TODO
-U2389	v3-periphery	test/QuoterV2.spec.ts	126		0 -> 2 cross 0 tick, starting tick not initialized	route	TODO
-U2390	v3-periphery	test/QuoterV2.spec.ts	145		0 -> 2 cross 0 tick, starting tick initialized	route	TODO
-U2391	v3-periphery	test/QuoterV2.spec.ts	166		2 -> 0 cross 2	route	TODO
-U2392	v3-periphery	test/QuoterV2.spec.ts	185		2 -> 0 cross 2 where tick after is initialized	route	TODO
-U2393	v3-periphery	test/QuoterV2.spec.ts	206		2 -> 0 cross 0 tick, starting tick initialized	route	TODO
-U2394	v3-periphery	test/QuoterV2.spec.ts	228		2 -> 0 cross 0 tick, starting tick not initialized	route	TODO
-U2395	v3-periphery	test/QuoterV2.spec.ts	248		2 -> 1	route	TODO
-U2396	v3-periphery	test/QuoterV2.spec.ts	266		0 -> 2 -> 1	route	TODO
-U2397	v3-periphery	test/QuoterV2.spec.ts	288	#quoteExactInputSingle	0 -> 2	route	TODO
-U2398	v3-periphery	test/QuoterV2.spec.ts	309		2 -> 0	route	TODO
-U2399	v3-periphery	test/QuoterV2.spec.ts	332	#quoteExactOutput	0 -> 2 cross 2 tick	route	TODO
-U2400	v3-periphery	test/QuoterV2.spec.ts	352		0 -> 2 cross 2 where tick after is initialized	route	TODO
-U2401	v3-periphery	test/QuoterV2.spec.ts	373		0 -> 2 cross 1 tick	route	TODO
-U2402	v3-periphery	test/QuoterV2.spec.ts	393		0 -> 2 cross 0 tick starting tick initialized	route	TODO
-U2403	v3-periphery	test/QuoterV2.spec.ts	415		0 -> 2 cross 0 tick starting tick not initialized	route	TODO
-U2404	v3-periphery	test/QuoterV2.spec.ts	435		2 -> 0 cross 2 ticks	route	TODO
-U2405	v3-periphery	test/QuoterV2.spec.ts	454		2 -> 0 cross 2 where tick after is initialized	route	TODO
-U2406	v3-periphery	test/QuoterV2.spec.ts	475		2 -> 0 cross 1 tick	route	TODO
-U2407	v3-periphery	test/QuoterV2.spec.ts	494		2 -> 1	route	TODO
-U2408	v3-periphery	test/QuoterV2.spec.ts	512		0 -> 2 -> 1	route	TODO
-U2409	v3-periphery	test/QuoterV2.spec.ts	537	#quoteExactOutputSingle	0 -> 1	route	TODO
-U2410	v3-periphery	test/QuoterV2.spec.ts	557		1 -> 0	route	TODO
+U2374	v3-periphery	test/Quoter.spec.ts	66	#quoteExactInput	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_0_to_1
+U2375	v3-periphery	test/Quoter.spec.ts	75		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_1_to_0
+U2376	v3-periphery	test/Quoter.spec.ts	84		0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_0_to_1_to_2
+U2377	v3-periphery	test/Quoter.spec.ts	96		2 -> 1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_2_to_1_to_0
+U2378	v3-periphery	test/Quoter.spec.ts	107	#quoteExactInputSingle	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_single_0_to_1
+U2379	v3-periphery	test/Quoter.spec.ts	120		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_single_1_to_0
+U2380	v3-periphery	test/Quoter.spec.ts	135	#quoteExactOutput	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_0_to_1
+U2381	v3-periphery	test/Quoter.spec.ts	144		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_1_to_0
+U2382	v3-periphery	test/Quoter.spec.ts	153		0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_0_to_1_to_2
+U2383	v3-periphery	test/Quoter.spec.ts	162		2 -> 1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_2_to_1_to_0
+U2384	v3-periphery	test/Quoter.spec.ts	176	#quoteExactOutputSingle	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_single_0_to_1
+U2385	v3-periphery	test/Quoter.spec.ts	188		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_output_single_1_to_0
+U2386	v3-periphery	test/QuoterV2.spec.ts	69	#quoteExactInput	0 -> 2 cross 2 tick	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick
+U2387	v3-periphery	test/QuoterV2.spec.ts	87		0 -> 2 cross 2 tick where after is initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick_where_after_is_initialized
+U2388	v3-periphery	test/QuoterV2.spec.ts	108		0 -> 2 cross 1 tick	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_1_tick
+U2389	v3-periphery	test/QuoterV2.spec.ts	126		0 -> 2 cross 0 tick, starting tick not initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_not_initialized
+U2390	v3-periphery	test/QuoterV2.spec.ts	145		0 -> 2 cross 0 tick, starting tick initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_initialized
+U2391	v3-periphery	test/QuoterV2.spec.ts	166		2 -> 0 cross 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2
+U2392	v3-periphery	test/QuoterV2.spec.ts	185		2 -> 0 cross 2 where tick after is initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2_where_tick_after_is_initialized
+U2393	v3-periphery	test/QuoterV2.spec.ts	206		2 -> 0 cross 0 tick, starting tick initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_initialized
+U2394	v3-periphery	test/QuoterV2.spec.ts	228		2 -> 0 cross 0 tick, starting tick not initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_not_initialized
+U2395	v3-periphery	test/QuoterV2.spec.ts	248		2 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_1
+U2396	v3-periphery	test/QuoterV2.spec.ts	266		0 -> 2 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_to_1
+U2397	v3-periphery	test/QuoterV2.spec.ts	288	#quoteExactInputSingle	0 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_0_to_2
+U2398	v3-periphery	test/QuoterV2.spec.ts	309		2 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_2_to_0
+U2399	v3-periphery	test/QuoterV2.spec.ts	332	#quoteExactOutput	0 -> 2 cross 2 tick	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_tick
+U2400	v3-periphery	test/QuoterV2.spec.ts	352		0 -> 2 cross 2 where tick after is initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_where_tick_after_is_initialized
+U2401	v3-periphery	test/QuoterV2.spec.ts	373		0 -> 2 cross 1 tick	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_1_tick
+U2402	v3-periphery	test/QuoterV2.spec.ts	393		0 -> 2 cross 0 tick starting tick initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_initialized
+U2403	v3-periphery	test/QuoterV2.spec.ts	415		0 -> 2 cross 0 tick starting tick not initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_not_initialized
+U2404	v3-periphery	test/QuoterV2.spec.ts	435		2 -> 0 cross 2 ticks	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_ticks
+U2405	v3-periphery	test/QuoterV2.spec.ts	454		2 -> 0 cross 2 where tick after is initialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_where_tick_after_is_initialized
+U2406	v3-periphery	test/QuoterV2.spec.ts	475		2 -> 0 cross 1 tick	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_1_tick
+U2407	v3-periphery	test/QuoterV2.spec.ts	494		2 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_1
+U2408	v3-periphery	test/QuoterV2.spec.ts	512		0 -> 2 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_to_1
+U2409	v3-periphery	test/QuoterV2.spec.ts	537	#quoteExactOutputSingle	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_0_to_1
+U2410	v3-periphery	test/QuoterV2.spec.ts	557		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_1_to_0
 U2411	v3-periphery	test/SelfPermit.spec.ts	44		#permit	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2412	v3-periphery	test/SelfPermit.spec.ts	65		works	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2413	v3-periphery	test/SelfPermit.spec.ts	73		fails if permit is submitted externally	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
@@ -2436,35 +2436,35 @@ U2432	v3-periphery	test/SwapRouter.gas.spec.ts	351		0 -> WETH9	route	TODO
 U2433	v3-periphery	test/SwapRouter.gas.spec.ts	357	#exactOutputSingle	0 -> 1	route	TODO
 U2434	v3-periphery	test/SwapRouter.gas.spec.ts	361		WETH9 -> 0	route	TODO
 U2435	v3-periphery	test/SwapRouter.gas.spec.ts	365		0 -> WETH9	route	TODO
-U2436	v3-periphery	test/SwapRouter.spec.ts	94		bytecode size	route	TODO
-U2437	v3-periphery	test/SwapRouter.spec.ts	174	single-pool	0 -> 1	route	TODO
-U2438	v3-periphery	test/SwapRouter.spec.ts	193		1 -> 0	route	TODO
-U2439	v3-periphery	test/SwapRouter.spec.ts	219	multi-pool	0 -> 1 -> 2	route	TODO
-U2440	v3-periphery	test/SwapRouter.spec.ts	234		2 -> 1 -> 0	route	TODO
-U2441	v3-periphery	test/SwapRouter.spec.ts	245		events	route	TODO
-U2442	v3-periphery	test/SwapRouter.spec.ts	286		WETH9 -> 0	route	TODO
-U2443	v3-periphery	test/SwapRouter.spec.ts	306		WETH9 -> 0 -> 1	route	TODO
-U2444	v3-periphery	test/SwapRouter.spec.ts	327		0 -> WETH9	route	TODO
-U2445	v3-periphery	test/SwapRouter.spec.ts	347		0 -> 1 -> WETH9	route	TODO
-U2446	v3-periphery	test/SwapRouter.spec.ts	408		0 -> 1	route	TODO
-U2447	v3-periphery	test/SwapRouter.spec.ts	427		1 -> 0	route	TODO
-U2448	v3-periphery	test/SwapRouter.spec.ts	452		WETH9 -> 0	route	TODO
-U2449	v3-periphery	test/SwapRouter.spec.ts	481		0 -> WETH9	route	TODO
-U2450	v3-periphery	test/SwapRouter.spec.ts	536	single-pool	0 -> 1	route	TODO
-U2451	v3-periphery	test/SwapRouter.spec.ts	555		1 -> 0	route	TODO
-U2452	v3-periphery	test/SwapRouter.spec.ts	581	multi-pool	0 -> 1 -> 2	route	TODO
-U2453	v3-periphery	test/SwapRouter.spec.ts	596		2 -> 1 -> 0	route	TODO
-U2454	v3-periphery	test/SwapRouter.spec.ts	607		events	route	TODO
-U2455	v3-periphery	test/SwapRouter.spec.ts	642		WETH9 -> 0	route	TODO
-U2456	v3-periphery	test/SwapRouter.spec.ts	662		WETH9 -> 0 -> 1	route	TODO
-U2457	v3-periphery	test/SwapRouter.spec.ts	683		0 -> WETH9	route	TODO
-U2458	v3-periphery	test/SwapRouter.spec.ts	703		0 -> 1 -> WETH9	route	TODO
-U2459	v3-periphery	test/SwapRouter.spec.ts	761		0 -> 1	route	TODO
-U2460	v3-periphery	test/SwapRouter.spec.ts	780		1 -> 0	route	TODO
-U2461	v3-periphery	test/SwapRouter.spec.ts	805		WETH9 -> 0	route	TODO
-U2462	v3-periphery	test/SwapRouter.spec.ts	834		0 -> WETH9	route	TODO
-U2463	v3-periphery	test/SwapRouter.spec.ts	860		#sweepTokenWithFee	route	TODO
-U2464	v3-periphery	test/SwapRouter.spec.ts	887		#unwrapWETH9WithFee	route	TODO
+U2436	v3-periphery	test/SwapRouter.spec.ts	94		bytecode size	route	na:EVM bytecode size and init code hash; a canister has neither
+U2437	v3-periphery	test/SwapRouter.spec.ts	174	single-pool	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_0_to_1
+U2438	v3-periphery	test/SwapRouter.spec.ts	193		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_1_to_0
+U2439	v3-periphery	test/SwapRouter.spec.ts	219	multi-pool	0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_multi_pool_0_to_1_to_2
+U2440	v3-periphery	test/SwapRouter.spec.ts	234		2 -> 1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_multi_pool_2_to_1_to_0
+U2441	v3-periphery	test/SwapRouter.spec.ts	245		events	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_events
+U2442	v3-periphery	test/SwapRouter.spec.ts	286		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2443	v3-periphery	test/SwapRouter.spec.ts	306		WETH9 -> 0 -> 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2444	v3-periphery	test/SwapRouter.spec.ts	327		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2445	v3-periphery	test/SwapRouter.spec.ts	347		0 -> 1 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2446	v3-periphery	test/SwapRouter.spec.ts	408		0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_0_to_1
+U2447	v3-periphery	test/SwapRouter.spec.ts	427		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_1_to_0
+U2448	v3-periphery	test/SwapRouter.spec.ts	452		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2449	v3-periphery	test/SwapRouter.spec.ts	481		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2450	v3-periphery	test/SwapRouter.spec.ts	536	single-pool	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_single_pool_0_to_1
+U2451	v3-periphery	test/SwapRouter.spec.ts	555		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_single_pool_1_to_0
+U2452	v3-periphery	test/SwapRouter.spec.ts	581	multi-pool	0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_multi_pool_0_to_1_to_2
+U2453	v3-periphery	test/SwapRouter.spec.ts	596		2 -> 1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_multi_pool_2_to_1_to_0
+U2454	v3-periphery	test/SwapRouter.spec.ts	607		events	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_events
+U2455	v3-periphery	test/SwapRouter.spec.ts	642		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2456	v3-periphery	test/SwapRouter.spec.ts	662		WETH9 -> 0 -> 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2457	v3-periphery	test/SwapRouter.spec.ts	683		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2458	v3-periphery	test/SwapRouter.spec.ts	703		0 -> 1 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2459	v3-periphery	test/SwapRouter.spec.ts	761		0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_single_pool_0_to_1
+U2460	v3-periphery	test/SwapRouter.spec.ts	780		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_output_single_pool_1_to_0
+U2461	v3-periphery	test/SwapRouter.spec.ts	805		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2462	v3-periphery	test/SwapRouter.spec.ts	834		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2463	v3-periphery	test/SwapRouter.spec.ts	860		#sweepTokenWithFee	route	na:the router never holds tokens; outputs land in a DEX balance or a wallet
+U2464	v3-periphery	test/SwapRouter.spec.ts	887		#unwrapWETH9WithFee	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2465	v3-periphery	test/TickLens.spec.ts	118		works for min/max	impl	TODO
 U2466	v3-periphery	test/TickLens.spec.ts	138		works for min/max and -2/-1/0/1	impl	TODO
 U2467	v3-periphery	test/TickLens.spec.ts	194		gas for single populated tick	impl	TODO
@@ -2506,26 +2506,26 @@ U2502	v3-periphery	test/__snapshots__/Multicall.spec.ts.snap	5	snapshot	Multical
 U2503	v3-periphery	test/__snapshots__/NFTDescriptor.spec.ts.snap	3	snapshot	NFTDescriptor #constructTokenURI gas 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2504	v3-periphery	test/__snapshots__/NFTDescriptor.spec.ts.snap	5	snapshot	NFTDescriptor #constructTokenURI snapshot matches 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
 U2505	v3-periphery	test/__snapshots__/NFTDescriptor.spec.ts.snap	7	snapshot	NFTDescriptor #svgImage matches the current snapshot 1	na	na:NFT metadata rendering; positions are not NFTs (Jeff 2026-12-08)
-U2506	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	3	snapshot	NonfungiblePositionManager #burn gas 1	ops	TODO
-U2507	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	5	snapshot	NonfungiblePositionManager #collect gas transfers both 1	ops	TODO
-U2508	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	7	snapshot	NonfungiblePositionManager #collect gas transfers token0 only 1	ops	TODO
-U2509	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	9	snapshot	NonfungiblePositionManager #collect gas transfers token1 only 1	ops	TODO
-U2510	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	11	snapshot	NonfungiblePositionManager #createAndInitializePoolIfNecessary gas 1	ops	TODO
-U2511	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	13	snapshot	NonfungiblePositionManager #decreaseLiquidity gas complete decrease 1	ops	TODO
-U2512	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	15	snapshot	NonfungiblePositionManager #decreaseLiquidity gas partial decrease 1	ops	TODO
-U2513	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	17	snapshot	NonfungiblePositionManager #increaseLiquidity gas 1	ops	TODO
-U2514	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	19	snapshot	NonfungiblePositionManager #mint gas first mint for pool 1	ops	TODO
-U2515	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	21	snapshot	NonfungiblePositionManager #mint gas first mint for pool using eth with non-zero refund 1	ops	TODO
-U2516	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	23	snapshot	NonfungiblePositionManager #mint gas first mint for pool using eth with zero refund 1	ops	TODO
-U2517	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	25	snapshot	NonfungiblePositionManager #mint gas mint for same pool, different ticks 1	ops	TODO
-U2518	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	27	snapshot	NonfungiblePositionManager #mint gas mint on same ticks 1	ops	TODO
-U2519	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	29	snapshot	NonfungiblePositionManager #permit owned by eoa gas 1	ops	TODO
-U2520	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	31	snapshot	NonfungiblePositionManager #permit owned by verifying contract gas 1	ops	TODO
-U2521	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	33	snapshot	NonfungiblePositionManager #positions gas 1	ops	TODO
-U2522	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	35	snapshot	NonfungiblePositionManager #transferFrom gas 1	ops	TODO
-U2523	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	37	snapshot	NonfungiblePositionManager #transferFrom gas comes from approved 1	ops	TODO
-U2524	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	39	snapshot	NonfungiblePositionManager bytecode size 1	ops	TODO
-U2525	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	41	snapshot	NonfungiblePositionManager multicall exit gas 1	ops	TODO
+U2506	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	3	snapshot	NonfungiblePositionManager #burn gas 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::burn_deletes_the_token
+U2507	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	5	snapshot	NonfungiblePositionManager #collect gas transfers both 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_both
+U2508	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	7	snapshot	NonfungiblePositionManager #collect gas transfers token0 only 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_token0_only
+U2509	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	9	snapshot	NonfungiblePositionManager #collect gas transfers token1 only 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_gas_transfers_token1_only
+U2510	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	11	snapshot	NonfungiblePositionManager #createAndInitializePoolIfNecessary gas 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::create_pool_gas
+U2511	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	13	snapshot	NonfungiblePositionManager #decreaseLiquidity gas complete decrease 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_can_decrease_for_all_the_liquidity
+U2512	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	15	snapshot	NonfungiblePositionManager #decreaseLiquidity gas partial decrease 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_decreases_position_liquidity
+U2513	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	17	snapshot	NonfungiblePositionManager #increaseLiquidity gas 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::increase_liquidity_increases_position_liquidity
+U2514	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	19	snapshot	NonfungiblePositionManager #mint gas first mint for pool 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
+U2515	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	21	snapshot	NonfungiblePositionManager #mint gas first mint for pool using eth with non-zero refund 1	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2516	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	23	snapshot	NonfungiblePositionManager #mint gas first mint for pool using eth with zero refund 1	ops	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2517	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	25	snapshot	NonfungiblePositionManager #mint gas mint for same pool, different ticks 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_on_same_ticks_and_for_same_pool_different_ticks
+U2518	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	27	snapshot	NonfungiblePositionManager #mint gas mint on same ticks 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_on_same_ticks_and_for_same_pool_different_ticks
+U2519	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	29	snapshot	NonfungiblePositionManager #permit owned by eoa gas 1	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2520	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	31	snapshot	NonfungiblePositionManager #permit owned by verifying contract gas 1	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2521	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	33	snapshot	NonfungiblePositionManager #positions gas 1	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::mint_creates_a_token
+U2522	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	35	snapshot	NonfungiblePositionManager #transferFrom gas 1	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2523	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	37	snapshot	NonfungiblePositionManager #transferFrom gas comes from approved 1	ops	na:positions stay with the account that opened them: no NFTs, transfers, approvals or permits
+U2524	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	39	snapshot	NonfungiblePositionManager bytecode size 1	ops	na:EVM bytecode size and init code hash; a canister has neither
+U2525	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	41	snapshot	NonfungiblePositionManager multicall exit gas 1	ops	na:no multicall; every operation is one canister call
 U2526	v3-periphery	test/__snapshots__/OracleLibrary.spec.ts.snap	3	snapshot	OracleLibrary #getQuoteAtTick gas test 1	na	na:oracle observations are a non-goal (no on-chain price oracle)
 U2527	v3-periphery	test/__snapshots__/PairFlash.spec.ts.snap	3	snapshot	PairFlash test flash gas 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2528	v3-periphery	test/__snapshots__/Path.spec.ts.snap	3	snapshot	Path gas cost 1	route	TODO
@@ -2537,31 +2537,31 @@ U2533	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	5	snapshot	Posi
 U2534	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	7	snapshot	PositionValue #fees when price is within the position range gas 1	ops	TODO
 U2535	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	9	snapshot	PositionValue #principal gas 1	ops	TODO
 U2536	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	11	snapshot	PositionValue #total gas 1	ops	TODO
-U2537	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	3	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 -> 1 1	route	TODO
-U2538	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	5	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick initialized 1	route	TODO
-U2539	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	7	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick not initialized 1	route	TODO
-U2540	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	9	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 1 tick 1	route	TODO
-U2541	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	11	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 2 tick 1	route	TODO
-U2542	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	13	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 2 tick where after is initialized 1	route	TODO
-U2543	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	15	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 0 tick, starting tick initialized 1	route	TODO
-U2544	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	17	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 0 tick, starting tick not initialized 1	route	TODO
-U2545	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	19	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 2 1	route	TODO
-U2546	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	21	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 2 where tick after is initialized 1	route	TODO
-U2547	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	23	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 1 1	route	TODO
-U2548	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	25	snapshot	QuoterV2 quotes #quoteExactInputSingle 0 -> 2 1	route	TODO
-U2549	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	27	snapshot	QuoterV2 quotes #quoteExactInputSingle 2 -> 0 1	route	TODO
-U2550	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	29	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 -> 1 1	route	TODO
-U2551	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	31	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 0 tick starting tick initialized 1	route	TODO
-U2552	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	33	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 0 tick starting tick not initialized 1	route	TODO
-U2553	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	35	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 1 tick 1	route	TODO
-U2554	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	37	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 2 tick 1	route	TODO
-U2555	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	39	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 2 where tick after is initialized 1	route	TODO
-U2556	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	41	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 1 tick 1	route	TODO
-U2557	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	43	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 2 ticks 1	route	TODO
-U2558	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	45	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 2 where tick after is initialized 1	route	TODO
-U2559	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	47	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 1 1	route	TODO
-U2560	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	49	snapshot	QuoterV2 quotes #quoteExactOutputSingle 0 -> 1 1	route	TODO
-U2561	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	51	snapshot	QuoterV2 quotes #quoteExactOutputSingle 1 -> 0 1	route	TODO
+U2537	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	3	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_to_1
+U2538	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	5	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_initialized
+U2539	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	7	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick not initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_not_initialized
+U2540	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	9	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 1 tick 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_1_tick
+U2541	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	11	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 2 tick 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick
+U2542	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	13	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 2 tick where after is initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick_where_after_is_initialized
+U2543	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	15	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 0 tick, starting tick initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_initialized
+U2544	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	17	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 0 tick, starting tick not initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_not_initialized
+U2545	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	19	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 2 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2
+U2546	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	21	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 0 cross 2 where tick after is initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2_where_tick_after_is_initialized
+U2547	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	23	snapshot	QuoterV2 quotes #quoteExactInput 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_1
+U2548	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	25	snapshot	QuoterV2 quotes #quoteExactInputSingle 0 -> 2 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_0_to_2
+U2549	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	27	snapshot	QuoterV2 quotes #quoteExactInputSingle 2 -> 0 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_2_to_0
+U2550	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	29	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_to_1
+U2551	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	31	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 0 tick starting tick initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_initialized
+U2552	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	33	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 0 tick starting tick not initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_not_initialized
+U2553	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	35	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 1 tick 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_1_tick
+U2554	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	37	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 2 tick 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_tick
+U2555	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	39	snapshot	QuoterV2 quotes #quoteExactOutput 0 -> 2 cross 2 where tick after is initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_where_tick_after_is_initialized
+U2556	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	41	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 1 tick 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_1_tick
+U2557	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	43	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 2 ticks 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_ticks
+U2558	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	45	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 0 cross 2 where tick after is initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_where_tick_after_is_initialized
+U2559	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	47	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_1
+U2560	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	49	snapshot	QuoterV2 quotes #quoteExactOutputSingle 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_0_to_1
+U2561	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	51	snapshot	QuoterV2 quotes #quoteExactOutputSingle 1 -> 0 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_1_to_0
 U2562	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	3	snapshot	SwapRouter gas tests #exactInput 0 -> 1 -> 2 1	route	TODO
 U2563	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	5	snapshot	SwapRouter gas tests #exactInput 0 -> 1 1	route	TODO
 U2564	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	7	snapshot	SwapRouter gas tests #exactInput 0 -> 1 minimal 1	route	TODO
@@ -2577,7 +2577,7 @@ U2573	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	25	snapshot	Sw
 U2574	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	27	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> 1 1	route	TODO
 U2575	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	29	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> WETH9 1	route	TODO
 U2576	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	31	snapshot	SwapRouter gas tests #exactOutputSingle WETH9 -> 0 1	route	TODO
-U2577	v3-periphery	test/__snapshots__/SwapRouter.spec.ts.snap	3	snapshot	SwapRouter bytecode size 1	route	TODO
+U2577	v3-periphery	test/__snapshots__/SwapRouter.spec.ts.snap	3	snapshot	SwapRouter bytecode size 1	route	na:EVM bytecode size and init code hash; a canister has neither
 U2578	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	3	snapshot	TickLens #getPopulatedTicksInWord fully populated ticks 1	impl	TODO
 U2579	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	5	snapshot	TickLens #getPopulatedTicksInWord gas for single populated tick 1	impl	TODO
 U2580	v3-periphery	test/__snapshots__/V3Migrator.spec.ts.snap	3	snapshot	V3Migrator #migrate gas 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC

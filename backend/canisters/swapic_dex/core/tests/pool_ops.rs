@@ -2,7 +2,7 @@
 //! pools, the liquidity calls, swaps and quotes, crediting pulls and refunds. Where a
 //! Uniswap periphery or factory test checks the same rule, the test carries its name and
 //! values (v3-periphery's `SwapRouter`, `Quoter` and `NonfungiblePositionManager` fixtures,
-//! v3-core's `UniswapV3Factory`).
+//! v3-core's `UniswapV3Factory` and its test router's multi-swap).
 //!
 //! Differences from Uniswap, as designed: `create_pool` refuses tokens out of order instead
 //! of sorting them, and refuses a key that already has a pool; positions are numbered rows
@@ -296,6 +296,31 @@ fn exact_output_events() {
     );
     assert_eq!((swapped.amount_in, swapped.amount_out), (5, 1));
     assert_eq!(swapped.leftover, None);
+}
+
+/// v3-core's test router: an exact output of 100 through two 1:1 pools of 10^18 full range
+/// liquidity takes 104 in and passes 102 from the first pool to the second.
+#[test]
+fn multi_swap() {
+    let mut dex = Dex::new(&tiers(), 3);
+    let (lp, trader) = (other(), wallet());
+    for index in 1..=3 {
+        let token = dex.token(index);
+        dex.deposit(lp, token, 2 * E18);
+        dex.deposit(trader, token, E18);
+    }
+    for (a, b) in [(1, 2), (2, 3)] {
+        let pool = dex.create_pool(a, b, MEDIUM, price_1_1()).unwrap();
+        let opened = dex.open_with(lp, pool, full(), E18, E18);
+        assert_eq!(opened.liquidity_added, E18);
+    }
+    let request = exact_output(&[(1, MEDIUM), (2, MEDIUM)], 3);
+    let swapped = dex.swap(&request, balance_swap(trader, 100, 104)).unwrap();
+    assert_eq!(
+        hops_of(&swapped),
+        vec![(PoolId(0), 104, 102), (PoolId(1), 102, 100)]
+    );
+    dex.check();
 }
 
 // Quoter.spec.ts: a quote writes nothing and gives the router's amounts.
