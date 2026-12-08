@@ -70,15 +70,15 @@ U0066	v4-core	test/ERC6909Claims.t.sol	379		testFailTransferFromNotAuthorized	na
 U0067	v4-core	test/Extsload.t.sol	13		test_load10_sparse	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0068	v4-core	test/Extsload.t.sol	28		test_fuzz_consecutiveExtsload	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0069	v4-core	test/Extsload.t.sol	41		test_fuzz_extsload	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
-U0070	v4-core	test/ModifyLiquidity.t.sol	53		test_ffi_fuzz_addLiquidity_defaultPool_ReturnsCorrectLiquidityDelta	pool	TODO
-U0071	v4-core	test/ModifyLiquidity.t.sol	72		test_ffi_addLiqudity_weirdPool_0_returnsCorrectLiquidityDelta	pool	TODO
-U0072	v4-core	test/ModifyLiquidity.t.sol	96		test_ffi_addLiqudity_weirdPool_1_returnsCorrectLiquidityDelta	pool	TODO
-U0073	v4-core	test/ModifyLiquidity.t.sol	164		test_modifyLiquidity_samePosition_zeroSalt_isUpdated	pool	TODO
-U0074	v4-core	test/ModifyLiquidity.t.sol	183		test_modifyLiquidity_samePosition_withSalt_isUpdated	pool	TODO
-U0075	v4-core	test/ModifyLiquidity.t.sol	201		test_modifyLiquidity_sameTicks_withDifferentSalt_isNotUpdated	pool	TODO
-U0076	v4-core	test/ModifyLiquidity.t.sol	253		test_modifyLiquidity_sameSalt_differentLiquidityRouters_doNotEditSamePosition	pool	TODO
-U0077	v4-core	test/ModifyLiquidity.t.sol	305		test_gas_modifyLiquidity_newPosition	pool	TODO
-U0078	v4-core	test/ModifyLiquidity.t.sol	310		test_gas_modifyLiquidity_updateSamePosition_withSalt	pool	TODO
+U0070	v4-core	test/ModifyLiquidity.t.sol	53		test_ffi_fuzz_addLiquidity_defaultPool_ReturnsCorrectLiquidityDelta	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_ffi_fuzz_add_liquidity_default_pool_returns_correct_liquidity_delta
+U0071	v4-core	test/ModifyLiquidity.t.sol	72		test_ffi_addLiqudity_weirdPool_0_returnsCorrectLiquidityDelta	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_ffi_add_liqudity_weird_pool_0_returns_correct_liquidity_delta
+U0072	v4-core	test/ModifyLiquidity.t.sol	96		test_ffi_addLiqudity_weirdPool_1_returnsCorrectLiquidityDelta	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_ffi_add_liqudity_weird_pool_1_returns_correct_liquidity_delta
+U0073	v4-core	test/ModifyLiquidity.t.sol	164		test_modifyLiquidity_samePosition_zeroSalt_isUpdated	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_modify_liquidity_same_position_zero_salt_is_updated
+U0074	v4-core	test/ModifyLiquidity.t.sol	183		test_modifyLiquidity_samePosition_withSalt_isUpdated	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_modify_liquidity_same_position_with_salt_is_updated
+U0075	v4-core	test/ModifyLiquidity.t.sol	201		test_modifyLiquidity_sameTicks_withDifferentSalt_isNotUpdated	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_modify_liquidity_same_ticks_with_different_salt_is_not_updated
+U0076	v4-core	test/ModifyLiquidity.t.sol	253		test_modifyLiquidity_sameSalt_differentLiquidityRouters_doNotEditSamePosition	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_modify_liquidity_same_salt_different_liquidity_routers_do_not_edit_same_position
+U0077	v4-core	test/ModifyLiquidity.t.sol	305		test_gas_modifyLiquidity_newPosition	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_gas_modify_liquidity_new_position
+U0078	v4-core	test/ModifyLiquidity.t.sol	310		test_gas_modifyLiquidity_updateSamePosition_withSalt	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_gas_modify_liquidity_update_same_position_with_salt
 U0079	v4-core	test/NoDelegateCall.t.sol	28		test_gas_noDelegateCall	na	na:EVM delegatecall guard; no equivalent on the IC
 U0080	v4-core	test/NoDelegateCall.t.sol	36		test_delegateCallNoModifier	na	na:EVM delegatecall guard; no equivalent on the IC
 U0081	v4-core	test/NoDelegateCall.t.sol	42		test_delegateCallWithModifier_revertsWithDelegateCallNotAllowed	na	na:EVM delegatecall guard; no equivalent on the IC
@@ -87,109 +87,109 @@ U0083	v4-core	test/NoDelegateCall.t.sol	54		test_delegateCallFromExternalToPriva
 U0084	v4-core	test/NoDelegateCall.t.sol	63		test_modifyLiquidity_noDelegateCall	na	na:EVM delegatecall guard; no equivalent on the IC
 U0085	v4-core	test/NoDelegateCall.t.sol	71		test_swap_noDelegateCall	na	na:EVM delegatecall guard; no equivalent on the IC
 U0086	v4-core	test/NoDelegateCall.t.sol	79		test_donate_noDelegateCall	na	na:EVM delegatecall guard; no equivalent on the IC
-U0087	v4-core	test/PoolManager.clear.t.sol	18		test_clear_reverts_negativeDelta	pool	TODO
-U0088	v4-core	test/PoolManager.clear.t.sol	35		test_clear_reverts_positiveDelta_inputGreaterThanDelta	pool	TODO
-U0089	v4-core	test/PoolManager.clear.t.sol	62		test_clear_reverts_positiveDelta_inputLessThanDelta	pool	TODO
-U0090	v4-core	test/PoolManager.clear.t.sol	88		test_clear_reverts_positiveDelta_inputZero	pool	TODO
-U0091	v4-core	test/PoolManager.clear.t.sol	114		test_clear_zeroDelta_inputZero_isUnchanged	pool	TODO
-U0092	v4-core	test/PoolManager.clear.t.sol	137		test_clear_reverts_zeroDelta_inputNonzero	pool	TODO
-U0093	v4-core	test/PoolManager.clear.t.sol	156		test_clear_positiveDelta_inputExact_succeeds	pool	TODO
-U0094	v4-core	test/PoolManager.clear.t.sol	192		test_clear_gas	pool	TODO
+U0087	v4-core	test/PoolManager.clear.t.sol	18		test_clear_reverts_negativeDelta	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0088	v4-core	test/PoolManager.clear.t.sol	35		test_clear_reverts_positiveDelta_inputGreaterThanDelta	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0089	v4-core	test/PoolManager.clear.t.sol	62		test_clear_reverts_positiveDelta_inputLessThanDelta	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0090	v4-core	test/PoolManager.clear.t.sol	88		test_clear_reverts_positiveDelta_inputZero	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0091	v4-core	test/PoolManager.clear.t.sol	114		test_clear_zeroDelta_inputZero_isUnchanged	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0092	v4-core	test/PoolManager.clear.t.sol	137		test_clear_reverts_zeroDelta_inputNonzero	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0093	v4-core	test/PoolManager.clear.t.sol	156		test_clear_positiveDelta_inputExact_succeeds	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0094	v4-core	test/PoolManager.clear.t.sol	192		test_clear_gas	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0095	v4-core	test/PoolManager.swap.t.sol	138		test_shouldSwapEqual	pool	rust:backend/canisters/swapic_dex/core/tests/pool_oracle.rs::every_scenario_matches_the_v4_pool_library
 U0096	v4-core	test/PoolManager.swap.t.sol	162		test_shouldSwapEqualMultipleLP	pool	rust:backend/canisters/swapic_dex/core/tests/pool_oracle.rs::every_scenario_matches_the_v4_pool_library
-U0097	v4-core	test/PoolManager.t.sol	84		test_bytecodeSize	pool	TODO
-U0098	v4-core	test/PoolManager.t.sol	88		test_initcodeHash	pool	TODO
-U0099	v4-core	test/PoolManager.t.sol	95		test_addLiquidity_failsIfNotInitialized	pool	TODO
-U0100	v4-core	test/PoolManager.t.sol	100		test_addLiquidity_failsIfLocked	pool	TODO
-U0101	v4-core	test/PoolManager.t.sol	105		test_removeLiquidity_failsIfNotInitialized	pool	TODO
-U0102	v4-core	test/PoolManager.t.sol	110		test_removeLiquidity_failsIfLocked	pool	TODO
-U0103	v4-core	test/PoolManager.t.sol	115		test_addLiquidity_succeedsIfInitialized	pool	TODO
-U0104	v4-core	test/PoolManager.t.sol	131		test_removeLiquidity_succeedsIfInitialized	pool	TODO
-U0105	v4-core	test/PoolManager.t.sol	147		test_addLiquidity_succeedsForNativeTokensIfInitialized	pool	TODO
-U0106	v4-core	test/PoolManager.t.sol	163		test_removeLiquidity_succeedsForNativeTokensIfInitialized	pool	TODO
-U0107	v4-core	test/PoolManager.t.sol	179		test_addLiquidity_succeedsWithHooksIfInitialized	pool	TODO
-U0108	v4-core	test/PoolManager.t.sol	214		test_removeLiquidity_succeedsWithHooksIfInitialized	pool	TODO
-U0109	v4-core	test/PoolManager.t.sol	249		test_addLiquidity_failsWithIncorrectSelectors	pool	TODO
-U0110	v4-core	test/PoolManager.t.sol	271		test_removeLiquidity_failsWithIncorrectSelectors	pool	TODO
-U0111	v4-core	test/PoolManager.t.sol	294		test_addLiquidity_succeedsWithCorrectSelectors	pool	TODO
-U0112	v4-core	test/PoolManager.t.sol	319		test_removeLiquidity_succeedsWithCorrectSelectors	pool	TODO
-U0113	v4-core	test/PoolManager.t.sol	345		test_addLiquidity_6909	pool	TODO
-U0114	v4-core	test/PoolManager.t.sol	375		test_removeLiquidity_6909	pool	TODO
-U0115	v4-core	test/PoolManager.t.sol	401		test_addLiquidity_gas	pool	TODO
-U0116	v4-core	test/PoolManager.t.sol	408		test_addLiquidity_secondAdditionSameRange_gas	pool	TODO
-U0117	v4-core	test/PoolManager.t.sol	416		test_removeLiquidity_gas	pool	TODO
-U0118	v4-core	test/PoolManager.t.sol	427		test_removeLiquidity_someLiquidityRemains_gas	pool	TODO
-U0119	v4-core	test/PoolManager.t.sol	438		test_addLiquidity_succeeds	pool	TODO
-U0120	v4-core	test/PoolManager.t.sol	442		test_removeLiquidity_succeeds	pool	TODO
-U0121	v4-core	test/PoolManager.t.sol	446		test_addLiquidity_withNative_gas	pool	TODO
-U0122	v4-core	test/PoolManager.t.sol	451		test_removeLiquidity_withNative_gas	pool	TODO
-U0123	v4-core	test/PoolManager.t.sol	456		test_addLiquidity_withHooks_gas	pool	TODO
-U0124	v4-core	test/PoolManager.t.sol	468		test_removeLiquidity_withHooks_gas	pool	TODO
-U0125	v4-core	test/PoolManager.t.sol	481		test_swap_failsIfNotInitialized	pool	TODO
-U0126	v4-core	test/PoolManager.t.sol	495		test_swap_succeedsIfInitialized	pool	TODO
-U0127	v4-core	test/PoolManager.t.sol	507		test_swap_failsIfLocked	pool	TODO
-U0128	v4-core	test/PoolManager.t.sol	512		test_swap_succeedsWithNativeTokensIfInitialized	pool	TODO
-U0129	v4-core	test/PoolManager.t.sol	531		test_swap_succeedsWithHooksIfInitialized	pool	TODO
-U0130	v4-core	test/PoolManager.t.sol	560		test_swap_failsWithIncorrectSelectors	pool	TODO
-U0131	v4-core	test/PoolManager.t.sol	588		test_swap_succeedsWithCorrectSelectors	pool	TODO
-U0132	v4-core	test/PoolManager.t.sol	612		test_swap_succeeds	pool	TODO
-U0133	v4-core	test/PoolManager.t.sol	619		test_swap_gas	pool	TODO
-U0134	v4-core	test/PoolManager.t.sol	624		test_swap_withNative_succeeds	pool	TODO
-U0135	v4-core	test/PoolManager.t.sol	631		test_swap_withNative_gas	pool	TODO
-U0136	v4-core	test/PoolManager.t.sol	636		test_swap_withHooks_gas	pool	TODO
-U0137	v4-core	test/PoolManager.t.sol	658		test_swap_mint6909IfOutputNotTaken_gas	pool	TODO
-U0138	v4-core	test/PoolManager.t.sol	671		test_swap_mint6909IfNativeOutputNotTaken_gas	pool	TODO
-U0139	v4-core	test/PoolManager.t.sol	689		test_swap_burn6909AsInput_gas	pool	TODO
-U0140	v4-core	test/PoolManager.t.sol	717		test_swap_burnNative6909AsInput_gas	pool	TODO
-U0141	v4-core	test/PoolManager.t.sol	752		test_swap_againstLiquidity_gas	pool	TODO
-U0142	v4-core	test/PoolManager.t.sol	765		test_swap_againstLiqWithNative_gas	pool	TODO
-U0143	v4-core	test/PoolManager.t.sol	778		test_swap_accruesProtocolFees	pool	TODO
-U0144	v4-core	test/PoolManager.t.sol	821		test_donate_failsIfNotInitialized	pool	TODO
-U0145	v4-core	test/PoolManager.t.sol	826		test_donate_failsIfLocked	pool	TODO
-U0146	v4-core	test/PoolManager.t.sol	831		test_donate_failsIfNoLiquidity	pool	TODO
-U0147	v4-core	test/PoolManager.t.sol	841		test_donate_succeedsWhenPoolHasLiquidity	pool	TODO
-U0148	v4-core	test/PoolManager.t.sol	854		test_donate_succeedsForNativeTokensWhenPoolHasLiquidity	pool	TODO
-U0149	v4-core	test/PoolManager.t.sol	866		test_donate_failsWithIncorrectSelectors	pool	TODO
-U0150	v4-core	test/PoolManager.t.sol	888		test_donate_succeedsWithCorrectSelectors	pool	TODO
-U0151	v4-core	test/PoolManager.t.sol	903		test_donate_OneToken_gas	pool	TODO
-U0152	v4-core	test/PoolManager.t.sol	908		test_fuzz_donate_emits_event	pool	TODO
-U0153	v4-core	test/PoolManager.t.sol	917		test_take_failsWithNoLiquidity	pool	TODO
-U0154	v4-core	test/PoolManager.t.sol	924		test_take_failsWithInvalidTokensThatDoNotReturnTrueOnTransfer	pool	TODO
-U0155	v4-core	test/PoolManager.t.sol	958		test_take_succeedsWithPoolWithLiquidity	pool	TODO
-U0156	v4-core	test/PoolManager.t.sol	962		test_take_failsIfLocked	pool	TODO
-U0157	v4-core	test/PoolManager.t.sol	967		test_take_succeedsWithPoolWithLiquidityWithNativeToken	pool	TODO
-U0158	v4-core	test/PoolManager.t.sol	971		test_settle_failsIfLocked	pool	TODO
-U0159	v4-core	test/PoolManager.t.sol	976		test_settle_revertsSendingNative_withTokenSynced	pool	TODO
-U0160	v4-core	test/PoolManager.t.sol	991		test_mint_failsIfLocked	pool	TODO
-U0161	v4-core	test/PoolManager.t.sol	996		test_burn_failsIfLocked	pool	TODO
-U0162	v4-core	test/PoolManager.t.sol	1001		test_collectProtocolFees_locked_revertsWithProtocolFeeCurrencySynced	pool	TODO
-U0163	v4-core	test/PoolManager.t.sol	1010		test_sync_locked_collectProtocolFees_unlocked_revertsWithProtocolFeeCurrencySynced	pool	TODO
-U0164	v4-core	test/PoolManager.t.sol	1025		test_collectProtocolFees_unlocked_revertsWithProtocolFeeCurrencySynced	pool	TODO
-U0165	v4-core	test/PoolManager.t.sol	1041		test_collectProtocolFees_ERC20_accumulateFees_gas	pool	TODO
-U0166	v4-core	test/PoolManager.t.sol	1070		test_collectProtocolFees_ERC20_accumulateFees_exactOutput	pool	TODO
-U0167	v4-core	test/PoolManager.t.sol	1098		test_collectProtocolFees_ERC20_returnsAllFeesIf0IsProvidedAsParameter	pool	TODO
-U0168	v4-core	test/PoolManager.t.sol	1126		test_collectProtocolFees_nativeToken_accumulateFees_gas	pool	TODO
-U0169	v4-core	test/PoolManager.t.sol	1156		test_collectProtocolFees_nativeToken_returnsAllFeesIf0IsProvidedAsParameter	pool	TODO
-U0170	v4-core	test/PoolManager.t.sol	1185		test_unlock_EmitsCorrectId	pool	TODO
-U0171	v4-core	test/PoolManager.t.sol	1193		test_unlock_cannotBeCalledTwiceByCaller	pool	TODO
-U0172	v4-core	test/PoolManager.t.sol	1198		test_unlock_cannotBeCalledTwiceByDifferentCallers	pool	TODO
-U0173	v4-core	test/PoolManager.t.sol	1203		testExtsloadForPoolPrice	pool	TODO
-U0174	v4-core	test/PoolManager.t.sol	1227		testExtsloadMultipleSlots	pool	TODO
-U0175	v4-core	test/PoolManager.t.sol	1265		test_getPosition	pool	TODO
-U0176	v4-core	test/PoolManagerInitialize.t.sol	54		test_fuzz_initialize	pool	TODO
-U0177	v4-core	test/PoolManagerInitialize.t.sol	94		test_initialize_forNativeTokens	pool	TODO
-U0178	v4-core	test/PoolManagerInitialize.t.sol	121		test_initialize_succeedsWithHooks	pool	TODO
-U0179	v4-core	test/PoolManagerInitialize.t.sol	152		test_initialize_succeedsWithMaxTickSpacing	pool	TODO
-U0180	v4-core	test/PoolManagerInitialize.t.sol	175		test_initialize_succeedsWithEmptyHooks	pool	TODO
-U0181	v4-core	test/PoolManagerInitialize.t.sol	192		test_initialize_revertsWithIdenticalTokens	pool	TODO
-U0182	v4-core	test/PoolManagerInitialize.t.sol	209		test_initialize_revertsWithSameTokenCombo	pool	TODO
-U0183	v4-core	test/PoolManagerInitialize.t.sol	226		test_initialize_revertsWhenPoolAlreadyInitialized	pool	TODO
-U0184	v4-core	test/PoolManagerInitialize.t.sol	235		test_initialize_failsWithIncorrectSelectors	pool	TODO
-U0185	v4-core	test/PoolManagerInitialize.t.sol	257		test_initialize_succeedsWithCorrectSelectors	pool	TODO
-U0186	v4-core	test/PoolManagerInitialize.t.sol	286		test_initialize_failsIfTickSpaceTooLarge	pool	TODO
-U0187	v4-core	test/PoolManagerInitialize.t.sol	296		test_initialize_failsIfTickSpaceZero	pool	TODO
-U0188	v4-core	test/PoolManagerInitialize.t.sol	306		test_initialize_failsIfTickSpaceNeg	pool	TODO
-U0189	v4-core	test/PoolManagerInitialize.t.sol	316		test_initialize_gas	pool	TODO
+U0097	v4-core	test/PoolManager.t.sol	84		test_bytecodeSize	pool	na:EVM bytecode size and init code hash; a canister has neither
+U0098	v4-core	test/PoolManager.t.sol	88		test_initcodeHash	pool	na:EVM bytecode size and init code hash; a canister has neither
+U0099	v4-core	test/PoolManager.t.sol	95		test_addLiquidity_failsIfNotInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_add_liquidity_fails_if_not_initialized
+U0100	v4-core	test/PoolManager.t.sol	100		test_addLiquidity_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0101	v4-core	test/PoolManager.t.sol	105		test_removeLiquidity_failsIfNotInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_remove_liquidity_fails_if_not_initialized
+U0102	v4-core	test/PoolManager.t.sol	110		test_removeLiquidity_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0103	v4-core	test/PoolManager.t.sol	115		test_addLiquidity_succeedsIfInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_add_liquidity_succeeds_if_initialized
+U0104	v4-core	test/PoolManager.t.sol	131		test_removeLiquidity_succeedsIfInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_remove_liquidity_succeeds_if_initialized
+U0105	v4-core	test/PoolManager.t.sol	147		test_addLiquidity_succeedsForNativeTokensIfInitialized	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0106	v4-core	test/PoolManager.t.sol	163		test_removeLiquidity_succeedsForNativeTokensIfInitialized	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0107	v4-core	test/PoolManager.t.sol	179		test_addLiquidity_succeedsWithHooksIfInitialized	pool	na:hooks and dynamic fees are non-goals
+U0108	v4-core	test/PoolManager.t.sol	214		test_removeLiquidity_succeedsWithHooksIfInitialized	pool	na:hooks and dynamic fees are non-goals
+U0109	v4-core	test/PoolManager.t.sol	249		test_addLiquidity_failsWithIncorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0110	v4-core	test/PoolManager.t.sol	271		test_removeLiquidity_failsWithIncorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0111	v4-core	test/PoolManager.t.sol	294		test_addLiquidity_succeedsWithCorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0112	v4-core	test/PoolManager.t.sol	319		test_removeLiquidity_succeedsWithCorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0113	v4-core	test/PoolManager.t.sol	345		test_addLiquidity_6909	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0114	v4-core	test/PoolManager.t.sol	375		test_removeLiquidity_6909	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0115	v4-core	test/PoolManager.t.sol	401		test_addLiquidity_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_add_liquidity_gas
+U0116	v4-core	test/PoolManager.t.sol	408		test_addLiquidity_secondAdditionSameRange_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_add_liquidity_second_addition_same_range_gas
+U0117	v4-core	test/PoolManager.t.sol	416		test_removeLiquidity_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_remove_liquidity_gas
+U0118	v4-core	test/PoolManager.t.sol	427		test_removeLiquidity_someLiquidityRemains_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_remove_liquidity_some_liquidity_remains_gas
+U0119	v4-core	test/PoolManager.t.sol	438		test_addLiquidity_succeeds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_add_liquidity_succeeds_if_initialized
+U0120	v4-core	test/PoolManager.t.sol	442		test_removeLiquidity_succeeds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_remove_liquidity_succeeds_if_initialized
+U0121	v4-core	test/PoolManager.t.sol	446		test_addLiquidity_withNative_gas	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0122	v4-core	test/PoolManager.t.sol	451		test_removeLiquidity_withNative_gas	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0123	v4-core	test/PoolManager.t.sol	456		test_addLiquidity_withHooks_gas	pool	na:hooks and dynamic fees are non-goals
+U0124	v4-core	test/PoolManager.t.sol	468		test_removeLiquidity_withHooks_gas	pool	na:hooks and dynamic fees are non-goals
+U0125	v4-core	test/PoolManager.t.sol	481		test_swap_failsIfNotInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_fails_if_not_initialized
+U0126	v4-core	test/PoolManager.t.sol	495		test_swap_succeedsIfInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_succeeds_if_initialized
+U0127	v4-core	test/PoolManager.t.sol	507		test_swap_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0128	v4-core	test/PoolManager.t.sol	512		test_swap_succeedsWithNativeTokensIfInitialized	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0129	v4-core	test/PoolManager.t.sol	531		test_swap_succeedsWithHooksIfInitialized	pool	na:hooks and dynamic fees are non-goals
+U0130	v4-core	test/PoolManager.t.sol	560		test_swap_failsWithIncorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0131	v4-core	test/PoolManager.t.sol	588		test_swap_succeedsWithCorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0132	v4-core	test/PoolManager.t.sol	612		test_swap_succeeds	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_succeeds_if_initialized
+U0133	v4-core	test/PoolManager.t.sol	619		test_swap_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_succeeds_if_initialized
+U0134	v4-core	test/PoolManager.t.sol	624		test_swap_withNative_succeeds	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0135	v4-core	test/PoolManager.t.sol	631		test_swap_withNative_gas	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0136	v4-core	test/PoolManager.t.sol	636		test_swap_withHooks_gas	pool	na:hooks and dynamic fees are non-goals
+U0137	v4-core	test/PoolManager.t.sol	658		test_swap_mint6909IfOutputNotTaken_gas	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0138	v4-core	test/PoolManager.t.sol	671		test_swap_mint6909IfNativeOutputNotTaken_gas	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0139	v4-core	test/PoolManager.t.sol	689		test_swap_burn6909AsInput_gas	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0140	v4-core	test/PoolManager.t.sol	717		test_swap_burnNative6909AsInput_gas	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0141	v4-core	test/PoolManager.t.sol	752		test_swap_againstLiquidity_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_against_liquidity_gas
+U0142	v4-core	test/PoolManager.t.sol	765		test_swap_againstLiqWithNative_gas	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0143	v4-core	test/PoolManager.t.sol	778		test_swap_accruesProtocolFees	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_swap_accrues_protocol_fees
+U0144	v4-core	test/PoolManager.t.sol	821		test_donate_failsIfNotInitialized	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0145	v4-core	test/PoolManager.t.sol	826		test_donate_failsIfLocked	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0146	v4-core	test/PoolManager.t.sol	831		test_donate_failsIfNoLiquidity	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0147	v4-core	test/PoolManager.t.sol	841		test_donate_succeedsWhenPoolHasLiquidity	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0148	v4-core	test/PoolManager.t.sol	854		test_donate_succeedsForNativeTokensWhenPoolHasLiquidity	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0149	v4-core	test/PoolManager.t.sol	866		test_donate_failsWithIncorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0150	v4-core	test/PoolManager.t.sol	888		test_donate_succeedsWithCorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0151	v4-core	test/PoolManager.t.sol	903		test_donate_OneToken_gas	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0152	v4-core	test/PoolManager.t.sol	908		test_fuzz_donate_emits_event	pool	na:flash loans and donations do not exist in Swapic DEX (an EVM callback feature)
+U0153	v4-core	test/PoolManager.t.sol	917		test_take_failsWithNoLiquidity	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0154	v4-core	test/PoolManager.t.sol	924		test_take_failsWithInvalidTokensThatDoNotReturnTrueOnTransfer	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0155	v4-core	test/PoolManager.t.sol	958		test_take_succeedsWithPoolWithLiquidity	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0156	v4-core	test/PoolManager.t.sol	962		test_take_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0157	v4-core	test/PoolManager.t.sol	967		test_take_succeedsWithPoolWithLiquidityWithNativeToken	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0158	v4-core	test/PoolManager.t.sol	971		test_settle_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0159	v4-core	test/PoolManager.t.sol	976		test_settle_revertsSendingNative_withTokenSynced	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0160	v4-core	test/PoolManager.t.sol	991		test_mint_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0161	v4-core	test/PoolManager.t.sol	996		test_burn_failsIfLocked	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0162	v4-core	test/PoolManager.t.sol	1001		test_collectProtocolFees_locked_revertsWithProtocolFeeCurrencySynced	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0163	v4-core	test/PoolManager.t.sol	1010		test_sync_locked_collectProtocolFees_unlocked_revertsWithProtocolFeeCurrencySynced	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0164	v4-core	test/PoolManager.t.sol	1025		test_collectProtocolFees_unlocked_revertsWithProtocolFeeCurrencySynced	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0165	v4-core	test/PoolManager.t.sol	1041		test_collectProtocolFees_ERC20_accumulateFees_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_collect_protocol_fees_erc20_accumulate_fees_gas
+U0166	v4-core	test/PoolManager.t.sol	1070		test_collectProtocolFees_ERC20_accumulateFees_exactOutput	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_collect_protocol_fees_erc20_accumulate_fees_exact_output
+U0167	v4-core	test/PoolManager.t.sol	1098		test_collectProtocolFees_ERC20_returnsAllFeesIf0IsProvidedAsParameter	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_collect_protocol_fees_erc20_returns_all_fees_if0_is_provided_as_parameter
+U0168	v4-core	test/PoolManager.t.sol	1126		test_collectProtocolFees_nativeToken_accumulateFees_gas	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0169	v4-core	test/PoolManager.t.sol	1156		test_collectProtocolFees_nativeToken_returnsAllFeesIf0IsProvidedAsParameter	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0170	v4-core	test/PoolManager.t.sol	1185		test_unlock_EmitsCorrectId	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0171	v4-core	test/PoolManager.t.sol	1193		test_unlock_cannotBeCalledTwiceByCaller	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0172	v4-core	test/PoolManager.t.sol	1198		test_unlock_cannotBeCalledTwiceByDifferentCallers	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0173	v4-core	test/PoolManager.t.sol	1203		testExtsloadForPoolPrice	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0174	v4-core	test/PoolManager.t.sol	1227		testExtsloadMultipleSlots	pool	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
+U0175	v4-core	test/PoolManager.t.sol	1265		test_getPosition	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_position
+U0176	v4-core	test/PoolManagerInitialize.t.sol	54		test_fuzz_initialize	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_initialize
+U0177	v4-core	test/PoolManagerInitialize.t.sol	94		test_initialize_forNativeTokens	pool	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U0178	v4-core	test/PoolManagerInitialize.t.sol	121		test_initialize_succeedsWithHooks	pool	na:hooks and dynamic fees are non-goals
+U0179	v4-core	test/PoolManagerInitialize.t.sol	152		test_initialize_succeedsWithMaxTickSpacing	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_succeeds_with_max_tick_spacing
+U0180	v4-core	test/PoolManagerInitialize.t.sol	175		test_initialize_succeedsWithEmptyHooks	pool	na:hooks and dynamic fees are non-goals
+U0181	v4-core	test/PoolManagerInitialize.t.sol	192		test_initialize_revertsWithIdenticalTokens	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_reverts_with_identical_tokens
+U0182	v4-core	test/PoolManagerInitialize.t.sol	209		test_initialize_revertsWithSameTokenCombo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_reverts_with_same_token_combo
+U0183	v4-core	test/PoolManagerInitialize.t.sol	226		test_initialize_revertsWhenPoolAlreadyInitialized	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_reverts_when_pool_already_initialized
+U0184	v4-core	test/PoolManagerInitialize.t.sol	235		test_initialize_failsWithIncorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0185	v4-core	test/PoolManagerInitialize.t.sol	257		test_initialize_succeedsWithCorrectSelectors	pool	na:hooks and dynamic fees are non-goals
+U0186	v4-core	test/PoolManagerInitialize.t.sol	286		test_initialize_failsIfTickSpaceTooLarge	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_fails_if_tick_space_too_large
+U0187	v4-core	test/PoolManagerInitialize.t.sol	296		test_initialize_failsIfTickSpaceZero	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_fails_if_tick_space_zero
+U0188	v4-core	test/PoolManagerInitialize.t.sol	306		test_initialize_failsIfTickSpaceNeg	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_fails_if_tick_space_neg
+U0189	v4-core	test/PoolManagerInitialize.t.sol	316		test_initialize_gas	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_initialize_gas
 U0190	v4-core	test/ProtocolFeesImplementation.t.sol	34		test_setProtocolFeeController_succeedsNoRevert	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0191	v4-core	test/ProtocolFeesImplementation.t.sol	42		test_setProtocolFeeController_revertsWithNotAuthorized	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0192	v4-core	test/ProtocolFeesImplementation.t.sol	51		test_setProtocolFee_succeeds_gas	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
@@ -224,43 +224,43 @@ U0220	v4-core	test/Sync.t.sol	206		test_settle_nonNative_withoutSync_loseFunds	n
 U0221	v4-core	test/Sync.t.sol	254		test_settle_failsWithNativeERC20IfNotSyncedInOrder	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0222	v4-core	test/Sync.t.sol	299		test_settle_native_afterERC20Sync_succeeds	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0223	v4-core	test/Sync.t.sol	340		test_settle_twice_doesNotApplyDelta	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
-U0224	v4-core	test/Tick.t.sol	115		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForLowFee	pool	TODO
-U0225	v4-core	test/Tick.t.sol	122		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMediumFee	pool	TODO
-U0226	v4-core	test/Tick.t.sol	129		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForHighFee	pool	TODO
-U0227	v4-core	test/Tick.t.sol	136		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMinTickSpacing	pool	TODO
-U0228	v4-core	test/Tick.t.sol	143		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMaxTickSpacing	pool	TODO
-U0229	v4-core	test/Tick.t.sol	150		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForEntireRange	pool	TODO
-U0230	v4-core	test/Tick.t.sol	157		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueFor2302	pool	TODO
-U0231	v4-core	test/Tick.t.sol	164		testTick_tickSpacingToMaxLiquidityPerTick_gasCostMinTickSpacing	pool	TODO
-U0232	v4-core	test/Tick.t.sol	170		testTick_tickSpacingToMaxLiquidityPerTick_gasCost60TickSpacing	pool	TODO
-U0233	v4-core	test/Tick.t.sol	176		testTick_tickSpacingToMaxLiquidityPerTick_gasCostMaxTickSpacing	pool	TODO
-U0234	v4-core	test/Tick.t.sol	182		testTick_getFeeGrowthInside_returnsAllForTwoUninitializedTicksIfTickIsInside	pool	TODO
-U0235	v4-core	test/Tick.t.sol	189		testTick_getFeeGrowthInside_returns0ForTwoUninitializedTicksIfTickIsAbove	pool	TODO
-U0236	v4-core	test/Tick.t.sol	196		testTick_getFeeGrowthInside_returns0ForTwoUninitializedTicksIfTickIsBelow	pool	TODO
-U0237	v4-core	test/Tick.t.sol	203		testTick_getFeeGrowthInside_subtractsUpperTickIfBelow	pool	TODO
-U0238	v4-core	test/Tick.t.sol	219		testTick_getFeeGrowthInside_subtractsLowerTickIfAbove	pool	TODO
-U0239	v4-core	test/Tick.t.sol	235		testTick_getFeeGrowthInside_subtractsUpperAndLowerTickIfInside	pool	TODO
-U0240	v4-core	test/Tick.t.sol	258		testTick_getFeeGrowthInside_worksCorrectlyWithOverflowOnInsideTick	pool	TODO
-U0241	v4-core	test/Tick.t.sol	281		testTick_update_flipsFromZeroToNonzero	pool	TODO
-U0242	v4-core	test/Tick.t.sol	288		testTick_update_doesNotFlipFromNonzeroToGreaterNonzero	pool	TODO
-U0243	v4-core	test/Tick.t.sol	296		testTick_update_flipsFromNonzeroToZero	pool	TODO
-U0244	v4-core	test/Tick.t.sol	304		testTick_update_doesNotFlipFromNonzeroToLesserZero	pool	TODO
-U0245	v4-core	test/Tick.t.sol	312		testTick_update_netsTheLiquidityBasedOnUpperFlag	pool	TODO
-U0246	v4-core	test/Tick.t.sol	325		testTick_update_revertsOnOverflowLiquidityGross	pool	TODO
-U0247	v4-core	test/Tick.t.sol	332		testTick_update_assumesAllGrowthHappensBelowTicksLteCurrentTick	pool	TODO
-U0248	v4-core	test/Tick.t.sol	342		testTick_update_doesNotSetAnyGrowthFieldsIfTickIsAlreadyInitialized	pool	TODO
-U0249	v4-core	test/Tick.t.sol	353		testTick_update_doesNotSetAnyGrowthFieldsForTicksGtCurrentTick	pool	TODO
-U0250	v4-core	test/Tick.t.sol	363		testTick_update_liquidityParsing_parsesMaxUint128StoredLiquidityGrossBeforeUpdate	pool	TODO
-U0251	v4-core	test/Tick.t.sol	380		testTick_update_liquidityParsing_parsesMaxUint128StoredLiquidityGrossAfterUpdate	pool	TODO
-U0252	v4-core	test/Tick.t.sol	398		testTick_update_liquidityParsing_parsesMaxInt128StoredLiquidityGrossBeforeUpdate	pool	TODO
-U0253	v4-core	test/Tick.t.sol	415		testTick_update_liquidityParsing_parsesMaxInt128StoredLiquidityGrossAfterUpdate	pool	TODO
-U0254	v4-core	test/Tick.t.sol	433		testTick_update_fuzz	pool	TODO
-U0255	v4-core	test/Tick.t.sol	467		testTick_clear_deletesAllTheDataInTheTick	pool	TODO
-U0256	v4-core	test/Tick.t.sol	487		testTick_cross_flipsTheGrowthVariables	pool	TODO
-U0257	v4-core	test/Tick.t.sol	505		testTick_cross_twoFlipsAreNoOp	pool	TODO
-U0258	v4-core	test/Tick.t.sol	524		test_getPoolTickInfo	pool	TODO
-U0259	v4-core	test/Tick.t.sol	533		test_getPoolBitmapInfo	pool	TODO
-U0260	v4-core	test/Tick.t.sol	538		testTick_tickSpacingToParametersInvariants_fuzz	pool	TODO
+U0224	v4-core	test/Tick.t.sol	115		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForLowFee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_low_fee
+U0225	v4-core	test/Tick.t.sol	122		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMediumFee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_medium_fee
+U0226	v4-core	test/Tick.t.sol	129		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForHighFee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_high_fee
+U0227	v4-core	test/Tick.t.sol	136		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMinTickSpacing	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_min_tick_spacing
+U0228	v4-core	test/Tick.t.sol	143		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForMaxTickSpacing	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_max_tick_spacing
+U0229	v4-core	test/Tick.t.sol	150		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueForEntireRange	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for_entire_range
+U0230	v4-core	test/Tick.t.sol	157		testTick_tickSpacingToMaxLiquidityPerTick_returnsTheCorrectValueFor2302	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_returns_the_correct_value_for2302
+U0231	v4-core	test/Tick.t.sol	164		testTick_tickSpacingToMaxLiquidityPerTick_gasCostMinTickSpacing	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_gas_cost_min_tick_spacing
+U0232	v4-core	test/Tick.t.sol	170		testTick_tickSpacingToMaxLiquidityPerTick_gasCost60TickSpacing	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_gas_cost60_tick_spacing
+U0233	v4-core	test/Tick.t.sol	176		testTick_tickSpacingToMaxLiquidityPerTick_gasCostMaxTickSpacing	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_max_liquidity_per_tick_gas_cost_max_tick_spacing
+U0234	v4-core	test/Tick.t.sol	182		testTick_getFeeGrowthInside_returnsAllForTwoUninitializedTicksIfTickIsInside	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_returns_all_for_two_uninitialized_ticks_if_tick_is_inside
+U0235	v4-core	test/Tick.t.sol	189		testTick_getFeeGrowthInside_returns0ForTwoUninitializedTicksIfTickIsAbove	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_returns0_for_two_uninitialized_ticks_if_tick_is_above
+U0236	v4-core	test/Tick.t.sol	196		testTick_getFeeGrowthInside_returns0ForTwoUninitializedTicksIfTickIsBelow	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_returns0_for_two_uninitialized_ticks_if_tick_is_below
+U0237	v4-core	test/Tick.t.sol	203		testTick_getFeeGrowthInside_subtractsUpperTickIfBelow	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_subtracts_upper_tick_if_below
+U0238	v4-core	test/Tick.t.sol	219		testTick_getFeeGrowthInside_subtractsLowerTickIfAbove	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_subtracts_lower_tick_if_above
+U0239	v4-core	test/Tick.t.sol	235		testTick_getFeeGrowthInside_subtractsUpperAndLowerTickIfInside	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_subtracts_upper_and_lower_tick_if_inside
+U0240	v4-core	test/Tick.t.sol	258		testTick_getFeeGrowthInside_worksCorrectlyWithOverflowOnInsideTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_get_fee_growth_inside_works_correctly_with_overflow_on_inside_tick
+U0241	v4-core	test/Tick.t.sol	281		testTick_update_flipsFromZeroToNonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_flips_from_zero_to_nonzero
+U0242	v4-core	test/Tick.t.sol	288		testTick_update_doesNotFlipFromNonzeroToGreaterNonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_does_not_flip_from_nonzero_to_greater_nonzero
+U0243	v4-core	test/Tick.t.sol	296		testTick_update_flipsFromNonzeroToZero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_flips_from_nonzero_to_zero
+U0244	v4-core	test/Tick.t.sol	304		testTick_update_doesNotFlipFromNonzeroToLesserZero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_does_not_flip_from_nonzero_to_lesser_zero
+U0245	v4-core	test/Tick.t.sol	312		testTick_update_netsTheLiquidityBasedOnUpperFlag	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_nets_the_liquidity_based_on_upper_flag
+U0246	v4-core	test/Tick.t.sol	325		testTick_update_revertsOnOverflowLiquidityGross	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_reverts_on_overflow_liquidity_gross
+U0247	v4-core	test/Tick.t.sol	332		testTick_update_assumesAllGrowthHappensBelowTicksLteCurrentTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_assumes_all_growth_happens_below_ticks_lte_current_tick
+U0248	v4-core	test/Tick.t.sol	342		testTick_update_doesNotSetAnyGrowthFieldsIfTickIsAlreadyInitialized	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_does_not_set_any_growth_fields_if_tick_is_already_initialized
+U0249	v4-core	test/Tick.t.sol	353		testTick_update_doesNotSetAnyGrowthFieldsForTicksGtCurrentTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_does_not_set_any_growth_fields_for_ticks_gt_current_tick
+U0250	v4-core	test/Tick.t.sol	363		testTick_update_liquidityParsing_parsesMaxUint128StoredLiquidityGrossBeforeUpdate	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_liquidity_parsing_parses_max_uint128_stored_liquidity_gross_before_update
+U0251	v4-core	test/Tick.t.sol	380		testTick_update_liquidityParsing_parsesMaxUint128StoredLiquidityGrossAfterUpdate	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_liquidity_parsing_parses_max_uint128_stored_liquidity_gross_after_update
+U0252	v4-core	test/Tick.t.sol	398		testTick_update_liquidityParsing_parsesMaxInt128StoredLiquidityGrossBeforeUpdate	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_liquidity_parsing_parses_max_int128_stored_liquidity_gross_before_update
+U0253	v4-core	test/Tick.t.sol	415		testTick_update_liquidityParsing_parsesMaxInt128StoredLiquidityGrossAfterUpdate	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_liquidity_parsing_parses_max_int128_stored_liquidity_gross_after_update
+U0254	v4-core	test/Tick.t.sol	433		testTick_update_fuzz	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_update_fuzz
+U0255	v4-core	test/Tick.t.sol	467		testTick_clear_deletesAllTheDataInTheTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_clear_deletes_all_the_data_in_the_tick
+U0256	v4-core	test/Tick.t.sol	487		testTick_cross_flipsTheGrowthVariables	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_cross_flips_the_growth_variables
+U0257	v4-core	test/Tick.t.sol	505		testTick_cross_twoFlipsAreNoOp	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_cross_two_flips_are_no_op
+U0258	v4-core	test/Tick.t.sol	524		test_getPoolTickInfo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_pool_tick_info
+U0259	v4-core	test/Tick.t.sol	533		test_getPoolBitmapInfo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_pool_bitmap_info
+U0260	v4-core	test/Tick.t.sol	538		testTick_tickSpacingToParametersInvariants_fuzz	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_tick_tick_spacing_to_parameters_invariants_fuzz
 U0261	v4-core	test/libraries/BitMath.t.sol	8		test_mostSignificantBit_revertsWhenZero	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_reverts_when_zero
 U0262	v4-core	test/libraries/BitMath.t.sol	13		test_mostSignificantBit_one	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_one
 U0263	v4-core	test/libraries/BitMath.t.sol	17		test_mostSignificantBit_two	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::test_most_significant_bit_two
@@ -367,14 +367,14 @@ U0363	v4-core	test/libraries/NonzeroDeltaCount.t.sol	8		test_incrementNonzeroDel
 U0364	v4-core	test/libraries/NonzeroDeltaCount.t.sol	14		test_decrementNonzeroDeltaCount	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0365	v4-core	test/libraries/NonzeroDeltaCount.t.sol	24		test_fuzz_nonzeroDeltaCount	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0366	v4-core	test/libraries/NonzeroDeltaCount.t.sol	43		test_nonzeroDeltaCountSlot	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
-U0367	v4-core	test/libraries/Pool.t.sol	29		test_pool_initialize	pool	TODO
-U0368	v4-core	test/libraries/Pool.t.sol	43		test_modifyLiquidity	pool	TODO
-U0369	v4-core	test/libraries/Pool.t.sol	90		test_fuzz_swap	pool	TODO
-U0370	v4-core	test/libraries/Pool.t.sol	173		test_fuzz_tickSpacingToMaxLiquidityPerTick	pool	TODO
+U0367	v4-core	test/libraries/Pool.t.sol	29		test_pool_initialize	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_pool_initialize
+U0368	v4-core	test/libraries/Pool.t.sol	43		test_modifyLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_modify_liquidity
+U0369	v4-core	test/libraries/Pool.t.sol	90		test_fuzz_swap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_swap
+U0370	v4-core	test/libraries/Pool.t.sol	173		test_fuzz_tickSpacingToMaxLiquidityPerTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::test_fuzz_tick_spacing_to_max_liquidity_per_tick
 U0371	v4-core	test/libraries/PoolId.t.sol	9		test_fuzz_toId	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
-U0372	v4-core	test/libraries/Position.t.sol	13		test_fuzz_get	pool	TODO
-U0373	v4-core	test/libraries/Position.t.sol	26		test_fuzz_update	pool	TODO
-U0374	v4-core	test/libraries/Position.t.sol	75		test_fuzz_calculatePositionKey	pool	TODO
+U0372	v4-core	test/libraries/Position.t.sol	13		test_fuzz_get	pool	na:positions are numbered; no keccak position key exists
+U0373	v4-core	test/libraries/Position.t.sol	26		test_fuzz_update	pool	rust:backend/canisters/swapic_dex/core/src/position/tests.rs::test_fuzz_update
+U0374	v4-core	test/libraries/Position.t.sol	75		test_fuzz_calculatePositionKey	pool	na:positions are numbered; no keccak position key exists
 U0375	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	9		test_getZeroForOneFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0376	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	14		test_fuzz_getZeroForOneFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
 U0377	v4-core	test/libraries/ProtocolFeeLibrary.t.sol	18		test_getOneForZeroFee	na	na:v4 protocol fee model replaced by the v3 1/N share (Jeff 2026-12-08); protocol fee and CollectProtocolFees tests cover ours
@@ -436,24 +436,24 @@ U0432	v4-core	test/libraries/SqrtPriceMath.t.sol	310		test_getAmount1Delta_1Amou
 U0433	v4-core	test/libraries/SqrtPriceMath.t.sol	324		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsTrue	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount1_delta_gas_cost_for_amount1_where_round_up_is_true
 U0434	v4-core	test/libraries/SqrtPriceMath.t.sol	330		test_getAmount1Delta_gasCostForAmount1WhereRoundUpIsFalse	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_get_amount1_delta_gas_cost_for_amount1_where_round_up_is_false
 U0435	v4-core	test/libraries/SqrtPriceMath.t.sol	336		test_swapComputation_sqrtPTimessqrtQOverflows	math	rust:backend/canisters/swapic_dex/core/src/math/sqrt_price_math/tests.rs::test_swap_computation_sqrt_p_timessqrt_q_overflows
-U0436	v4-core	test/libraries/StateLibrary.t.sol	38		test_getSlot0	pool	TODO
-U0437	v4-core	test/libraries/StateLibrary.t.sol	62		test_getTickLiquidity	pool	TODO
-U0438	v4-core	test/libraries/StateLibrary.t.sol	75		test_fuzz_getTickLiquidity	pool	TODO
-U0439	v4-core	test/libraries/StateLibrary.t.sol	102		test_fuzz_getTickLiquidity_two_positions	pool	TODO
-U0440	v4-core	test/libraries/StateLibrary.t.sol	169		test_getFeeGrowthGlobals0	pool	TODO
-U0441	v4-core	test/libraries/StateLibrary.t.sol	192		test_getFeeGrowthGlobals1	pool	TODO
-U0442	v4-core	test/libraries/StateLibrary.t.sol	214		test_getLiquidity	pool	TODO
-U0443	v4-core	test/libraries/StateLibrary.t.sol	225		test_fuzz_getLiquidity	pool	TODO
-U0444	v4-core	test/libraries/StateLibrary.t.sol	239		test_getTickBitmap	pool	TODO
-U0445	v4-core	test/libraries/StateLibrary.t.sol	259		test_fuzz_getTickBitmap	pool	TODO
-U0446	v4-core	test/libraries/StateLibrary.t.sol	277		test_getPositionInfo	pool	TODO
-U0447	v4-core	test/libraries/StateLibrary.t.sol	305		test_fuzz_getPositionInfo	pool	TODO
-U0448	v4-core	test/libraries/StateLibrary.t.sol	346		test_getTickFeeGrowthOutside	pool	TODO
-U0449	v4-core	test/libraries/StateLibrary.t.sol	378		test_getTickInfo	pool	TODO
-U0450	v4-core	test/libraries/StateLibrary.t.sol	413		test_getFeeGrowthInside	pool	TODO
-U0451	v4-core	test/libraries/StateLibrary.t.sol	448		test_fuzz_getFeeGrowthInside	pool	TODO
-U0452	v4-core	test/libraries/StateLibrary.t.sol	481		test_getPositionLiquidity	pool	TODO
-U0453	v4-core	test/libraries/StateLibrary.t.sol	496		test_fuzz_getPositionLiquidity	pool	TODO
+U0436	v4-core	test/libraries/StateLibrary.t.sol	38		test_getSlot0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_slot0
+U0437	v4-core	test/libraries/StateLibrary.t.sol	62		test_getTickLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_tick_liquidity
+U0438	v4-core	test/libraries/StateLibrary.t.sol	75		test_fuzz_getTickLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_tick_liquidity
+U0439	v4-core	test/libraries/StateLibrary.t.sol	102		test_fuzz_getTickLiquidity_two_positions	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_tick_liquidity_two_positions
+U0440	v4-core	test/libraries/StateLibrary.t.sol	169		test_getFeeGrowthGlobals0	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_fee_growth_globals0
+U0441	v4-core	test/libraries/StateLibrary.t.sol	192		test_getFeeGrowthGlobals1	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_fee_growth_globals1
+U0442	v4-core	test/libraries/StateLibrary.t.sol	214		test_getLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_liquidity
+U0443	v4-core	test/libraries/StateLibrary.t.sol	225		test_fuzz_getLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_liquidity
+U0444	v4-core	test/libraries/StateLibrary.t.sol	239		test_getTickBitmap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_tick_bitmap
+U0445	v4-core	test/libraries/StateLibrary.t.sol	259		test_fuzz_getTickBitmap	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_tick_bitmap
+U0446	v4-core	test/libraries/StateLibrary.t.sol	277		test_getPositionInfo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_position_info
+U0447	v4-core	test/libraries/StateLibrary.t.sol	305		test_fuzz_getPositionInfo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_position_info
+U0448	v4-core	test/libraries/StateLibrary.t.sol	346		test_getTickFeeGrowthOutside	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_tick_fee_growth_outside
+U0449	v4-core	test/libraries/StateLibrary.t.sol	378		test_getTickInfo	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_tick_info
+U0450	v4-core	test/libraries/StateLibrary.t.sol	413		test_getFeeGrowthInside	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_fee_growth_inside
+U0451	v4-core	test/libraries/StateLibrary.t.sol	448		test_fuzz_getFeeGrowthInside	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_fee_growth_inside
+U0452	v4-core	test/libraries/StateLibrary.t.sol	481		test_getPositionLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_get_position_liquidity
+U0453	v4-core	test/libraries/StateLibrary.t.sol	496		test_fuzz_getPositionLiquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v4.rs::test_fuzz_get_position_liquidity
 U0454	v4-core	test/libraries/SwapMath.t.sol	11		test_fuzz_getSqrtPriceTarget	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_fuzz_get_sqrt_price_target
 U0455	v4-core	test/libraries/SwapMath.t.sol	23		test_computeSwapStep_exactAmountIn_oneForZero_thatGetsCappedAtPriceTargetIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_in_one_for_zero_that_gets_capped_at_price_target_in
 U0456	v4-core	test/libraries/SwapMath.t.sol	46		test_computeSwapStep_exactAmountOut_oneForZero_thatGetsCappedAtPriceTargetIn	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_exact_amount_out_one_for_zero_that_gets_capped_at_price_target_in
@@ -1284,32 +1284,32 @@ U1280	v3-core	test/SwapMath.spec.ts	278	gas	swap one for zero exact in partial	m
 U1281	v3-core	test/SwapMath.spec.ts	289	gas	swap zero for one exact in partial	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_swap_zero_for_one_exact_in_partial
 U1282	v3-core	test/SwapMath.spec.ts	300	gas	swap one for zero exact out partial	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_swap_one_for_zero_exact_in_partial
 U1283	v3-core	test/SwapMath.spec.ts	311	gas	swap zero for one exact out partial	math	rust:backend/canisters/swapic_dex/core/src/math/swap_math/tests.rs::test_compute_swap_step_swap_zero_for_one_exact_in_partial
-U1284	v3-core	test/Tick.spec.ts	20	#tickSpacingToMaxLiquidityPerTick	returns the correct value for low fee	pool	TODO
-U1285	v3-core	test/Tick.spec.ts	25	#tickSpacingToMaxLiquidityPerTick	returns the correct value for medium fee	pool	TODO
-U1286	v3-core	test/Tick.spec.ts	30	#tickSpacingToMaxLiquidityPerTick	returns the correct value for high fee	pool	TODO
-U1287	v3-core	test/Tick.spec.ts	35	#tickSpacingToMaxLiquidityPerTick	returns the correct value for entire range	pool	TODO
-U1288	v3-core	test/Tick.spec.ts	40	#tickSpacingToMaxLiquidityPerTick	returns the correct value for 2302	pool	TODO
-U1289	v3-core	test/Tick.spec.ts	48	#getFeeGrowthInside	returns all for two uninitialized ticks if tick is inside	pool	TODO
-U1290	v3-core	test/Tick.spec.ts	53	#getFeeGrowthInside	returns 0 for two uninitialized ticks if tick is above	pool	TODO
-U1291	v3-core	test/Tick.spec.ts	58	#getFeeGrowthInside	returns 0 for two uninitialized ticks if tick is below	pool	TODO
-U1292	v3-core	test/Tick.spec.ts	64		subtracts upper tick if below	pool	TODO
-U1293	v3-core	test/Tick.spec.ts	80		subtracts lower tick if above	pool	TODO
-U1294	v3-core	test/Tick.spec.ts	96		subtracts upper and lower tick if inside	pool	TODO
-U1295	v3-core	test/Tick.spec.ts	122		works correctly with overflow on inside tick	pool	TODO
-U1296	v3-core	test/Tick.spec.ts	150	#update	flips from zero to nonzero	pool	TODO
-U1297	v3-core	test/Tick.spec.ts	153	#update	does not flip from nonzero to greater nonzero	pool	TODO
-U1298	v3-core	test/Tick.spec.ts	157	#update	flips from nonzero to zero	pool	TODO
-U1299	v3-core	test/Tick.spec.ts	161	#update	does not flip from nonzero to lesser nonzero	pool	TODO
-U1300	v3-core	test/Tick.spec.ts	165	#update	does not flip from nonzero to lesser nonzero	pool	TODO
-U1301	v3-core	test/Tick.spec.ts	169	#update	reverts if total liquidity gross is greater than max	pool	TODO
-U1302	v3-core	test/Tick.spec.ts	174	#update	nets the liquidity based on upper flag	pool	TODO
-U1303	v3-core	test/Tick.spec.ts	183	#update	reverts on overflow liquidity gross	pool	TODO
-U1304	v3-core	test/Tick.spec.ts	187	#update	assumes all growth happens below ticks lte current tick	pool	TODO
-U1305	v3-core	test/Tick.spec.ts	204	#update	does not set any growth fields if tick is already initialized	pool	TODO
-U1306	v3-core	test/Tick.spec.ts	222	#update	does not set any growth fields for ticks gt current tick	pool	TODO
-U1307	v3-core	test/Tick.spec.ts	243	#clear	deletes all the data in the tick	pool	TODO
-U1308	v3-core	test/Tick.spec.ts	277	#cross	flips the growth variables	pool	TODO
-U1309	v3-core	test/Tick.spec.ts	302	#cross	two flips are no op	pool	TODO
+U1284	v3-core	test/Tick.spec.ts	20	#tickSpacingToMaxLiquidityPerTick	returns the correct value for low fee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_the_correct_value_for_low_fee
+U1285	v3-core	test/Tick.spec.ts	25	#tickSpacingToMaxLiquidityPerTick	returns the correct value for medium fee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_the_correct_value_for_medium_fee
+U1286	v3-core	test/Tick.spec.ts	30	#tickSpacingToMaxLiquidityPerTick	returns the correct value for high fee	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_the_correct_value_for_high_fee
+U1287	v3-core	test/Tick.spec.ts	35	#tickSpacingToMaxLiquidityPerTick	returns the correct value for entire range	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_the_correct_value_for_entire_range
+U1288	v3-core	test/Tick.spec.ts	40	#tickSpacingToMaxLiquidityPerTick	returns the correct value for 2302	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_the_correct_value_for_2302
+U1289	v3-core	test/Tick.spec.ts	48	#getFeeGrowthInside	returns all for two uninitialized ticks if tick is inside	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_all_for_two_uninitialized_ticks_if_tick_is_inside
+U1290	v3-core	test/Tick.spec.ts	53	#getFeeGrowthInside	returns 0 for two uninitialized ticks if tick is above	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_0_for_two_uninitialized_ticks_if_tick_is_above
+U1291	v3-core	test/Tick.spec.ts	58	#getFeeGrowthInside	returns 0 for two uninitialized ticks if tick is below	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::returns_0_for_two_uninitialized_ticks_if_tick_is_below
+U1292	v3-core	test/Tick.spec.ts	64		subtracts upper tick if below	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::subtracts_upper_tick_if_below
+U1293	v3-core	test/Tick.spec.ts	80		subtracts lower tick if above	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::subtracts_lower_tick_if_above
+U1294	v3-core	test/Tick.spec.ts	96		subtracts upper and lower tick if inside	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::subtracts_upper_and_lower_tick_if_inside
+U1295	v3-core	test/Tick.spec.ts	122		works correctly with overflow on inside tick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::works_correctly_with_overflow_on_inside_tick
+U1296	v3-core	test/Tick.spec.ts	150	#update	flips from zero to nonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::flips_from_zero_to_nonzero
+U1297	v3-core	test/Tick.spec.ts	153	#update	does not flip from nonzero to greater nonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::does_not_flip_from_nonzero_to_greater_nonzero
+U1298	v3-core	test/Tick.spec.ts	157	#update	flips from nonzero to zero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::flips_from_nonzero_to_zero
+U1299	v3-core	test/Tick.spec.ts	161	#update	does not flip from nonzero to lesser nonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::does_not_flip_from_nonzero_to_lesser_nonzero
+U1300	v3-core	test/Tick.spec.ts	165	#update	does not flip from nonzero to lesser nonzero	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::does_not_flip_from_nonzero_to_lesser_nonzero
+U1301	v3-core	test/Tick.spec.ts	169	#update	reverts if total liquidity gross is greater than max	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::reverts_if_total_liquidity_gross_is_greater_than_max
+U1302	v3-core	test/Tick.spec.ts	174	#update	nets the liquidity based on upper flag	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::nets_the_liquidity_based_on_upper_flag
+U1303	v3-core	test/Tick.spec.ts	183	#update	reverts on overflow liquidity gross	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::reverts_on_overflow_liquidity_gross
+U1304	v3-core	test/Tick.spec.ts	187	#update	assumes all growth happens below ticks lte current tick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::assumes_all_growth_happens_below_ticks_lte_current_tick
+U1305	v3-core	test/Tick.spec.ts	204	#update	does not set any growth fields if tick is already initialized	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::does_not_set_any_growth_fields_if_tick_is_already_initialized
+U1306	v3-core	test/Tick.spec.ts	222	#update	does not set any growth fields for ticks gt current tick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::does_not_set_any_growth_fields_for_ticks_gt_current_tick
+U1307	v3-core	test/Tick.spec.ts	243	#clear	deletes all the data in the tick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::deletes_all_the_data_in_the_tick
+U1308	v3-core	test/Tick.spec.ts	277	#cross	flips the growth variables	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::flips_the_growth_variables
+U1309	v3-core	test/Tick.spec.ts	302	#cross	two flips are no op	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::two_flips_are_no_op
 U1310	v3-core	test/TickBitmap.spec.ts	21	#isInitialized	is false at first	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_false_at_first
 U1311	v3-core	test/TickBitmap.spec.ts	24	#isInitialized	is flipped by #flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_flipped_by_flip_tick
 U1312	v3-core	test/TickBitmap.spec.ts	28	#isInitialized	is flipped back by #flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::v3_is_initialized_is_flipped_back_by_flip_tick
@@ -2619,11 +2619,11 @@ U2615	v3-core	contracts/test/SwapMathEchidnaTest.sol	7	echidna	checkComputeSwapS
 U2616	v3-core	contracts/test/TickBitmapEchidnaTest.sol	12	echidna	isInitialized	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_is_initialized
 U2617	v3-core	contracts/test/TickBitmapEchidnaTest.sol	17	echidna	flipTick	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_flip_tick
 U2618	v3-core	contracts/test/TickBitmapEchidnaTest.sol	23	echidna	checkNextInitializedTickWithinOneWordInvariants	math	rust:backend/canisters/swapic_dex/core/src/tick_bitmap/tests.rs::echidna_check_next_initialized_tick_within_one_word_invariants
-U2619	v3-core	contracts/test/TickEchidnaTest.sol	7	echidna	checkTickSpacingToParametersInvariants	pool	TODO
+U2619	v3-core	contracts/test/TickEchidnaTest.sol	7	echidna	checkTickSpacingToParametersInvariants	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::check_tick_spacing_to_parameters_invariants
 U2620	v3-core	contracts/test/TickMathEchidnaTest.sol	8	echidna	checkGetSqrtRatioAtTickInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::echidna_check_get_sqrt_ratio_at_tick_invariants
 U2621	v3-core	contracts/test/TickMathEchidnaTest.sol	16	echidna	checkGetTickAtSqrtRatioInvariants	math	rust:backend/canisters/swapic_dex/core/src/math/tick_math/tests.rs::echidna_check_get_tick_at_sqrt_ratio_invariants
-U2622	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	25	echidna	increaseFeeGrowthGlobal0X128	pool	TODO
-U2623	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	31	echidna	increaseFeeGrowthGlobal1X128	pool	TODO
-U2624	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	37	echidna	setPosition	pool	TODO
-U2625	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	96	echidna	moveToTick	pool	TODO
+U2622	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	25	echidna	increaseFeeGrowthGlobal0X128	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::tick_overflow_safety_echidna_test
+U2623	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	31	echidna	increaseFeeGrowthGlobal1X128	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::tick_overflow_safety_echidna_test
+U2624	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	37	echidna	setPosition	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::tick_overflow_safety_echidna_test
+U2625	v3-core	contracts/test/TickOverflowSafetyEchidnaTest.sol	96	echidna	moveToTick	pool	rust:backend/canisters/swapic_dex/core/src/tick/tests.rs::tick_overflow_safety_echidna_test
 U2626	v3-core	contracts/test/UnsafeMathEchidnaTest.sol	7	echidna	checkDivRoundingUp	math	rust:backend/canisters/swapic_dex/core/src/math/unsafe_math/tests.rs::echidna_check_div_rounding_up
