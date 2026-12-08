@@ -1,6 +1,6 @@
 use bity_ic_types::BuildVersion;
 use candid::Nat;
-use ic_management_canister_types::CanisterStatusType;
+use ic_management_canister_types::{CanisterInstallMode, CanisterStatusType};
 use swapic_dex_api_canister::{Args, ConfigView, TransferResolution, UpgradeArgs};
 use swapic_dex_core::events::{self, EventKind};
 use swapic_dex_core::types::BuildVersion as StoredVersion;
@@ -89,6 +89,51 @@ fn an_upgrade_that_resolves_a_transfer_that_is_not_stuck_fails_and_changes_nothi
             }]),
         }));
 
+        assert_unchanged(env, &config, &events);
+    });
+}
+
+/// The config of a later layout: version 2, then a second field that this code reads as a
+/// `BuildVersion` and that layout stores as text, so this code cannot decode it. CBOR: an array
+/// of two items, 2 and "later".
+fn config_of_a_later_layout() -> Vec<u8> {
+    let mut bytes = vec![0x82, 0x02, 0x65];
+    bytes.extend_from_slice(b"later");
+    bytes
+}
+
+#[test]
+fn hardening_49_an_upgrade_over_a_layout_the_code_does_not_know_fails_and_the_old_code_runs_on() {
+    with_installed_dex(|env| {
+        let config = env.config();
+        let events = download_event_log(env).blocks;
+        let later = config_of_a_later_layout();
+        let installed = env.replace_config_bytes(later.clone());
+        let upgrade = upgrade_args(BuildVersion::new(0, 2, 0));
+
+        env.propose_upgrade(&upgrade);
+
+        // The old code runs on, and the refusal is the typed one: root's own install_code call
+        // gets it back.
+        assert_eq!(env.module_hash(), Some(wasm_hash()));
+        assert_eq!(env.status(), CanisterStatusType::Running);
+        let refusal = env
+            .install_code_as(
+                env.sns.root_id,
+                CanisterInstallMode::Upgrade(None),
+                &upgrade,
+            )
+            .unwrap_err();
+        assert!(
+            refusal
+                .reject_message
+                .contains("upgrade refused: UnknownLayout { found: Some(2) }"),
+            "{refusal:?}"
+        );
+        assert_eq!(env.module_hash(), Some(wasm_hash()));
+        // The stored config is still the one the test wrote; with the installed bytes back, the
+        // state is the one the install left.
+        assert_eq!(env.replace_config_bytes(installed), later);
         assert_unchanged(env, &config, &events);
     });
 }

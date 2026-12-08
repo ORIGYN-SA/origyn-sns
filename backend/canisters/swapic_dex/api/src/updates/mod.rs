@@ -3,6 +3,7 @@
 pub mod add_liquidity;
 pub mod collect_fees;
 pub mod create_pool;
+pub mod debug_replace_config_bytes;
 pub mod deposit;
 pub mod guardian_pause;
 pub mod icrc21_canister_call_consent_message;

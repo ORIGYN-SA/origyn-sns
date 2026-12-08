@@ -339,4 +339,15 @@ impl DexEnv {
     pub fn state_dump(&self) -> Vec<u8> {
         swapic_dex::debug_state_dump(&self.pic.borrow(), random_principal(), self.dex, &())
     }
+
+    /// The `debug_replace_config_bytes` update: stores `bytes` as the config's bytes and
+    /// returns the old ones.
+    pub fn replace_config_bytes(&self, bytes: Vec<u8>) -> Vec<u8> {
+        swapic_dex::debug_replace_config_bytes(
+            &self.pic.borrow(),
+            random_principal(),
+            self.dex,
+            &bytes,
+        )
+    }
 }
