@@ -2246,7 +2246,7 @@ U2242	v3-periphery	test/NonfungiblePositionManager.spec.ts	638		cannot decrease 
 U2243	v3-periphery	test/NonfungiblePositionManager.spec.ts	644		cannot decrease for more than the liquidity of the nft position	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_cannot_decrease_for_more_than_the_liquidity_of_the_nft_position
 U2244	v3-periphery	test/NonfungiblePositionManager.spec.ts	663		gas partial decrease	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_decreases_position_liquidity
 U2245	v3-periphery	test/NonfungiblePositionManager.spec.ts	669		gas complete decrease	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::decrease_liquidity_can_decrease_for_all_the_liquidity
-U2246	v3-periphery	test/NonfungiblePositionManager.spec.ts	701		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_no_op_if_no_tokens_are_owed
+U2246	v3-periphery	test/NonfungiblePositionManager.spec.ts	701		emits an event	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::ten_k_of_token0_fees_collect_actually_collected
 U2247	v3-periphery	test/NonfungiblePositionManager.spec.ts	703		cannot be called by other addresses	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_cannot_be_called_by_other_addresses
 U2248	v3-periphery	test/NonfungiblePositionManager.spec.ts	714		cannot be called with 0 for both amounts	ops	na:collect has no maximum amounts; it pays every fee owed
 U2249	v3-periphery	test/NonfungiblePositionManager.spec.ts	725		no op if no tokens are owed	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::collect_no_op_if_no_tokens_are_owed
@@ -2421,21 +2421,21 @@ U2417	v3-periphery	test/SelfPermit.spec.ts	135		fails if permit is submitted ext
 U2418	v3-periphery	test/SelfPermit.spec.ts	158	#selfPermitAllowedIfNecessary	works	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2419	v3-periphery	test/SelfPermit.spec.ts	168		skips if already max approved	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2420	v3-periphery	test/SelfPermit.spec.ts	179		does not fail if permit is submitted externally	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2421	v3-periphery	test/SwapRouter.gas.spec.ts	272	#exactInput	0 -> 1	route	TODO
-U2422	v3-periphery	test/SwapRouter.gas.spec.ts	276		0 -> 1 minimal	route	TODO
-U2423	v3-periphery	test/SwapRouter.gas.spec.ts	284		0 -> 1 -> 2	route	TODO
-U2424	v3-periphery	test/SwapRouter.gas.spec.ts	293		WETH9 -> 0	route	TODO
-U2425	v3-periphery	test/SwapRouter.gas.spec.ts	302		0 -> WETH9	route	TODO
-U2426	v3-periphery	test/SwapRouter.gas.spec.ts	313	#exactInputSingle	0 -> 1	route	TODO
-U2427	v3-periphery	test/SwapRouter.gas.spec.ts	317		WETH9 -> 0	route	TODO
-U2428	v3-periphery	test/SwapRouter.gas.spec.ts	327		0 -> WETH9	route	TODO
-U2429	v3-periphery	test/SwapRouter.gas.spec.ts	339	#exactOutput	0 -> 1	route	TODO
-U2430	v3-periphery	test/SwapRouter.gas.spec.ts	343		0 -> 1 -> 2	route	TODO
-U2431	v3-periphery	test/SwapRouter.gas.spec.ts	347		WETH9 -> 0	route	TODO
-U2432	v3-periphery	test/SwapRouter.gas.spec.ts	351		0 -> WETH9	route	TODO
-U2433	v3-periphery	test/SwapRouter.gas.spec.ts	357	#exactOutputSingle	0 -> 1	route	TODO
-U2434	v3-periphery	test/SwapRouter.gas.spec.ts	361		WETH9 -> 0	route	TODO
-U2435	v3-periphery	test/SwapRouter.gas.spec.ts	365		0 -> WETH9	route	TODO
+U2421	v3-periphery	test/SwapRouter.gas.spec.ts	272	#exactInput	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1
+U2422	v3-periphery	test/SwapRouter.gas.spec.ts	276		0 -> 1 minimal	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1_minimal
+U2423	v3-periphery	test/SwapRouter.gas.spec.ts	284		0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1_to_2
+U2424	v3-periphery	test/SwapRouter.gas.spec.ts	293		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2425	v3-periphery	test/SwapRouter.gas.spec.ts	302		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2426	v3-periphery	test/SwapRouter.gas.spec.ts	313	#exactInputSingle	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_single_0_to_1
+U2427	v3-periphery	test/SwapRouter.gas.spec.ts	317		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2428	v3-periphery	test/SwapRouter.gas.spec.ts	327		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2429	v3-periphery	test/SwapRouter.gas.spec.ts	339	#exactOutput	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_0_to_1
+U2430	v3-periphery	test/SwapRouter.gas.spec.ts	343		0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_0_to_1_to_2
+U2431	v3-periphery	test/SwapRouter.gas.spec.ts	347		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2432	v3-periphery	test/SwapRouter.gas.spec.ts	351		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2433	v3-periphery	test/SwapRouter.gas.spec.ts	357	#exactOutputSingle	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_single_0_to_1
+U2434	v3-periphery	test/SwapRouter.gas.spec.ts	361		WETH9 -> 0	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2435	v3-periphery	test/SwapRouter.gas.spec.ts	365		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2436	v3-periphery	test/SwapRouter.spec.ts	94		bytecode size	route	na:EVM bytecode size and init code hash; a canister has neither
 U2437	v3-periphery	test/SwapRouter.spec.ts	174	single-pool	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_0_to_1
 U2438	v3-periphery	test/SwapRouter.spec.ts	193		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::exact_input_single_pool_1_to_0
@@ -2562,21 +2562,21 @@ U2558	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	45	snapshot	QuoterV2
 U2559	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	47	snapshot	QuoterV2 quotes #quoteExactOutput 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_1
 U2560	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	49	snapshot	QuoterV2 quotes #quoteExactOutputSingle 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_0_to_1
 U2561	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	51	snapshot	QuoterV2 quotes #quoteExactOutputSingle 1 -> 0 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_single_1_to_0
-U2562	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	3	snapshot	SwapRouter gas tests #exactInput 0 -> 1 -> 2 1	route	TODO
-U2563	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	5	snapshot	SwapRouter gas tests #exactInput 0 -> 1 1	route	TODO
-U2564	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	7	snapshot	SwapRouter gas tests #exactInput 0 -> 1 minimal 1	route	TODO
-U2565	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	9	snapshot	SwapRouter gas tests #exactInput 0 -> WETH9 1	route	TODO
-U2566	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	11	snapshot	SwapRouter gas tests #exactInput WETH9 -> 0 1	route	TODO
-U2567	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	13	snapshot	SwapRouter gas tests #exactInputSingle 0 -> 1 1	route	TODO
-U2568	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	15	snapshot	SwapRouter gas tests #exactInputSingle 0 -> WETH9 1	route	TODO
-U2569	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	17	snapshot	SwapRouter gas tests #exactInputSingle WETH9 -> 0 1	route	TODO
-U2570	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	19	snapshot	SwapRouter gas tests #exactOutput 0 -> 1 -> 2 1	route	TODO
-U2571	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	21	snapshot	SwapRouter gas tests #exactOutput 0 -> 1 1	route	TODO
-U2572	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	23	snapshot	SwapRouter gas tests #exactOutput 0 -> WETH9 1	route	TODO
-U2573	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	25	snapshot	SwapRouter gas tests #exactOutput WETH9 -> 0 1	route	TODO
-U2574	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	27	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> 1 1	route	TODO
-U2575	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	29	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> WETH9 1	route	TODO
-U2576	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	31	snapshot	SwapRouter gas tests #exactOutputSingle WETH9 -> 0 1	route	TODO
+U2562	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	3	snapshot	SwapRouter gas tests #exactInput 0 -> 1 -> 2 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1_to_2
+U2563	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	5	snapshot	SwapRouter gas tests #exactInput 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1
+U2564	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	7	snapshot	SwapRouter gas tests #exactInput 0 -> 1 minimal 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_0_to_1_minimal
+U2565	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	9	snapshot	SwapRouter gas tests #exactInput 0 -> WETH9 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2566	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	11	snapshot	SwapRouter gas tests #exactInput WETH9 -> 0 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2567	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	13	snapshot	SwapRouter gas tests #exactInputSingle 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_input_single_0_to_1
+U2568	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	15	snapshot	SwapRouter gas tests #exactInputSingle 0 -> WETH9 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2569	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	17	snapshot	SwapRouter gas tests #exactInputSingle WETH9 -> 0 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2570	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	19	snapshot	SwapRouter gas tests #exactOutput 0 -> 1 -> 2 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_0_to_1_to_2
+U2571	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	21	snapshot	SwapRouter gas tests #exactOutput 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_0_to_1
+U2572	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	23	snapshot	SwapRouter gas tests #exactOutput 0 -> WETH9 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2573	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	25	snapshot	SwapRouter gas tests #exactOutput WETH9 -> 0 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2574	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	27	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_router_gas.rs::exact_output_single_0_to_1
+U2575	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	29	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> WETH9 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U2576	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	31	snapshot	SwapRouter gas tests #exactOutputSingle WETH9 -> 0 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2577	v3-periphery	test/__snapshots__/SwapRouter.spec.ts.snap	3	snapshot	SwapRouter bytecode size 1	route	na:EVM bytecode size and init code hash; a canister has neither
 U2578	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	3	snapshot	TickLens #getPopulatedTicksInWord fully populated ticks 1	impl	TODO
 U2579	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	5	snapshot	TickLens #getPopulatedTicksInWord gas for single populated tick 1	impl	TODO
