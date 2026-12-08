@@ -1,0 +1,378 @@
+use bity_ic_types::BuildVersion;
+use candid::{CandidType, Nat, Principal};
+use serde::Deserialize;
+
+use crate::{Account, FeeTier, LedgerKind, Limits, PauseState, PoolKey};
+
+/// A page of the event log: `length` events from `start`.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetEventsArgs {
+    pub start: u64,
+    /// At most `max_events_per_page`; a page also stops at about 1.5 MB.
+    pub length: u32,
+}
+
+/// One event. `kind` is `None` when this version cannot decode it: a kind added by a later
+/// version, or a damaged one.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct EventView {
+    pub id: u64,
+    /// Nanoseconds since the Unix epoch.
+    pub time: u64,
+    pub caller: Principal,
+    pub kind: Option<EventKindView>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GetEventsResult {
+    pub events: Vec<EventView>,
+    pub log_length: u64,
+}
+
+/// Stored events exactly as the log holds them, with the certified hash of the last event.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GetEventBytesResult {
+    pub start: u64,
+    pub blocks: Vec<Vec<u8>>,
+    pub log_length: u64,
+    /// SHA-256 of the last event's stored bytes; zeros for an empty log.
+    pub tip_hash: Vec<u8>,
+    /// The IC certificate over `tip_hash`, in query calls.
+    pub certificate: Option<Vec<u8>>,
+}
+
+/// The configuration an install wrote.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ConfigRecord {
+    pub layout_version: u32,
+    pub version: BuildVersion,
+    pub commit_hash: String,
+    pub test_mode: bool,
+    pub sns_governance: Principal,
+    pub guardians: Vec<Principal>,
+    pub paused: PauseState,
+    pub protocol_fee_divisor: u8,
+    pub fee_tiers: Vec<FeeTier>,
+    pub limits: Limits,
+}
+
+/// Who changed the pause switches.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseBy {
+    Sns,
+    /// The event's caller is the guardian key.
+    Guardian,
+    /// The DEX itself, because this push was refused for lack of funds.
+    Dex {
+        transfer: u64,
+    },
+}
+
+/// Who paused or resumed a token.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenPauseBy {
+    Sns,
+    Guardian,
+}
+
+/// The call that wallet pulls fund.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum FundingOf {
+    Swap,
+    OpenPosition { pool: PoolKey },
+    AddLiquidity { position: u64 },
+}
+
+/// Where an operation's input came from; the account is in the event.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    DexBalance,
+    Wallet,
+}
+
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapMode {
+    ExactInput,
+    ExactOutput,
+}
+
+/// Tokens handed over at the end of an operation.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum DeliveryRecord {
+    DexBalance {
+        account: Account,
+        token: Principal,
+        amount: Nat,
+    },
+    /// `gross` left the books; `to` receives `gross - fee`.
+    Wallet {
+        transfer: u64,
+        to: Account,
+        token: Principal,
+        gross: Nat,
+        fee: Nat,
+    },
+}
+
+/// The smallest principal amounts the caller accepted.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Minimums {
+    pub amount0: Nat,
+    pub amount1: Nat,
+}
+
+/// One hop of a swap as it ran.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HopRecord {
+    pub pool: PoolKey,
+    pub zero_for_one: bool,
+    pub amount_in: Nat,
+    pub amount_out: Nat,
+    pub lp_fee: Nat,
+    pub protocol_fee: Nat,
+    pub sqrt_price_after: Nat,
+    pub tick_after: i32,
+    pub liquidity_after: Nat,
+    pub steps: u32,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SwappedRecord {
+    pub from: Account,
+    pub source: SourceKind,
+    pub mode: SwapMode,
+    pub token_in: Principal,
+    pub token_out: Principal,
+    pub amount_in: Nat,
+    pub amount_out: Nat,
+    /// The minimum out for exact input, the maximum in for exact output.
+    pub amount_limit: Nat,
+    pub hops: Vec<HopRecord>,
+    pub delivery: DeliveryRecord,
+    pub leftover: Option<DeliveryRecord>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LiquidityAddedRecord {
+    pub position: u64,
+    pub opened: bool,
+    pub owner: Account,
+    pub from: Account,
+    pub source: SourceKind,
+    pub pool: PoolKey,
+    pub tick_lower: i32,
+    pub tick_upper: i32,
+    pub liquidity_added: Nat,
+    pub liquidity_after: Nat,
+    pub amount0: Nat,
+    pub amount1: Nat,
+    pub fees_owed0: Nat,
+    pub fees_owed1: Nat,
+    pub minimums: Minimums,
+    pub returned: Vec<DeliveryRecord>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LiquidityRemovedRecord {
+    pub position: u64,
+    pub owner: Account,
+    pub pool: PoolKey,
+    pub tick_lower: i32,
+    pub tick_upper: i32,
+    pub liquidity_removed: Nat,
+    pub liquidity_after: Nat,
+    pub closed: bool,
+    pub amount0: Nat,
+    pub amount1: Nat,
+    pub fees0: Nat,
+    pub fees1: Nat,
+    pub minimums: Minimums,
+    pub deliveries: Vec<DeliveryRecord>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FeesCollectedRecord {
+    pub position: u64,
+    pub owner: Account,
+    pub pool: PoolKey,
+    pub tick_lower: i32,
+    pub tick_upper: i32,
+    pub fees0: Nat,
+    pub fees1: Nat,
+    pub deliveries: Vec<DeliveryRecord>,
+}
+
+/// A ledger's own refusal.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum LedgerErrorRecord {
+    BadFee { expected_fee: Nat },
+    BadBurn { min_burn_amount: Nat },
+    InsufficientFunds { balance: Nat },
+    InsufficientAllowance { allowance: Nat },
+    TooOld,
+    CreatedInFuture { ledger_time: u64 },
+    Duplicate { duplicate_of: Nat },
+    TemporarilyUnavailable,
+    GenericError { error_code: Nat, message: String },
+}
+
+/// One ledger call's result, as the DEX classified it.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum LedgerReplyRecord {
+    Executed {
+        block_index: Nat,
+    },
+    Refused(LedgerErrorRecord),
+    /// Rejected before the ledger's logic ran: this attempt did not execute.
+    Rejected {
+        message: String,
+    },
+    /// No definite answer.
+    Unknown {
+        message: String,
+    },
+}
+
+/// Why a transfer failed for sure.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum FailCauseRecord {
+    Reply(LedgerReplyRecord),
+    /// After a BadFee refusal, the ledger's new fee is at least what the push holds.
+    FeeNotCovered {
+        fee: Nat,
+    },
+}
+
+/// Why a transfer was rebuilt and sent once more.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum RetryReasonRecord {
+    BadFee { new_fee: Nat },
+    TooOld,
+    CreatedInFuture,
+}
+
+/// Why pulled tokens went back to the wallet.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum RefundReasonRecord {
+    FailedAfterPull { error: String },
+    CompanionPull { transfer: u64 },
+    LateSettle { transfer: u64 },
+}
+
+/// What an event did. It mirrors the stored kind field by field, with token ids shown as
+/// ledger principals, pool ids as pool keys, and amounts as `nat`.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum EventKindView {
+    Installed {
+        config: ConfigRecord,
+    },
+    Upgraded {
+        version: BuildVersion,
+        commit_hash: String,
+    },
+    TokenApproved {
+        ledger: Principal,
+        symbol: String,
+        decimals: u8,
+        fee: Nat,
+        minting_account: Option<Account>,
+        ledger_kind: LedgerKind,
+        ledger_controllers: Vec<Principal>,
+        ledger_module_hash: Option<Vec<u8>>,
+    },
+    FeeTierAdded(FeeTier),
+    LimitsSet {
+        limits: Limits,
+    },
+    PauseChanged {
+        by: PauseBy,
+        paused: PauseState,
+        reason: Option<String>,
+    },
+    GuardiansChanged {
+        guardians: Vec<Principal>,
+    },
+    ProtocolFeeSet {
+        divisor: u8,
+    },
+    PoolCreated {
+        pool_id: u32,
+        pool: PoolKey,
+        tick_spacing: i32,
+        sqrt_price_x96: Nat,
+        tick: i32,
+    },
+    DepositStarted {
+        transfer: u64,
+        token: Principal,
+        from: Account,
+        amount: Nat,
+    },
+    WithdrawStarted {
+        transfer: u64,
+        token: Principal,
+        from: Account,
+        to: Account,
+        gross: Nat,
+        fee: Nat,
+    },
+    PullStarted {
+        transfers: Vec<u64>,
+        funding_of: FundingOf,
+    },
+    Swapped(SwappedRecord),
+    LiquidityAdded(LiquidityAddedRecord),
+    LiquidityRemoved(LiquidityRemovedRecord),
+    FeesCollected(FeesCollectedRecord),
+    TransferSettled {
+        transfer: u64,
+        block_index: Nat,
+        duplicate: bool,
+    },
+    TransferFailed {
+        transfer: u64,
+        cause: FailCauseRecord,
+    },
+    TransferUnknown {
+        transfer: u64,
+        attempt: u32,
+        reply: LedgerReplyRecord,
+    },
+    TransferRetried {
+        transfer: u64,
+        reason: RetryReasonRecord,
+        created_at_time: u64,
+    },
+    TransferStuck {
+        transfer: u64,
+    },
+    TransferResolved {
+        transfer: u64,
+        executed: bool,
+        block_index: Option<Nat>,
+        version: BuildVersion,
+    },
+    TokenFeeUpdated {
+        token: Principal,
+        old_fee: Nat,
+        new_fee: Nat,
+    },
+    ProtocolFeesCollected {
+        token: Principal,
+        amount: Nat,
+        to: Account,
+        transfer: u64,
+    },
+    TokenPauseChanged {
+        token: Principal,
+        paused: bool,
+        by: TokenPauseBy,
+    },
+    FundingRefunded {
+        /// The event that started the pulls.
+        pull_event: u64,
+        funding_of: FundingOf,
+        reason: RefundReasonRecord,
+        refunds: Vec<DeliveryRecord>,
+    },
+}
