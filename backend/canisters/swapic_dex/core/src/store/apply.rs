@@ -17,8 +17,13 @@ use super::{aligned, tick_bit, Changes, Store, StoreMut};
 pub enum ApplyError {
     /// A counter would go back, which would let an id be used twice.
     CounterDecreased(IdKind),
-    /// A row's id is not below its counter, so it was never allocated.
+    /// A row's id, or a token id a row names, is not below its counter, so it was never
+    /// allocated.
     IdNotAllocated { kind: IdKind, id: u64 },
+    /// A position or transfer row for an id below the counter that has no row: the id was
+    /// handed out by an earlier change and its row is gone. A closed position or a settled
+    /// transfer never comes back under its number.
+    IdReused { kind: IdKind, id: u64 },
     /// A token row would change the ledger of an existing token.
     TokenLedgerChanged(TokenId),
     /// A new token's ledger already belongs to a token.
@@ -54,12 +59,14 @@ pub fn apply<M: StoreMut>(store: &mut M, changes: &Changes) -> Result<(), ApplyE
 
 /// Checks every row and returns the bitmap words to write.
 fn check<S: Store>(store: &S, changes: &Changes) -> Result<Vec<(PoolId, i16, U256)>, ApplyError> {
-    let counters = check_counters(store, changes.counters)?;
-    check_tokens(store, &changes.tokens, &counters)?;
-    let new_spacings = check_pools(store, &changes.pools, &counters)?;
+    let before = store.counters();
+    let after = check_counters(before, changes.counters)?;
+    check_tokens(store, &changes.tokens, &after)?;
+    check_named_tokens(changes, &after)?;
+    let new_spacings = check_pools(store, &changes.pools, &after)?;
     let words = bitmap_words(store, &changes.ticks, &new_spacings)?;
-    check_positions(store, &changes.positions, &counters)?;
-    check_transfers(store, &changes.transfers, &counters)?;
+    check_positions(store, &changes.positions, &before, &after)?;
+    check_transfers(store, &changes.transfers, &before, &after)?;
     Ok(words)
 }
 
@@ -97,8 +104,7 @@ fn write<M: StoreMut>(store: &mut M, changes: &Changes, words: Vec<(PoolId, i16,
 }
 
 /// The counters after the change, which may only grow.
-fn check_counters<S: Store>(store: &S, new: Option<IdCounters>) -> Result<IdCounters, ApplyError> {
-    let old = store.counters();
+fn check_counters(old: IdCounters, new: Option<IdCounters>) -> Result<IdCounters, ApplyError> {
     let Some(new) = new else {
         return Ok(old);
     };
@@ -126,6 +132,37 @@ fn allocated(kind: IdKind, id: u64, next: u64) -> Result<(), ApplyError> {
     } else {
         Err(ApplyError::IdNotAllocated { kind, id })
     }
+}
+
+/// A row for an id that holds no row yet must be one this change allocates: `next_before`
+/// is the counter before the change.
+fn allocated_here(kind: IdKind, id: u64, next_before: u64) -> Result<(), ApplyError> {
+    if id < next_before {
+        Err(ApplyError::IdReused { kind, id })
+    } else {
+        Ok(())
+    }
+}
+
+/// Every token id that a pool, balance, protocol fee or transfer row names was allocated,
+/// by an earlier change or by this one.
+fn check_named_tokens(changes: &Changes, counters: &IdCounters) -> Result<(), ApplyError> {
+    let pools = changes
+        .pools
+        .iter()
+        .flat_map(|(_, pool)| [pool.token0, pool.token1]);
+    let balances = changes.balances.iter().map(|(_, token, _)| *token);
+    let fees = changes.protocol_fees.iter().map(|(token, _)| *token);
+    let transfers = changes
+        .transfers
+        .iter()
+        .filter_map(|(_, record)| record.as_ref().map(|record| record.token));
+    let next = u64::from(counters.next_token_id.0);
+    pools
+        .chain(balances)
+        .chain(fees)
+        .chain(transfers)
+        .try_for_each(|token| allocated(IdKind::Token, u64::from(token.0), next))
 }
 
 fn check_tokens<S: Store>(
@@ -250,17 +287,21 @@ fn bitmap_words<S: Store>(
 fn check_positions<S: Store>(
     store: &S,
     rows: &[(PositionId, Option<PositionState>)],
-    counters: &IdCounters,
+    before: &IdCounters,
+    after: &IdCounters,
 ) -> Result<(), ApplyError> {
     let mut identities: BTreeMap<PositionId, PositionState> = BTreeMap::new();
     for (id, position) in rows {
         let Some(position) = position else {
             continue;
         };
-        allocated(IdKind::Position, id.0, counters.next_position_id.0)?;
-        let current = identities.get(id).copied().or_else(|| store.position(*id));
-        if current.is_some_and(|old| !same_position(&old, position)) {
-            return Err(ApplyError::PositionChanged(*id));
+        allocated(IdKind::Position, id.0, after.next_position_id.0)?;
+        match identities.get(id).copied().or_else(|| store.position(*id)) {
+            Some(current) if !same_position(&current, position) => {
+                return Err(ApplyError::PositionChanged(*id));
+            }
+            Some(_) => {}
+            None => allocated_here(IdKind::Position, id.0, before.next_position_id.0)?,
         }
         identities.insert(*id, *position);
     }
@@ -275,7 +316,8 @@ fn same_position(a: &PositionState, b: &PositionState) -> bool {
 fn check_transfers<S: Store>(
     store: &S,
     rows: &[(TransferId, Option<TransferRecord>)],
-    counters: &IdCounters,
+    before: &IdCounters,
+    after: &IdCounters,
 ) -> Result<(), ApplyError> {
     let mut owners: BTreeMap<TransferId, Owner> = BTreeMap::new();
     for (id, record) in rows {
@@ -288,13 +330,17 @@ fn check_transfers<S: Store>(
                 record: record.id,
             });
         }
-        allocated(IdKind::Transfer, id.0, counters.next_transfer_id.0)?;
+        allocated(IdKind::Transfer, id.0, after.next_transfer_id.0)?;
         let current = owners
             .get(id)
             .copied()
             .or_else(|| store.transfer(*id).map(|r| r.owner));
-        if current.is_some_and(|owner| owner != record.owner) {
-            return Err(ApplyError::TransferOwnerChanged(*id));
+        match current {
+            Some(owner) if owner != record.owner => {
+                return Err(ApplyError::TransferOwnerChanged(*id));
+            }
+            Some(_) => {}
+            None => allocated_here(IdKind::Transfer, id.0, before.next_transfer_id.0)?,
         }
         owners.insert(*id, record.owner);
     }

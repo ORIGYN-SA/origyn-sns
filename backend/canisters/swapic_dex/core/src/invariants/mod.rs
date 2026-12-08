@@ -1,7 +1,8 @@
 //! Invariants checked after every operation in tests and by the check tool.
 //!
 //! These need no pool math: the tick bitmap matches the tick rows, every derived index
-//! matches its primary rows, every stored id was allocated, and no zero amount is stored.
+//! matches its primary rows, every stored id and every token id a row names was allocated,
+//! and no zero amount is stored.
 //! Pool math invariants (collateral, active liquidity) belong to the engine.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +43,7 @@ pub enum Violation {
         owner: Account,
         transfer: TransferId,
     },
-    /// A stored id that its counter has not reached.
+    /// A stored id, or a token id a row names, that its counter has not reached.
     IdNotAllocated { kind: IdKind, id: u64 },
     /// A transfer record stored under another id.
     TransferIdMismatch { key: TransferId, record: TransferId },
@@ -149,16 +150,20 @@ pub fn check_indexes<S: StoreScan>(store: &S) -> Vec<Violation> {
         .collect()
 }
 
-/// Every stored id is below its counter, so no id can be handed out twice.
+/// Every stored id, and every token id a row names, is below its counter, so no id can be
+/// handed out twice and no row points at a token id that was never handed out. Each id is
+/// reported once.
 pub fn check_ids<S: StoreScan>(store: &S) -> Vec<Violation> {
     let counters = store.counters();
-    let tokens = store.scan_tokens().into_iter().map(|(id, _)| {
+    let token = |id: TokenId| {
         (
             IdKind::Token,
             u64::from(id.0),
             u64::from(counters.next_token_id.0),
         )
-    });
+    };
+    let tokens = store.scan_tokens().into_iter().map(|(id, _)| token(id));
+    let named = named_tokens(store).into_iter().map(token);
     let pools = store.scan_pools().into_iter().map(|(id, _)| {
         (
             IdKind::Pool,
@@ -174,13 +179,36 @@ pub fn check_ids<S: StoreScan>(store: &S) -> Vec<Violation> {
         .scan_transfers()
         .into_iter()
         .map(|(id, _)| (IdKind::Transfer, id.0, counters.next_transfer_id.0));
-    tokens
+    let unallocated: BTreeSet<(IdKind, u64)> = tokens
+        .chain(named)
         .chain(pools)
         .chain(positions)
         .chain(transfers)
         .filter(|(_, id, next)| id >= next)
-        .map(|(kind, id, _)| Violation::IdNotAllocated { kind, id })
+        .map(|(kind, id, _)| (kind, id))
+        .collect();
+    unallocated
+        .into_iter()
+        .map(|(kind, id)| Violation::IdNotAllocated { kind, id })
         .collect()
+}
+
+/// The token ids that pool, balance, protocol fee and transfer rows name.
+fn named_tokens<S: StoreScan>(store: &S) -> Vec<TokenId> {
+    let pools = store
+        .scan_pools()
+        .into_iter()
+        .flat_map(|(_, pool)| [pool.token0, pool.token1]);
+    let balances = store.scan_balances().into_iter().map(|(_, token, _)| token);
+    let fees = store
+        .scan_protocol_fees()
+        .into_iter()
+        .map(|(token, _)| token);
+    let transfers = store
+        .scan_transfers()
+        .into_iter()
+        .map(|(_, record)| record.token);
+    pools.chain(balances).chain(fees).chain(transfers).collect()
 }
 
 /// Rows point where they should, and zero amounts are deleted rather than stored.

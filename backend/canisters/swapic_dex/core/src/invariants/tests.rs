@@ -196,6 +196,39 @@ fn every_id_must_be_below_its_counter() {
 }
 
 #[test]
+fn every_token_id_a_row_names_must_be_allocated() {
+    // `sound` hands out tokens 0 and 1.
+    let mut store = sound();
+    store.write_balance(account(0), TokenId(7), 5);
+    store.write_balance(account(1), TokenId(7), 6);
+    store.write_protocol_fees(TokenId(8), 1);
+    store.write_pool(
+        PoolId(0),
+        PoolState {
+            token1: TokenId(9),
+            ..pool()
+        },
+    );
+    let record = TransferRecord::pull(
+        TransferId(0),
+        TokenId(10),
+        account(0),
+        1,
+        Purpose::Deposit,
+        NOW,
+    )
+    .unwrap();
+    store.write_transfer(TransferId(0), Some(record));
+    // Each id once, however many rows name it.
+    let unallocated = [7, 8, 9, 10].map(|id| Violation::IdNotAllocated {
+        kind: IdKind::Token,
+        id,
+    });
+    assert_eq!(check_ids(&store), unallocated);
+    assert_eq!(check(&store), unallocated);
+}
+
+#[test]
 fn rows_must_point_where_they_should() {
     let mut store = sound();
     let record = TransferRecord::pull(
