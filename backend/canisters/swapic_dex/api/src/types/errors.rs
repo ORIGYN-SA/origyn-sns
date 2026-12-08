@@ -39,9 +39,17 @@ pub enum PullError {
 /// Why a push to a wallet did not happen.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum PushError {
-    BadFee { fee: Nat },
+    /// The ledger's fee changed: nothing was sent and the tokens are back in the caller's DEX
+    /// balance. `new_fee` is `None` when the DEX could not read the new fee.
+    FeeChanged {
+        old_fee: Nat,
+        new_fee: Option<Nat>,
+    },
     TemporarilyUnavailable,
     InsufficientFunds,
-    Ledger { code: Nat, message: String },
+    Ledger {
+        code: Nat,
+        message: String,
+    },
     NotDelivered(String),
 }
