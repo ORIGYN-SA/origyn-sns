@@ -2,7 +2,8 @@ use std::convert::Infallible;
 
 use candid::{CandidType, Nat, Principal};
 use ic_cdk::call::{
-    CallFailed, CallPerformFailed, CallRejected, InsufficientLiquidCycleBalance, RejectCode,
+    CallErrorExt, CallFailed, CallPerformFailed, CallRejected, InsufficientLiquidCycleBalance,
+    RejectCode,
 };
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
@@ -262,16 +263,14 @@ fn a_reject_code_this_code_does_not_know_is_unknown() {
 }
 
 #[test]
-fn every_known_definite_reject_is_rejected_with_its_code() {
+fn a_reject_before_the_ledger_ran_is_rejected_with_its_code() {
     for code in [
         RejectCode::SysFatal,
         RejectCode::SysTransient,
         RejectCode::DestinationInvalid,
-        RejectCode::CanisterReject,
-        RejectCode::CanisterError,
     ] {
         let outcome =
-            failed_outcome::<Nat, Infallible>(&rejected(code as u32, "ledger is stopped"));
+            failed_outcome::<Nat, Infallible>(&rejected(code as u32, "ledger queue is full"));
         let LedgerOutcome::Rejected {
             reject_code,
             message,
@@ -280,7 +279,66 @@ fn every_known_definite_reject_is_rejected_with_its_code() {
             panic!("{code:?}: {outcome:?}");
         };
         assert_eq!(reject_code, Some(code as u32));
-        assert!(message.as_str().contains("ledger is stopped"));
+        assert!(message.as_str().contains("ledger queue is full"));
+    }
+}
+
+#[test]
+fn a_reject_or_trap_of_the_ledger_itself_is_a_callee_failure() {
+    // A ledger can commit a transfer, await a call of its own and then trap or reject: these
+    // codes do not prove that the transfer did not happen.
+    for code in [RejectCode::CanisterReject, RejectCode::CanisterError] {
+        let outcome =
+            failed_outcome::<Nat, TransferError>(&rejected(code as u32, "ledger trapped"));
+        let LedgerOutcome::CalleeFailed {
+            reject_code,
+            message,
+        } = outcome
+        else {
+            panic!("{code:?}: {outcome:?}");
+        };
+        assert_eq!(reject_code, code as u32);
+        assert!(message.as_str().contains("ledger trapped"));
+    }
+}
+
+/// Which outcome `failed_outcome` gives a reject with `code`.
+fn outcome_name(code: u32) -> &'static str {
+    match failed_outcome::<Nat, Infallible>(&rejected(code, "reject")) {
+        LedgerOutcome::Rejected { .. } => "rejected",
+        LedgerOutcome::CalleeFailed { .. } => "callee failed",
+        LedgerOutcome::Unknown { .. } => "unknown",
+        other => panic!("code {code}: {other:?}"),
+    }
+}
+
+#[test]
+fn every_reject_code_has_its_outcome() {
+    let outcomes: Vec<(u32, &str)> = (0..=7).map(|code| (code, outcome_name(code))).collect();
+    assert_eq!(
+        outcomes,
+        [
+            (0, "unknown"),
+            (1, "rejected"),
+            (2, "rejected"),
+            (3, "rejected"),
+            (4, "callee failed"),
+            (5, "callee failed"),
+            (6, "unknown"),
+            (7, "unknown"),
+        ]
+    );
+}
+
+#[test]
+fn only_the_rejects_ic_cdk_calls_clean_are_rejected() {
+    for code in (0..=7).chain([99, u32::MAX]) {
+        let failure = rejected(code, "reject");
+        assert_eq!(
+            outcome_name(code) == "rejected",
+            failure.is_clean_reject(),
+            "code {code}"
+        );
     }
 }
 
@@ -309,9 +367,14 @@ fn a_call_that_was_never_sent_is_rejected_without_a_code() {
 
 #[test]
 fn a_long_reject_message_is_cut_to_the_error_text_limit() {
-    let outcome = failed_outcome::<Nat, Infallible>(&rejected(4, &"x".repeat(10_000)));
-    let LedgerOutcome::Rejected { message, .. } = outcome else {
-        panic!("{outcome:?}");
-    };
-    assert_eq!(message.as_str().len(), ErrorText::MAX_BYTES);
+    let long = "x".repeat(10_000);
+    for code in [2, 5, 6] {
+        let message = match failed_outcome::<Nat, Infallible>(&rejected(code, &long)) {
+            LedgerOutcome::Rejected { message, .. }
+            | LedgerOutcome::CalleeFailed { message, .. }
+            | LedgerOutcome::Unknown { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(message.as_str().len(), ErrorText::MAX_BYTES, "code {code}");
+    }
 }

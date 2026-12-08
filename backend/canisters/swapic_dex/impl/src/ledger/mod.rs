@@ -52,9 +52,19 @@ pub enum LedgerOutcome<T, E = Infallible> {
         reject_code: u32,
         message: ErrorText,
     },
-    /// The call did not run: it was never sent (`reject_code` is `None`), or the IC or the
-    /// ledger rejected it with a definite code (destination stopped or missing, queue full,
-    /// the ledger trapped or rejected).
+    /// The call reached the ledger, which rejected it or failed (`CanisterReject`,
+    /// `CanisterError`: an explicit reject, a trap, a stopped ledger). Neither code proves
+    /// that nothing ran: a ledger can commit a transfer, await a call of its own and then
+    /// trap or reject, so the transfer may have happened. Custody decides by the ledger's
+    /// kind.
+    CalleeFailed {
+        reject_code: u32,
+        message: ErrorText,
+    },
+    /// The call surely did not run: it was never sent (`reject_code` is `None`), or the IC
+    /// rejected it before the ledger ran any code (`SysFatal`, `SysTransient`,
+    /// `DestinationInvalid`: the codes ic-cdk's `CallErrorExt::is_clean_reject` lists as
+    /// leaving the callee unchanged).
     Rejected {
         reject_code: Option<u32>,
         message: ErrorText,
@@ -142,12 +152,22 @@ pub fn failed_outcome<T, E>(failure: &CallFailed) -> LedgerOutcome<T, E> {
         CallFailed::CallRejected(rejected) => {
             let reject_code = rejected.raw_reject_code();
             match rejected.reject_code() {
-                Ok(RejectCode::SysUnknown) | Err(_) => LedgerOutcome::Unknown {
-                    reject_code,
+                Ok(
+                    RejectCode::SysFatal
+                    | RejectCode::SysTransient
+                    | RejectCode::DestinationInvalid,
+                ) => LedgerOutcome::Rejected {
+                    reject_code: Some(reject_code),
                     message,
                 },
-                Ok(_) => LedgerOutcome::Rejected {
-                    reject_code: Some(reject_code),
+                Ok(RejectCode::CanisterReject | RejectCode::CanisterError) => {
+                    LedgerOutcome::CalleeFailed {
+                        reject_code,
+                        message,
+                    }
+                }
+                Ok(RejectCode::SysUnknown) | Err(_) => LedgerOutcome::Unknown {
+                    reject_code,
                     message,
                 },
             }
