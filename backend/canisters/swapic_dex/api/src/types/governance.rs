@@ -79,7 +79,8 @@ pub enum SafetyAction {
 /// Actions of the treasury vote.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum TreasuryAction {
-    /// A missing amount collects all protocol fees of the token.
+    /// `amount` lands at `to`; the token's protocol fees pay `amount` plus the ledger fee. A
+    /// missing amount takes all of the token's protocol fees, so what lands is that less the fee.
     CollectProtocolFees {
         token: Principal,
         amount: Option<Nat>,

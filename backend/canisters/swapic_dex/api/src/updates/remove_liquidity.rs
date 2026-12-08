@@ -14,7 +14,8 @@ pub struct RemoveLiquidityArgs {
     pub position_id: u64,
     /// `None` removes all of it; the position then closes.
     pub liquidity: Option<Nat>,
-    /// Principal only, fees excluded.
+    /// What lands per token, earned fees included; a wallet payout counts after the ledger fee,
+    /// an amount kept in a DEX balance counts in full.
     pub amount0_min: Nat,
     pub amount1_min: Nat,
     /// A missing account means the position's owner account.

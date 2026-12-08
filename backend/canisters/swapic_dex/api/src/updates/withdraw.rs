@@ -1,5 +1,6 @@
-//! `amount` leaves your DEX balance; the recipient (by default your own account) receives
-//! `amount` minus the ledger fee.
+//! The recipient (by default your own account) receives exactly `amount`; your DEX balance pays
+//! `amount` plus the ledger fee, the gross of the push. To withdraw everything, send the balance
+//! less the fee: a balance at or below the fee cannot be withdrawn, but it can still be swapped.
 
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
@@ -28,14 +29,14 @@ pub struct WithdrawOk {
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum WithdrawError {
     Common(CommonError),
-    AmountBelowFee {
-        amount: Nat,
-        fee: Nat,
-    },
+    /// The DEX balance must cover `amount + fee`; nothing moved. A "withdraw max" that meets
+    /// this (the fee rose or the balance fell since the app read them) is retried as
+    /// `balance - fee`.
     InsufficientBalance {
         balance: Nat,
+        fee: Nat,
     },
-    /// The ledger refused for sure; the balance is restored.
+    /// The ledger refused for sure; `amount + fee` is credited back.
     Failed {
         error: PushError,
         credited_back: Credit,
