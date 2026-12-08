@@ -1,13 +1,17 @@
+use std::borrow::Cow;
+
 use candid::{Nat, Principal};
-use ic_stable_structures::VectorMemory;
+use ic_stable_structures::memory_manager::MemoryManager;
+use ic_stable_structures::{StableCell, Storable, VectorMemory};
 use swapic_dex_api_canister::{FeeTier, Limits as WireLimits, TransferResolution, UpgradeArgs};
 use swapic_dex_core::events::{self, EventKind, GENESIS_PARENT};
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{BuildVersion, EventId, PauseState};
 
 use super::*;
+use crate::state::storable::{decode_counters, StoredCountersRow};
 use crate::testing::{
-    add_token, fresh_state, init_args, installed_state, ledger, state_on, user, TestEnv,
+    add_token, fresh_state, init_args, installed_state, ledger, state_on, user, TestEnv, TestState,
     GOVERNANCE, GUARDIANS, START,
 };
 use crate::wire::limits_to_wire;
@@ -279,7 +283,7 @@ fn an_upgrade_refuses_a_layout_it_does_not_read() {
     let mut state = fresh_state();
     assert_eq!(
         upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
-        Err(UpgradeError::UnknownLayout { found: 0 })
+        Err(UpgradeError::UnknownLayout { found: Some(0) })
     );
     let mut state = installed_state(&env);
     let mut overlay = swapic_dex_core::store::Overlay::new(&state.store);
@@ -294,10 +298,89 @@ fn an_upgrade_refuses_a_layout_it_does_not_read() {
     assert_eq!(
         upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
         Err(UpgradeError::UnknownLayout {
-            found: LAYOUT_VERSION + 1
+            found: Some(LAYOUT_VERSION + 1)
         })
     );
     assert_eq!(state.log.len(), 2);
+}
+
+/// A config of layout `version` whose second field this code cannot read: a `BuildVersion`
+/// here, text in that layout.
+fn config_of_another_layout(version: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = minicbor::Encoder::new(&mut bytes);
+    encoder
+        .array(2)
+        .unwrap()
+        .u32(version)
+        .unwrap()
+        .str("another layout")
+        .unwrap();
+    bytes
+}
+
+/// An installed state whose stored config bytes are then replaced by `config`, reopened
+/// the way the new code opens it.
+fn reopened_with_config(env: &TestEnv, config: Vec<u8>) -> (VectorMemory, TestState) {
+    let memory = VectorMemory::default();
+    let mut state = state_on(&memory);
+    install(&mut state, env, Args::Init(init_args())).unwrap();
+    state.store.replace_config_bytes(config);
+    let reopened = state_on(&memory);
+    (memory, reopened)
+}
+
+#[test]
+fn an_upgrade_reads_the_layout_version_before_it_decodes_the_config() {
+    let env = TestEnv::new();
+    // A later layout's config that this code cannot decode: the state still opens, and the
+    // refusal names the layout.
+    let (_, mut state) = reopened_with_config(&env, config_of_another_layout(2));
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
+        Err(UpgradeError::UnknownLayout { found: Some(2) })
+    );
+    assert_eq!(state.log.len(), 1);
+    // Bytes that do not even name a layout.
+    let (_, mut state) = reopened_with_config(&env, vec![0xFF, 0x00]);
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
+        Err(UpgradeError::UnknownLayout { found: None })
+    );
+}
+
+#[test]
+fn a_later_layout_may_change_the_counters_row_too() {
+    let env = TestEnv::new();
+    let memory = VectorMemory::default();
+    let mut state = state_on(&memory);
+    install(&mut state, &env, Args::Init(init_args())).unwrap();
+    state
+        .store
+        .replace_config_bytes(config_of_another_layout(2));
+    // The counters row of that layout has version 2, which this code does not decode.
+    let manager = MemoryManager::init(memory.clone());
+    let mut cell = StableCell::init(
+        manager.get(crate::memory::COUNTERS),
+        StoredCountersRow::default(),
+    );
+    let mut bytes = cell.get().bytes().to_vec();
+    bytes[0] = 2;
+    assert_eq!(decode_counters(&bytes), None);
+    cell.set(StoredCountersRow::from_bytes(Cow::Owned(bytes)));
+    let mut reopened = state_on(&memory);
+    assert_eq!(
+        upgrade(&mut reopened, &env, Args::Upgrade(upgrade_args(1))),
+        Err(UpgradeError::UnknownLayout { found: Some(2) })
+    );
+}
+
+#[test]
+#[should_panic(expected = "BUG: the stored config does not decode")]
+fn an_upgrade_over_a_damaged_config_of_this_layout_is_a_bug() {
+    let env = TestEnv::new();
+    let (_, mut state) = reopened_with_config(&env, config_of_another_layout(LAYOUT_VERSION));
+    let _ = upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1)));
 }
 
 #[test]

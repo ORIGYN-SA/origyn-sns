@@ -6,7 +6,7 @@ use ic_stable_structures::DefaultMemoryImpl;
 
 /// `Config`, CBOR, in a cell.
 pub const CONFIG: MemoryId = MemoryId::new(0);
-/// The next ids and the event log's tip hash, fixed 56 bytes, in a cell.
+/// The next ids and the event log's tip hash, fixed 57 bytes with the version, in a cell.
 pub const COUNTERS: MemoryId = MemoryId::new(1);
 /// `TokenId` to `TokenInfo` (CBOR).
 pub const TOKENS: MemoryId = MemoryId::new(2);

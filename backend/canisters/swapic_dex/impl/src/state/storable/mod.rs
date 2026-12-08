@@ -4,6 +4,11 @@
 //!
 //! Only `apply` writes rows, from values the engine produced, so a stored row that does not
 //! decode means the memory is corrupt: reading one panics with a `BUG:` message.
+//!
+//! The two cells, config and counters, decode their rows when the state opens, which on an
+//! upgrade comes before `upgrade` has checked the stored layout. So a cell row that does not
+//! decode (another layout wrote it) still loads as a `CellRow` and panics only when read, and
+//! the layout check reads the config's layout version alone (`layout_version_of`).
 
 use std::borrow::Cow;
 
@@ -17,7 +22,7 @@ use swapic_dex_core::types::{
     TickSpacing, TokenId, TokenInfo, TransferId,
 };
 
-/// The version byte of the first fixed layout of pools, ticks and positions.
+/// The version byte of the first fixed layout of pools, ticks, positions and the counters.
 pub const ROW_V1: u8 = 1;
 /// `PoolState` v1: version, token0, token1, fee, tick spacing, a 160-bit price, tick,
 /// liquidity, two fee growths, two reserves, the creating event.
@@ -27,23 +32,81 @@ pub const TICK_V1_LEN: usize = 97;
 /// `PositionState` v1: version, owner, pool, range, liquidity, two fee growths inside, two
 /// owed amounts.
 pub const POSITION_V1_LEN: usize = 187;
-/// The counters: four next ids and the event log's tip hash.
-pub const COUNTERS_LEN: usize = 56;
+/// The counters v1: version, four next ids and the event log's tip hash.
+pub const COUNTERS_V1_LEN: usize = 57;
 
 /// The largest square root price a pool row holds: 2^160 - 1.
 pub fn max_stored_sqrt_price() -> U256 {
     (U256::ONE << 160) - U256::ONE
 }
 
-/// The canister's settings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StoredConfig(pub Config);
+/// A row stored alone in a stable cell.
+pub trait CellValue: Sized {
+    /// The panic message of a stored row that does not decode.
+    const DAMAGED: &'static str;
+
+    fn encode(&self) -> Vec<u8>;
+
+    /// `None` when `bytes` are not a row of this layout.
+    fn decode(bytes: &[u8]) -> Option<Self>;
+}
+
+/// A cell row as stored: its bytes, and the value they hold when they decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellRow<T> {
+    bytes: Vec<u8>,
+    value: Option<T>,
+}
+
+impl<T: CellValue> CellRow<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            bytes: value.encode(),
+            value: Some(value),
+        }
+    }
+
+    /// The stored value. Panics with a `BUG:` message when the stored bytes do not decode.
+    pub fn value(&self) -> &T {
+        self.value
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", T::DAMAGED))
+    }
+
+    /// The stored bytes, as they are.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl<T: CellValue + Default> Default for CellRow<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+/// The canister's settings, CBOR, in their cell.
+pub type StoredConfig = CellRow<Config>;
+
+/// The counters in their cell.
+pub type StoredCountersRow = CellRow<StoredCounters>;
 
 /// The next ids and the hash of the last event (zeros while the log is empty).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoredCounters {
     pub ids: IdCounters,
     pub tip: [u8; 32],
+}
+
+/// The layout version a stored config names, read alone: every layout stores the config as a
+/// CBOR array whose first item is the layout version. `None` when the bytes do not start that
+/// way.
+pub fn layout_version_of(config: &[u8]) -> Option<u32> {
+    let mut decoder = minicbor::Decoder::new(config);
+    match decoder.array().ok()? {
+        Some(0) => None,
+        _ => decoder.u32().ok(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,7 +226,8 @@ pub fn decode_position(bytes: &[u8]) -> Option<PositionState> {
 /// The fixed bytes of the counters.
 pub fn encode_counters(counters: &StoredCounters) -> Vec<u8> {
     let ids = counters.ids;
-    let mut out = Vec::with_capacity(COUNTERS_LEN);
+    let mut out = Vec::with_capacity(COUNTERS_V1_LEN);
+    out.push(ROW_V1);
     out.extend_from_slice(&ids.next_token_id.0.to_be_bytes());
     out.extend_from_slice(&ids.next_pool_id.0.to_be_bytes());
     out.extend_from_slice(&ids.next_position_id.0.to_be_bytes());
@@ -172,12 +236,9 @@ pub fn encode_counters(counters: &StoredCounters) -> Vec<u8> {
     out
 }
 
-/// The counters stored as `bytes`, or `None` when they are not 56 bytes.
+/// The counters stored as `bytes`, or `None` when they are not a v1 counters row.
 pub fn decode_counters(bytes: &[u8]) -> Option<StoredCounters> {
-    if bytes.len() != COUNTERS_LEN {
-        return None;
-    }
-    let mut r = Reader { bytes };
+    let mut r = Reader::row(bytes, COUNTERS_V1_LEN)?;
     let ids = IdCounters {
         next_token_id: TokenId(r.u32()?),
         next_pool_id: PoolId(r.u32()?),
@@ -261,39 +322,47 @@ impl<'a> Reader<'a> {
     }
 }
 
-impl Storable for StoredConfig {
+/// A cell row loads whatever bytes it holds; see the module doc.
+impl<T: CellValue> Storable for CellRow<T> {
     fn to_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Owned(to_cbor(&self.0))
+        Cow::Borrowed(&self.bytes)
     }
 
     fn into_bytes(self) -> Vec<u8> {
-        to_cbor(&self.0)
+        self.bytes
     }
 
     fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        Self(minicbor::decode(&bytes).expect("BUG: the stored config does not decode"))
+        let bytes = bytes.into_owned();
+        let value = T::decode(&bytes);
+        Self { bytes, value }
     }
 
     const BOUND: Bound = Bound::Unbounded;
 }
 
-impl Storable for StoredCounters {
-    fn to_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Owned(encode_counters(self))
+impl CellValue for Config {
+    const DAMAGED: &'static str = "BUG: the stored config does not decode";
+
+    fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        encode_counters(&self)
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        minicbor::decode(bytes).ok()
+    }
+}
+
+impl CellValue for StoredCounters {
+    const DAMAGED: &'static str = "BUG: the stored counters do not decode";
+
+    fn encode(&self) -> Vec<u8> {
+        encode_counters(self)
     }
 
-    fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        decode_counters(&bytes).expect("BUG: the stored counters do not decode")
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        decode_counters(bytes)
     }
-
-    const BOUND: Bound = Bound::Bounded {
-        max_size: COUNTERS_LEN as u32,
-        is_fixed_size: true,
-    };
 }
 
 impl Storable for StoredToken {

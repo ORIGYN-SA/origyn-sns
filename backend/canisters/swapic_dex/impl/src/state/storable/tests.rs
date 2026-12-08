@@ -253,26 +253,104 @@ fn counters_round_trip_at_every_edge() {
     for i in 0..ROWS {
         let row = counters(i);
         let bytes = encode_counters(&row);
-        assert_eq!(bytes.len(), COUNTERS_LEN);
+        assert_eq!(bytes.len(), COUNTERS_V1_LEN);
+        assert_eq!(bytes[0], ROW_V1);
         assert_eq!(decode_counters(&bytes), Some(row), "row {i}");
-        round_trip(row);
+        round_trip(CellRow::new(row));
     }
 }
 
 #[test]
-fn the_default_counters_are_zero_ids_and_a_zero_tip() {
+fn the_default_counters_are_version_1_zero_ids_and_a_zero_tip() {
     let bytes = encode_counters(&StoredCounters::default());
-    assert_eq!(bytes, vec![0; COUNTERS_LEN]);
+    let mut expected = vec![0; COUNTERS_V1_LEN];
+    expected[0] = ROW_V1;
+    assert_eq!(bytes, expected);
+    assert_eq!(StoredCountersRow::default().bytes(), expected);
 }
 
 #[test]
 fn cbor_rows_round_trip() {
     for i in 0..ROWS {
-        round_trip(StoredConfig(config(i)));
+        round_trip(StoredConfig::new(config(i)));
         round_trip(StoredToken(token(i)));
         round_trip(StoredTransfer(transfer(i)));
     }
     round_trip(StoredConfig::default());
+}
+
+#[test]
+fn a_cell_row_holds_its_value_and_the_bytes_it_is_stored_as() {
+    let row = StoredConfig::new(config(2));
+    assert_eq!(row.value(), &config(2));
+    assert_eq!(row.bytes(), minicbor::to_vec(config(2)).unwrap());
+    let row = CellRow::new(counters(3));
+    assert_eq!(row.value(), &counters(3));
+    assert_eq!(row.bytes(), encode_counters(&counters(3)));
+}
+
+#[test]
+fn a_cell_row_that_does_not_decode_still_loads_with_its_bytes() {
+    for bytes in [vec![0xFF], Vec::new(), later_layout_config()] {
+        let row = StoredConfig::from_bytes(Cow::Owned(bytes.clone()));
+        assert_eq!(row.bytes(), bytes);
+        assert_eq!(row.to_bytes().into_owned(), bytes);
+        assert_eq!(row.into_bytes(), bytes);
+    }
+    let mut version2 = encode_counters(&counters(1));
+    version2[0] = 2;
+    let row = StoredCountersRow::from_bytes(Cow::Owned(version2.clone()));
+    assert_eq!(row.bytes(), version2);
+}
+
+/// The config of a later layout: version 2, and a second field this code reads as a
+/// `BuildVersion` but which is now text.
+fn later_layout_config() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = minicbor::Encoder::new(&mut bytes);
+    encoder
+        .array(2)
+        .unwrap()
+        .u32(2)
+        .unwrap()
+        .str("later")
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn the_layout_version_reads_alone_from_a_stored_config() {
+    for i in 0..ROWS {
+        let config = config(i);
+        let bytes = minicbor::to_vec(&config).unwrap();
+        assert_eq!(
+            layout_version_of(&bytes),
+            Some(config.layout_version),
+            "row {i}"
+        );
+    }
+    let later = later_layout_config();
+    assert_eq!(layout_version_of(&later), Some(2));
+    assert_eq!(<Config as CellValue>::decode(&later), None);
+}
+
+#[test]
+fn bytes_that_do_not_start_with_a_layout_version_name_none() {
+    let not_a_version = [
+        Vec::new(),
+        vec![0xFF],
+        // An empty array.
+        vec![0x80],
+        // A number, not an array.
+        vec![0x01],
+        // An array whose first item is text.
+        vec![0x81, 0x61, b'x'],
+        // An array whose first item is above u32.
+        vec![0x81, 0x1B, 1, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    for bytes in not_a_version {
+        assert_eq!(layout_version_of(&bytes), None, "{bytes:?}");
+    }
 }
 
 #[test]
@@ -288,6 +366,16 @@ fn numbers_are_stored_big_endian_after_the_version() {
     };
     let bytes = encode_tick(&row);
     assert_eq!(bytes[17..33], (-2i128).to_be_bytes());
+    let row = StoredCounters {
+        ids: IdCounters {
+            next_token_id: TokenId(0x0102_0304),
+            ..IdCounters::default()
+        },
+        tip: [9; 32],
+    };
+    let bytes = encode_counters(&row);
+    assert_eq!(bytes[..5], [ROW_V1, 1, 2, 3, 4]);
+    assert_eq!(bytes[25..], [9; 32]);
 }
 
 #[test]
@@ -337,11 +425,13 @@ fn rows_of_the_wrong_length_or_version_do_not_decode() {
     for bytes in damaged(&encode_position(&position(1))) {
         assert_eq!(decode_position(&bytes), None);
     }
+    for bytes in damaged(&encode_counters(&counters(1))) {
+        assert_eq!(decode_counters(&bytes), None);
+    }
     assert_eq!(decode_pool(&[]), None);
     assert_eq!(decode_tick(&[]), None);
     assert_eq!(decode_position(&[]), None);
-    assert_eq!(decode_counters(&[0; COUNTERS_LEN - 1]), None);
-    assert_eq!(decode_counters(&[0; COUNTERS_LEN + 1]), None);
+    assert_eq!(decode_counters(&[]), None);
 }
 
 #[test]
@@ -384,13 +474,13 @@ fn reading_a_damaged_position_row_is_a_bug() {
 #[test]
 #[should_panic(expected = "BUG: the stored counters do not decode")]
 fn reading_damaged_counters_is_a_bug() {
-    StoredCounters::from_bytes(Cow::Borrowed(&[0; 3]));
+    StoredCountersRow::from_bytes(Cow::Borrowed(&[0; 3])).value();
 }
 
 #[test]
 #[should_panic(expected = "BUG: the stored config does not decode")]
 fn reading_a_damaged_config_is_a_bug() {
-    StoredConfig::from_bytes(Cow::Borrowed(&[0xFF]));
+    StoredConfig::from_bytes(Cow::Borrowed(&[0xFF])).value();
 }
 
 #[test]

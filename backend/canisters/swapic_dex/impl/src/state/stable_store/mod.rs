@@ -19,8 +19,8 @@ use swapic_dex_core::types::{
 };
 
 use super::storable::{
-    StoredConfig, StoredCounters, StoredPool, StoredPosition, StoredTick, StoredToken,
-    StoredTransfer,
+    layout_version_of, CellRow, StoredConfig, StoredCounters, StoredCountersRow, StoredPool,
+    StoredPosition, StoredTick, StoredToken, StoredTransfer,
 };
 use crate::memory;
 
@@ -29,7 +29,7 @@ type Mem<M> = VirtualMemory<M>;
 /// Every stored row except the event log.
 pub struct StableStore<M: Memory> {
     config: StableCell<StoredConfig, Mem<M>>,
-    counters: StableCell<StoredCounters, Mem<M>>,
+    counters: StableCell<StoredCountersRow, Mem<M>>,
     tokens: StableBTreeMap<u32, StoredToken, Mem<M>>,
     token_by_ledger: StableBTreeMap<[u8; 30], u32, Mem<M>>,
     pools: StableBTreeMap<u32, StoredPool, Mem<M>>,
@@ -50,7 +50,7 @@ impl<M: Memory> StableStore<M> {
     pub fn init(manager: &MemoryManager<M>) -> Self {
         Self {
             config: StableCell::init(manager.get(memory::CONFIG), StoredConfig::default()),
-            counters: StableCell::init(manager.get(memory::COUNTERS), StoredCounters::default()),
+            counters: StableCell::init(manager.get(memory::COUNTERS), StoredCountersRow::default()),
             tokens: StableBTreeMap::init(manager.get(memory::TOKENS)),
             token_by_ledger: StableBTreeMap::init(manager.get(memory::TOKEN_BY_LEDGER)),
             pools: StableBTreeMap::init(manager.get(memory::POOLS)),
@@ -66,15 +66,31 @@ impl<M: Memory> StableStore<M> {
         }
     }
 
+    /// The layout version the stored config names, read without decoding the rest of the
+    /// config: `None` when not even that decodes. `upgrade` checks it before it reads
+    /// anything else.
+    pub fn layout_version(&self) -> Option<u32> {
+        layout_version_of(self.config.get().bytes())
+    }
+
+    /// Replaces the stored config's bytes, as another layout would have written them, and
+    /// returns the old ones. A test hook: it bypasses `commit`.
+    #[cfg(any(test, feature = "inttest"))]
+    pub fn replace_config_bytes(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+        use ic_stable_structures::Storable;
+        let row = StoredConfig::from_bytes(std::borrow::Cow::Owned(bytes));
+        self.config.set(row).into_bytes()
+    }
+
     /// The hash of the last event's stored bytes; zeros while the log is empty.
     pub fn tip(&self) -> [u8; 32] {
-        self.counters.get().tip
+        self.counters.get().value().tip
     }
 
     /// Records the hash of the event just appended. Only `State::commit` calls it.
     pub(crate) fn set_tip(&mut self, tip: [u8; 32]) {
-        let ids = self.counters.get().ids;
-        self.counters.set(StoredCounters { ids, tip });
+        let ids = self.counters.get().value().ids;
+        self.counters.set(CellRow::new(StoredCounters { ids, tip }));
     }
 
     /// Open transfer records.
@@ -221,11 +237,11 @@ impl<M: Memory> StableStore<M> {
 
 impl<M: Memory> Store for StableStore<M> {
     fn config(&self) -> Config {
-        self.config.get().0.clone()
+        self.config.get().value().clone()
     }
 
     fn counters(&self) -> IdCounters {
-        self.counters.get().ids
+        self.counters.get().value().ids
     }
 
     fn token(&self, id: TokenId) -> Option<TokenInfo> {
@@ -278,12 +294,12 @@ impl<M: Memory> Store for StableStore<M> {
 
 impl<M: Memory> StoreMut for StableStore<M> {
     fn write_config(&mut self, config: Config) {
-        self.config.set(StoredConfig(config));
+        self.config.set(CellRow::new(config));
     }
 
     fn write_counters(&mut self, ids: IdCounters) {
-        let tip = self.counters.get().tip;
-        self.counters.set(StoredCounters { ids, tip });
+        let tip = self.counters.get().value().tip;
+        self.counters.set(CellRow::new(StoredCounters { ids, tip }));
     }
 
     fn write_token(&mut self, id: TokenId, token: TokenInfo) {

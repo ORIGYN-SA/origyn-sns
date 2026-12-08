@@ -45,9 +45,11 @@ pub enum InstallError {
 pub enum UpgradeError {
     /// An upgrade takes `Args::Upgrade`.
     InitArgument,
-    /// The stored layout is not one this code reads.
+    /// The stored layout is not one this code reads: `found` is the layout version the
+    /// stored config names, `None` when not even that decodes. Checked before anything else
+    /// is read.
     UnknownLayout {
-        found: u32,
+        found: Option<u32>,
     },
     /// This version has no journal to resolve, so it refuses every resolution.
     TransferResolutionUnsupported {
@@ -117,12 +119,11 @@ pub fn upgrade<M: Memory>(
     let Args::Upgrade(args) = args else {
         return Err(UpgradeError::InitArgument);
     };
-    let config = state.store.config();
-    if config.layout_version != LAYOUT_VERSION {
-        return Err(UpgradeError::UnknownLayout {
-            found: config.layout_version,
-        });
+    let found = state.store.layout_version();
+    if found != Some(LAYOUT_VERSION) {
+        return Err(UpgradeError::UnknownLayout { found });
     }
+    let config = state.store.config();
     let resolutions = args.resolve_transfers.as_deref().unwrap_or_default();
     if !resolutions.is_empty() {
         return Err(UpgradeError::TransferResolutionUnsupported {
