@@ -1,0 +1,11 @@
+[package]
+name = "swapic_dex_api_canister"
+version = "0.1.0"
+description = "Swapic DEX - api"
+edition = "2021"
+
+[dependencies]
+bity-ic-types = { workspace = true }
+candid = { workspace = true }
+icrc-ledger-types = { workspace = true }
+serde = { workspace = true, features = ["derive"] }

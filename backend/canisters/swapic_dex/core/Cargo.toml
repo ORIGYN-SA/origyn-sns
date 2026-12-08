@@ -1,0 +1,16 @@
+[package]
+name = "swapic_dex_core"
+version = "0.1.0"
+description = "Swapic DEX - core: math, pools, routes, journal, events and replay, with no IC dependency"
+edition = "2021"
+
+[dependencies]
+alloy-primitives = { workspace = true }
+candid = { workspace = true }
+minicbor = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

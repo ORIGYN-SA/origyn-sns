@@ -7140,6 +7140,58 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "734676eb262c623cec13c3155096e08d1f8f29adce39ba17948b18dad1e54142"
 
 [[package]]
+name = "swapic_dex"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "bity-ic-canister-logger",
+ "bity-ic-canister-tracing-macros",
+ "bity-ic-types 0.1.2",
+ "candid",
+ "candid_parser",
+ "futures",
+ "http_request",
+ "ic-cdk 0.20.0",
+ "ic-cdk-management-canister",
+ "ic-cdk-timers",
+ "ic-stable-structures 0.7.2",
+ "icrc-ledger-types 0.1.13 (registry+https://github.com/rust-lang/crates.io-index)",
+ "minicbor 1.1.0",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "swapic_dex_api_canister",
+ "swapic_dex_core",
+ "tracing",
+ "types",
+ "utils",
+]
+
+[[package]]
+name = "swapic_dex_api_canister"
+version = "0.1.0"
+dependencies = [
+ "bity-ic-types 0.1.2",
+ "candid",
+ "icrc-ledger-types 0.1.13 (registry+https://github.com/rust-lang/crates.io-index)",
+ "serde",
+]
+
+[[package]]
+name = "swapic_dex_core"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "candid",
+ "minicbor 1.1.0",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"

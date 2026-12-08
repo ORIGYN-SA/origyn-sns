@@ -9,6 +9,9 @@ members = [
   "backend/canisters/gldt_swap/api",
   "backend/canisters/gldt_swap/common",
   "backend/canisters/gldt_swap/impl",
+  "backend/canisters/swapic_dex/api",
+  "backend/canisters/swapic_dex/core",
+  "backend/canisters/swapic_dex/impl",
   "backend/external_canisters/sns_governance/api",
   "backend/external_canisters/sns_governance/c2c_client",
   "backend/canisters/ogy_token_swap/impl",
@@ -45,6 +48,13 @@ panic = "abort"
 # gldt_swap only: its wasm must stay well under the 2 MiB SNS proposal limit.
 [profile.release.package.gldt_swap]
 opt-level = "z"
+
+# swapic_dex: integer overflow traps in release builds too, a second net under the checked math.
+[profile.release.package.swapic_dex_core]
+overflow-checks = true
+
+[profile.release.package.swapic_dex]
+overflow-checks = true
 
 [workspace.dependencies]
 assert_matches = "1.5.0"
@@ -94,6 +104,7 @@ time = { version = "0.3.36", features = [
   "formatting",
 ] }
 pocket-ic = "12.0"
+proptest = "1.5"
 async-trait = "0.1.89"
 enum_dispatch = "0.3.13"
 typetag = "0.2.18"
