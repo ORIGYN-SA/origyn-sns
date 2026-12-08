@@ -2,7 +2,8 @@
 //!
 //! These need no pool math: the tick bitmap matches the tick rows, every derived index
 //! matches its primary rows, every stored id and every token id a row names was allocated,
-//! and no zero amount is stored.
+//! no zero amount is stored, and every scan returns its rows in strictly increasing key
+//! order.
 //! Pool math invariants (collateral, active liquidity) belong to the engine.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,41 @@ use crate::store::{tick_bit, StoreScan};
 use crate::types::{
     Account, IdKind, PoolId, PoolKey, PositionId, TickSpacing, TokenId, TransferId,
 };
+
+/// One of the store's scans, named after its `StoreScan` method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scan {
+    Tokens,
+    TokenIndex,
+    Pools,
+    PoolIndex,
+    Ticks,
+    Words,
+    Positions,
+    PositionIndex,
+    Balances,
+    ProtocolFees,
+    Transfers,
+    TransferIndex,
+}
+
+impl Scan {
+    /// Every scan, in the order of `StoreScan`'s methods.
+    pub const ALL: [Scan; 12] = [
+        Scan::Tokens,
+        Scan::TokenIndex,
+        Scan::Pools,
+        Scan::PoolIndex,
+        Scan::Ticks,
+        Scan::Words,
+        Scan::Positions,
+        Scan::PositionIndex,
+        Scan::Balances,
+        Scan::ProtocolFees,
+        Scan::Transfers,
+        Scan::TransferIndex,
+    ];
+}
 
 /// One broken invariant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +89,9 @@ pub enum Violation {
     ZeroBalance { account: Account, token: TokenId },
     /// A stored protocol fee row of zero.
     ZeroProtocolFees { token: TokenId },
+    /// A scan whose rows are not in strictly increasing key order: a row out of place, or a
+    /// key that comes twice. The other checks read the scans as sets and cannot see this.
+    ScanOrder { scan: Scan },
 }
 
 /// Every broken invariant of the state, empty when it is sound.
@@ -61,6 +100,7 @@ pub fn check<S: StoreScan>(store: &S) -> Vec<Violation> {
     found.extend(check_indexes(store));
     found.extend(check_ids(store));
     found.extend(check_rows(store));
+    found.extend(check_scan_order(store));
     found
 }
 
@@ -245,6 +285,69 @@ pub fn check_rows<S: StoreScan>(store: &S) -> Vec<Violation> {
         .chain(balances)
         .chain(fees)
         .collect()
+}
+
+/// Every scan returns its rows in strictly increasing key order, so no key comes twice.
+pub fn check_scan_order<S: StoreScan>(store: &S) -> Vec<Violation> {
+    unordered_scans(store)
+        .into_iter()
+        .map(|scan| Violation::ScanOrder { scan })
+        .collect()
+}
+
+/// The scans of `store` that do not return their rows in strictly increasing key order.
+pub(crate) fn unordered_scans<S: StoreScan>(store: &S) -> Vec<Scan> {
+    Scan::ALL
+        .into_iter()
+        .filter(|scan| !in_key_order(store, *scan))
+        .collect()
+}
+
+fn in_key_order<S: StoreScan>(store: &S, scan: Scan) -> bool {
+    match scan {
+        Scan::Tokens => increasing(store.scan_tokens().into_iter().map(|(id, _)| id)),
+        Scan::TokenIndex => increasing(
+            store
+                .scan_token_index()
+                .into_iter()
+                .map(|(ledger, _)| ledger),
+        ),
+        Scan::Pools => increasing(store.scan_pools().into_iter().map(|(id, _)| id)),
+        Scan::PoolIndex => increasing(store.scan_pool_index().into_iter().map(|(key, _)| key)),
+        Scan::Ticks => increasing(
+            store
+                .scan_ticks()
+                .into_iter()
+                .map(|(pool, tick, _)| (pool, tick)),
+        ),
+        Scan::Words => increasing(
+            store
+                .scan_words()
+                .into_iter()
+                .map(|(pool, word, _)| (pool, word)),
+        ),
+        Scan::Positions => increasing(store.scan_positions().into_iter().map(|(id, _)| id)),
+        Scan::PositionIndex => increasing(store.scan_position_index().into_iter()),
+        Scan::Balances => increasing(
+            store
+                .scan_balances()
+                .into_iter()
+                .map(|(account, token, _)| (account, token)),
+        ),
+        Scan::ProtocolFees => increasing(
+            store
+                .scan_protocol_fees()
+                .into_iter()
+                .map(|(token, _)| token),
+        ),
+        Scan::Transfers => increasing(store.scan_transfers().into_iter().map(|(id, _)| id)),
+        Scan::TransferIndex => increasing(store.scan_transfer_index().into_iter()),
+    }
+}
+
+/// Each key is above the one before it: none is out of place and none comes twice.
+fn increasing<K: Ord>(keys: impl Iterator<Item = K>) -> bool {
+    keys.is_sorted_by(|a, b| a < b)
 }
 
 /// The entries in exactly one of the two lists: first those missing from `actual`, then

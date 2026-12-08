@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::events::{self, DecodeError, Event};
+use crate::invariants::{self, Scan};
 use crate::store::{apply, ApplyError, MemStore, StoreScan};
 use crate::types::{Account, EventId, PoolId, PositionId, TokenId, TransferId};
 
@@ -64,7 +65,8 @@ pub fn rebuild(events: impl IntoIterator<Item = Event>) -> Result<MemStore, Repl
     Ok(store)
 }
 
-/// A balance that differs between two states. A missing row counts as zero.
+/// A balance that differs between two states. A missing row counts as zero. When a side
+/// holds the row more than once, each side shows its first row, and the two may be equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BalanceDiff {
     pub account: Account,
@@ -73,7 +75,7 @@ pub struct BalanceDiff {
     pub right: u128,
 }
 
-/// Protocol fees of one token that differ between two states.
+/// Protocol fees of one token that differ between two states, shown like a `BalanceDiff`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeeDiff {
     pub token: TokenId,
@@ -82,7 +84,8 @@ pub struct FeeDiff {
 }
 
 /// Everything that differs between two states, per account, token and pool. Empty when the
-/// states are equal row for row.
+/// states are equal row for row and both return every scan in strictly increasing key
+/// order. A key that one side holds more than once counts as differing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StateDiff {
     pub config: bool,
@@ -97,6 +100,12 @@ pub struct StateDiff {
     /// A derived index differs. With equal rows this means one store keeps its indexes
     /// wrong.
     pub indexes: bool,
+    /// The scans of the left state that do not return their rows in strictly increasing key
+    /// order: a row out of place, or a key twice. A sound store never does this, so it is a
+    /// store bug even when the rows match.
+    pub left_unordered: Vec<Scan>,
+    /// The same for the right state.
+    pub right_unordered: Vec<Scan>,
 }
 
 impl StateDiff {
@@ -147,6 +156,8 @@ pub fn diff<L: StoreScan, R: StoreScan>(left: &L, right: &R) -> StateDiff {
             || left.scan_pool_index() != right.scan_pool_index()
             || left.scan_position_index() != right.scan_position_index()
             || left.scan_transfer_index() != right.scan_transfer_index(),
+        left_unordered: invariants::unordered_scans(left),
+        right_unordered: invariants::unordered_scans(right),
     }
 }
 
@@ -159,25 +170,24 @@ fn keys<K, V>(rows: Vec<(K, Option<V>, Option<V>)>) -> Vec<K> {
     rows.into_iter().map(|(key, _, _)| key).collect()
 }
 
-/// The keys whose rows differ, in key order, with the row on each side.
+/// The keys whose rows differ, in key order, with the first row each side holds. Every row
+/// of a key is compared, so a key that one side holds twice differs even when its rows are
+/// equal.
 fn differing<K: Ord, V: PartialEq>(
     left: Vec<(K, V)>,
     right: Vec<(K, V)>,
 ) -> Vec<(K, Option<V>, Option<V>)> {
-    let mut right: BTreeMap<K, V> = right.into_iter().collect();
-    let mut out: BTreeMap<K, (Option<V>, Option<V>)> = BTreeMap::new();
+    let mut rows: BTreeMap<K, (Vec<V>, Vec<V>)> = BTreeMap::new();
     for (key, value) in left {
-        let other = right.remove(&key);
-        if other.as_ref() != Some(&value) {
-            out.insert(key, (Some(value), other));
-        }
+        rows.entry(key).or_default().0.push(value);
     }
-    out.extend(
-        right
-            .into_iter()
-            .map(|(key, value)| (key, (None, Some(value)))),
-    );
-    out.into_iter().map(|(key, (l, r))| (key, l, r)).collect()
+    for (key, value) in right {
+        rows.entry(key).or_default().1.push(value);
+    }
+    rows.into_iter()
+        .filter(|(_, (l, r))| l != r)
+        .map(|(key, (l, r))| (key, l.into_iter().next(), r.into_iter().next()))
+        .collect()
 }
 
 #[cfg(test)]

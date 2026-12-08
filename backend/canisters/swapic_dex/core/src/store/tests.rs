@@ -6,7 +6,7 @@ use super::testing::{
 };
 use super::*;
 use crate::events::DecodeError;
-use crate::invariants::{self, Violation};
+use crate::invariants::{self, Scan, Violation};
 use crate::journal::{Owner, Purpose, PushAmounts};
 use crate::replay::diff;
 use crate::types::{EventId, IdKind, PauseSwitch};
@@ -1376,6 +1376,8 @@ fn a_snapshot_shows_a_store_that_keeps_rows_wrong() {
     let decoded = Snapshot::decode(&reversed.encode()).unwrap();
     assert_eq!(decoded.scan_tokens(), reversed.tokens);
     assert_ne!(decoded.scan_tokens(), store.scan_tokens());
+    assert_eq!(diff(&store, &decoded).right_unordered, vec![Scan::Tokens]);
+    assert!(invariants::check(&decoded).contains(&Violation::ScanOrder { scan: Scan::Tokens }));
 }
 
 #[test]

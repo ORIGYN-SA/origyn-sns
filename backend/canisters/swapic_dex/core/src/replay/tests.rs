@@ -5,8 +5,8 @@ use super::*;
 use crate::events::tests::sample_kinds;
 use crate::events::{encode, hash, EventKind, GENESIS_PARENT};
 use crate::invariants;
-use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Tampered};
-use crate::store::{Overlay, Store, StoreMut};
+use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Spoil, Tampered};
+use crate::store::{Overlay, Snapshot, Store, StoreMut};
 use crate::types::{Config, IdCounters, PauseSwitch, PoolState, TokenInfo};
 
 /// Commits `ops` one by one as the canister does: apply, then append an event that holds
@@ -358,6 +358,79 @@ fn diff_notices_an_index_kept_wrong() {
                 ..StateDiff::default()
             }
         );
+    }
+}
+
+/// A store that returns a balance row twice must not look equal to a state that holds it
+/// once, on either side of the diff.
+#[test]
+fn diff_reports_a_balance_row_that_comes_twice() {
+    let mut rebuilt = MemStore::default();
+    rebuilt.write_balance(account(0), TokenId(0), 5);
+    let mut stored = Snapshot::of(&rebuilt);
+    stored.balances = vec![(account(0), TokenId(0), 999), (account(0), TokenId(0), 5)];
+    let balance = |left, right| BalanceDiff {
+        account: account(0),
+        token: TokenId(0),
+        left,
+        right,
+    };
+    assert_eq!(
+        diff(&stored, &rebuilt),
+        StateDiff {
+            balances: vec![balance(999, 5)],
+            left_unordered: vec![Scan::Balances],
+            ..StateDiff::default()
+        }
+    );
+    assert_eq!(
+        diff(&rebuilt, &stored),
+        StateDiff {
+            balances: vec![balance(5, 999)],
+            right_unordered: vec![Scan::Balances],
+            ..StateDiff::default()
+        }
+    );
+    // The same row twice differs as well: the amounts match, the number of rows does not.
+    stored.balances = vec![(account(0), TokenId(0), 5), (account(0), TokenId(0), 5)];
+    assert_eq!(
+        diff(&rebuilt, &stored),
+        StateDiff {
+            balances: vec![balance(5, 5)],
+            right_unordered: vec![Scan::Balances],
+            ..StateDiff::default()
+        }
+    );
+}
+
+/// Every scan, on either side, with a row repeated or two rows swapped: the diff names the
+/// scan and the side, and a repeated row is a difference of its own as well.
+#[test]
+fn diff_reports_each_scan_out_of_order_or_repeated() {
+    let store = testing::two_of_each();
+    assert!(diff(&store, &Snapshot::of(&store)).is_empty());
+    for scan in Scan::ALL {
+        for how in [Spoil::Repeat, Spoil::Swap] {
+            let spoiled = testing::spoiled(&store, scan, how);
+            let found = diff(&spoiled, &store);
+            assert_eq!(found.left_unordered, vec![scan], "{scan:?} {how:?}");
+            assert_eq!(found.right_unordered, Vec::new(), "{scan:?} {how:?}");
+            let mirrored = diff(&store, &spoiled);
+            assert_eq!(mirrored.left_unordered, Vec::new(), "{scan:?} {how:?}");
+            assert_eq!(mirrored.right_unordered, vec![scan], "{scan:?} {how:?}");
+            if how == Spoil::Repeat {
+                let rows = StateDiff {
+                    left_unordered: Vec::new(),
+                    ..found
+                };
+                assert!(!rows.is_empty(), "{scan:?}");
+                let rows = StateDiff {
+                    right_unordered: Vec::new(),
+                    ..mirrored
+                };
+                assert!(!rows.is_empty(), "{scan:?}");
+            }
+        }
     }
 }
 

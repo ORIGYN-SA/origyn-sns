@@ -2,7 +2,9 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::journal::{Purpose, TransferRecord};
-use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Tampered, NOW};
+use crate::store::testing::{
+    self, account, ledger, tick_info, token_info, Op, Spoil, Tampered, NOW,
+};
 use crate::store::{MemStore, Store, StoreMut};
 use crate::types::{IdCounters, PoolState, PositionState};
 
@@ -272,6 +274,21 @@ fn rows_must_point_where_they_should() {
     );
     // The store moved the owner index with the record, so the full check finds the same.
     assert_eq!(check(&tampered), check_rows(&tampered));
+}
+
+/// Every scan with a row repeated or two rows swapped, as a store with that bug returns it.
+#[test]
+fn every_scan_must_be_in_strict_key_order() {
+    let store = testing::two_of_each();
+    assert_eq!(check(&store), Vec::new());
+    for scan in Scan::ALL {
+        for how in [Spoil::Repeat, Spoil::Swap] {
+            let spoiled = testing::spoiled(&store, scan, how);
+            let order = vec![Violation::ScanOrder { scan }];
+            assert_eq!(check_scan_order(&spoiled), order, "{scan:?} {how:?}");
+            assert!(check(&spoiled).contains(&order[0]), "{scan:?} {how:?}");
+        }
+    }
 }
 
 #[test]
