@@ -14,11 +14,11 @@ pub struct Account {
 pub enum Source {
     /// The caller's DEX balance in this subaccount.
     DexBalance { subaccount: Option<Vec<u8>> },
-    /// Pulled from the caller's wallet in this subaccount; needs an ICRC-2 approval.
+    /// Deposited from the caller's wallet in this subaccount; needs an ICRC-2 approval.
     Wallet { subaccount: Option<Vec<u8>> },
 }
 
-/// Where the output of a call goes. A missing account means the source account.
+/// Where the output of a call goes. A missing account means the caller's own account.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     DexBalance { account: Option<Account> },

@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::journal::{Purpose, TransferRecord};
+use crate::journal::{Purpose, RecordStart, TransferRecord};
 use crate::store::testing::{
     self, account, ledger, tick_info, token_info, Op, Spoil, Tampered, NOW,
 };
@@ -211,13 +211,16 @@ fn every_token_id_a_row_names_must_be_allocated() {
             ..pool()
         },
     );
-    let record = TransferRecord::pull(
+    let record = TransferRecord::deposit(
         TransferId(0),
         TokenId(10),
         account(0),
         1,
-        Purpose::Deposit,
-        NOW,
+        RecordStart {
+            purpose: Purpose::Deposit,
+            event: crate::types::EventId(0),
+            now: NOW,
+        },
     )
     .unwrap();
     store.write_transfer(TransferId(0), Some(record));
@@ -233,13 +236,16 @@ fn every_token_id_a_row_names_must_be_allocated() {
 #[test]
 fn rows_must_point_where_they_should() {
     let mut store = sound();
-    let record = TransferRecord::pull(
+    let record = TransferRecord::deposit(
         TransferId(6),
         TokenId(0),
         account(0),
         1,
-        Purpose::Deposit,
-        NOW,
+        RecordStart {
+            purpose: Purpose::Deposit,
+            event: crate::types::EventId(0),
+            now: NOW,
+        },
     )
     .unwrap();
     store.write_transfer(TransferId(1), Some(record));

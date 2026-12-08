@@ -130,29 +130,28 @@ impl LedgerReply {
     }
 }
 
-/// Why a transfer failed for sure (nothing executed).
+/// Why a transfer failed for sure (nothing executed). Variant 1 is retired and never reused.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum FailCause {
     /// The reply that proved it.
     #[n(0)]
     Reply(#[n(0)] LedgerReply),
-    /// After a BadFee refusal, the ledger's new fee is at least the tokens the push holds.
-    #[n(1)]
-    FeeNotCovered {
+    /// The ledger refused a withdrawal's fee. It is never sent again with another fee, so
+    /// what lands is never less than the amount the user set. `new_fee` is the fee the DEX
+    /// read back from the ledger, `None` when it could not read it.
+    #[n(2)]
+    FeeChanged {
         #[cbor(n(0), with = "cbor::uint128")]
-        fee: u128,
+        old_fee: u128,
+        #[cbor(n(1), with = "cbor::opt_uint128")]
+        new_fee: Option<u128>,
     },
 }
 
-/// Why a transfer was rebuilt and sent once more.
+/// Why a transfer was rebuilt with a new `created_at_time` and sent once more. Variant 0 is
+/// retired and never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum RetryReason {
-    /// The ledger fee changed; the push was rebuilt with the new fee.
-    #[n(0)]
-    BadFee {
-        #[cbor(n(0), with = "cbor::uint128")]
-        new_fee: u128,
-    },
     #[n(1)]
     TooOld,
     #[n(2)]

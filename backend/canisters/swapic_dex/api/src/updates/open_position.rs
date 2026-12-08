@@ -3,9 +3,7 @@
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{
-    CommonError, Delivery, LiquidityAmounts, LiquidityFailure, PoolKey, PullError, Source,
-};
+use crate::{Delivery, LiquidityAmounts, LiquidityFailure, PoolKey, Source, TransferFromError};
 
 pub type Args = OpenPositionArgs;
 pub type Response = Result<AddLiquidityOk, AddLiquidityError>;
@@ -16,6 +14,7 @@ pub struct OpenPositionArgs {
     pub tick_lower: i32,
     pub tick_upper: i32,
     pub amounts: LiquidityAmounts,
+    /// The new position's owner is `(caller, that subaccount)`.
     pub from: Source,
     /// Nanoseconds since the Unix epoch.
     pub deadline: Option<u64>,
@@ -31,34 +30,41 @@ pub struct AddLiquidityOk {
     /// Paid into the pool.
     pub amount0: Nat,
     pub amount1: Nat,
-    /// Unclaimed fees now on the position; `collect_fees` or `remove_liquidity` pays them.
-    pub fees_owed0: Nat,
-    pub fees_owed1: Nat,
-    /// The unused amounts, back to the source.
-    pub returned: Vec<Delivery>,
+    /// Unclaimed fees on the position; `collect_fees` or `remove_liquidity` pays them.
+    pub tokens_owed0: Nat,
+    pub tokens_owed1: Nat,
+    /// Wallet source: the unused amounts, sent back.
+    pub refunds: Vec<Delivery>,
     pub event_id: u64,
 }
 
 /// The errors of `open_position` and `add_liquidity`.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum AddLiquidityError {
-    Common(CommonError),
     /// Nothing moved.
     Rejected(LiquidityFailure),
-    /// A pull was refused; the other token, if pulled, went back.
-    Pull {
+    /// The ledger refused the deposit of `token`; the other token, if it arrived, was sent
+    /// back.
+    DepositFailed {
         token: Principal,
-        error: PullError,
+        error: TransferFromError,
         refunds: Vec<Delivery>,
     },
-    /// A pull's answer was lost; it goes back to the wallet when it settles.
-    PullPending {
+    /// The ledger of `token` could not be called; the other token, if it arrived, was sent
+    /// back.
+    LedgerCallFailed {
+        token: Principal,
+        message: String,
+        refunds: Vec<Delivery>,
+    },
+    /// A deposit's answer was lost; it goes back to the wallet when it settles.
+    DepositPending {
         transfer_ids: Vec<u64>,
         refunds: Vec<Delivery>,
     },
-    /// The pulled tokens went back to the wallet.
-    FailedAfterPull {
-        reason: LiquidityFailure,
+    /// Your deposits arrived but could not be added; they were sent back.
+    Refunded {
+        error: LiquidityFailure,
         refunds: Vec<Delivery>,
     },
 }

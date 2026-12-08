@@ -1,7 +1,7 @@
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{Account, PauseSwitch, PoolKey};
+use crate::{with_common_errors, Account, PoolKey};
 
 /// The amounts an add may use, and the least it must put in (price protection).
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -24,55 +24,64 @@ pub struct PositionView {
     pub fee_growth_inside0_last_x128: Nat,
     pub fee_growth_inside1_last_x128: Nat,
     /// Unclaimed fees, computed now.
-    pub fees_owed0: Nat,
-    pub fees_owed1: Nat,
+    pub tokens_owed0: Nat,
+    pub tokens_owed1: Nat,
     /// What the liquidity is worth at the current price.
     pub amount0: Nat,
     pub amount1: Nat,
 }
 
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum InvalidTicks {
-    NotOrdered,
-    OutOfRange,
-    NotAligned { tick_spacing: i32 },
-}
-
-/// Why a liquidity call could not run.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum LiquidityFailure {
-    PoolNotFound,
-    InvalidTicks(InvalidTicks),
-    ZeroLiquidity,
-    SlippageExceeded {
-        amount0: Nat,
-        amount1: Nat,
-        amount0_min: Nat,
-        amount1_min: Nat,
-    },
-    TickLiquidityOverflow {
-        tick: i32,
-    },
-    InsufficientBalance {
-        token: Principal,
-        balance: Nat,
-        required: Nat,
-    },
-    PositionNotFound {
-        position_id: u64,
-    },
-    NotOwner {
-        position_id: u64,
-        owner: Account,
-    },
-    LiquidityAboveOwned {
-        owned: Nat,
-    },
-    PayoutBelowFee {
-        amount: Nat,
-        fee: Nat,
-    },
-    ReserveShortfall,
-    Paused(PauseSwitch),
-    DeadlinePassed,
+with_common_errors! {
+    /// Why a liquidity call cannot run: every `CommonError` case, then its own. Nothing moved.
+    pub enum LiquidityFailure {
+        PoolNotInitialized {
+            pool: PoolKey,
+        },
+        TicksMisordered {
+            tick_lower: i32,
+            tick_upper: i32,
+        },
+        TickLowerOutOfBounds {
+            tick_lower: i32,
+        },
+        TickUpperOutOfBounds {
+            tick_upper: i32,
+        },
+        TickMisaligned {
+            tick: i32,
+            tick_spacing: i32,
+        },
+        /// These amounts add no liquidity at this price and range.
+        ZeroLiquidity,
+        /// The amounts paid fall below the minimums.
+        PriceSlippageCheck {
+            amount0: Nat,
+            amount1: Nat,
+            amount0_min: Nat,
+            amount1_min: Nat,
+        },
+        TickLiquidityOverflow {
+            tick: i32,
+        },
+        InsufficientDexBalance {
+            token: Principal,
+            balance: Nat,
+            required: Nat,
+        },
+        PositionNotFound {
+            position_id: u64,
+        },
+        NotOwner {
+            position_id: u64,
+            owner: Account,
+        },
+        LiquidityAboveOwned {
+            liquidity: Nat,
+            owned: Nat,
+        },
+        /// The reserve check, which should never fire.
+        NotEnoughLiquidity {
+            pool: PoolKey,
+        },
+    }
 }

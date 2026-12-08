@@ -2,7 +2,7 @@ use crate::types::{Account, LedgerKind, TokenId};
 
 use super::{
     FailCause, LedgerError, LedgerReply, Owner, Purpose, RetryReason, TransferKind, TransferRecord,
-    TransferState,
+    TransferState, WithdrawalAmounts,
 };
 
 /// How long a DFINITY ledger remembers a transaction for duplicate detection: 24 hours, in
@@ -12,12 +12,12 @@ pub const DEDUP_WINDOW_NANOS: u64 = 86_400_000_000_000;
 /// What one ledger reply means for a transfer record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settlement {
-    /// The ledger executed the transfer. Delete the record; a pull credits its owner
-    /// (`Credit` with `executed = true`).
+    /// The ledger executed the transfer. Delete the record; a deposit credits its owner
+    /// (`closing_credit(true)`).
     Settled { block_index: u128, duplicate: bool },
-    /// No attempt executed. Delete the record; a push gives its gross back to its owner
-    /// (`Credit` with `executed = false`). `pause_withdrawals`: a push was refused for lack of
-    /// funds, so the DEX's own account is short and withdrawals must pause.
+    /// No attempt executed. Delete the record; a withdrawal gives `amount + fee` back to its
+    /// owner (`closing_credit(false)`). `pause_withdrawals`: a withdrawal was refused for lack
+    /// of funds, so the DEX's own account is short and withdrawals must pause.
     Failed {
         cause: FailCause,
         pause_withdrawals: bool,
@@ -31,8 +31,10 @@ pub enum Settlement {
     /// The ledger refused the time (`reason` is TooOld or CreatedInFuture). Rebuild with a new
     /// `created_at_time` (`rebuilt`) and send once more now.
     Retry { reason: RetryReason },
-    /// The ledger refused the fee of a push. Read the ledger's fee again (never use the fee the
-    /// error reports), store it, rebuild with it (`rebuilt_with_fee`) and send once more now.
+    /// The ledger refused the fee of a withdrawal, and no earlier answer was lost, so nothing
+    /// executed. Read the ledger's fee again (never use the fee the error reports), store it,
+    /// and fail the withdrawal with `FailCause::FeeChanged`: it is never sent again with
+    /// another fee.
     RefreshFee,
 }
 
@@ -65,13 +67,12 @@ pub fn on_reply(
 /// The settlement table, as DFINITY's ledger answers. `on_reply` makes it stricter for other
 /// ledgers and once the 24 hours are over.
 fn by_table(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
-    let push = record.is_push();
+    let withdrawal = record.is_withdrawal();
     let failed = |pause_withdrawals| Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
         pause_withdrawals,
     };
-    // A record that was rebuilt and sent again without any lost reply has had one reply
-    // already; it gets no second rebuild.
+    // A record rebuilt with a new time has had one reply already; it gets no second rebuild.
     let first_reply = record.attempts == 0;
     match reply {
         LedgerReply::Executed { block_index } => Settlement::Settled {
@@ -82,15 +83,15 @@ fn by_table(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
             block_index: *duplicate_of,
             duplicate: true,
         },
-        // Proof that no attempt executed, even after a lost reply. For a push it also means
-        // the DEX's own account is short.
-        LedgerReply::Refused(LedgerError::InsufficientFunds { .. }) => failed(push),
-        LedgerReply::Refused(LedgerError::InsufficientAllowance { .. }) if !push => failed(false),
+        // Proof that no attempt executed, even after a lost reply. For a withdrawal it also
+        // means the DEX's own account is short.
+        LedgerReply::Refused(LedgerError::InsufficientFunds { .. }) => failed(withdrawal),
+        LedgerReply::Refused(LedgerError::InsufficientAllowance { .. }) if !withdrawal => {
+            failed(false)
+        }
         _ if record.any_unknown => after_lost_reply(reply),
         LedgerReply::Unknown { .. } => Settlement::Unknown,
-        LedgerReply::Refused(LedgerError::BadFee { .. }) if push && first_reply => {
-            Settlement::RefreshFee
-        }
+        LedgerReply::Refused(LedgerError::BadFee { .. }) if withdrawal => Settlement::RefreshFee,
         LedgerReply::Refused(LedgerError::TooOld) if first_reply => Settlement::Retry {
             reason: RetryReason::TooOld,
         },
@@ -126,6 +127,11 @@ pub struct Credit {
     pub amount: u128,
 }
 
+/// A withdrawal's `amount + fee` does not fit 128 bits. No constructor builds such a record;
+/// the settlement leaves one Stuck rather than credit less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreditOverflow;
+
 /// What the settle timer does with one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimerStep {
@@ -159,34 +165,44 @@ pub fn timer_step(
     }
 }
 
-/// What happens to a funding pull that settled after its call ended.
+/// What happens to the deposit of a swap or a liquidity call that landed after its call
+/// ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LateFunding {
+pub enum LateDeposit {
     /// The credited tokens stay in the DEX balance.
     Keep,
-    /// Credit, then push `gross` back to the wallet `to` in the same commit.
-    Refund { to: Account, gross: u128 },
+    /// Credit, then withdraw to the wallet `to` in the same commit: `amounts.amount` lands
+    /// and the ledger fee comes out of the deposit.
+    Refund {
+        to: Account,
+        amounts: WithdrawalAmounts,
+    },
 }
 
-/// The rule for a pull that the settle timer finds executed: a funding pull goes back to the
-/// wallet it came from if it is above the ledger fee and neither withdrawals nor the token are
-/// paused; anything else (a deposit, dust, a paused push) stays credited.
-pub fn late_funding(
+/// The rule for a deposit that the settle timer finds executed: the deposit of a swap or a
+/// liquidity call goes back to the wallet it came from, less one ledger fee, if it is above
+/// that fee and neither withdrawals nor the token are paused; anything else (a `deposit`
+/// call, dust, a paused withdrawal) stays credited.
+pub fn late_deposit(
     record: &TransferRecord,
     token_fee: u128,
     withdrawals_paused: bool,
     token_paused: bool,
-) -> LateFunding {
-    match (record.kind, record.purpose) {
-        (TransferKind::Pull { from }, Purpose::Funding(_))
-            if record.amount > token_fee && !withdrawals_paused && !token_paused =>
-        {
-            LateFunding::Refund {
+) -> LateDeposit {
+    let refundable = matches!(record.purpose, Purpose::Swap | Purpose::AddLiquidity)
+        && !withdrawals_paused
+        && !token_paused;
+    match (record.kind, record.amount.checked_sub(token_fee)) {
+        (TransferKind::Deposit { from }, Some(amount)) if refundable && amount > 0 => {
+            LateDeposit::Refund {
                 to: from,
-                gross: record.amount,
+                amounts: WithdrawalAmounts {
+                    amount,
+                    fee: token_fee,
+                },
             }
         }
-        _ => LateFunding::Keep,
+        _ => LateDeposit::Keep,
     }
 }
 
@@ -223,29 +239,6 @@ impl TransferRecord {
         }
     }
 
-    /// The push rebuilt with the ledger's new `fee` and a new `created_at_time` after a
-    /// BadFee refusal. Fails for sure when the push holds no more than the new fee.
-    pub fn rebuilt_with_fee(
-        &self,
-        reply: &LedgerReply,
-        fee: u128,
-        now: u64,
-    ) -> Result<Self, FailCause> {
-        if !self.is_push() {
-            return Err(FailCause::Reply(reply.clone()));
-        }
-        let amount = self
-            .gross
-            .checked_sub(fee)
-            .filter(|amount| *amount > 0)
-            .ok_or(FailCause::FeeNotCovered { fee })?;
-        Ok(Self {
-            amount,
-            fee: Some(fee),
-            ..self.rebuilt(reply, now)
-        })
-    }
-
     /// The record with its last answer counted as lost.
     pub fn presumed_unknown(&self) -> Self {
         Self {
@@ -254,19 +247,20 @@ impl TransferRecord {
         }
     }
 
-    /// What returns to the books when this record closes: a pull that executed credits its
-    /// owner with `amount`; a push that did not execute gives `gross` back to its owner.
-    pub fn closing_credit(&self, executed: bool) -> Option<Credit> {
+    /// What returns to the books when this record closes: a deposit that executed credits its
+    /// owner with `amount`; a withdrawal that did not execute gives `amount + fee` back to its
+    /// owner. Nothing returns otherwise.
+    pub fn closing_credit(&self, executed: bool) -> Result<Option<Credit>, CreditOverflow> {
         let amount = match (self.kind, executed) {
-            (TransferKind::Pull { .. }, true) => self.amount,
-            (TransferKind::Push { .. }, false) => self.gross,
-            _ => return None,
+            (TransferKind::Deposit { .. }, true) => self.amount,
+            (TransferKind::Withdrawal { .. }, false) => self.in_transit().ok_or(CreditOverflow)?,
+            _ => return Ok(None),
         };
-        Some(Credit {
+        Ok(Some(Credit {
             owner: self.owner,
             token: self.token,
             amount,
-        })
+        }))
     }
 
     fn after_reply(&self, reply: &LedgerReply) -> Self {

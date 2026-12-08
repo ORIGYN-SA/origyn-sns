@@ -455,10 +455,13 @@ fn every_kind_is_used_by_the_sample_log() {
         .iter()
         .map(|event| event.kind.number())
         .collect();
-    assert_eq!(
-        numbers,
-        (0..u8::try_from(blocks.len()).unwrap()).collect::<Vec<_>>()
-    );
+    // The sample kinds in order; number 11 is retired, so it is skipped.
+    let expected: Vec<u8> = sample_kinds()
+        .iter()
+        .take(blocks.len())
+        .map(EventKind::number)
+        .collect();
+    assert_eq!(numbers, expected);
     assert!(matches!(
         decoded(&blocks)[0].kind,
         EventKind::Installed { .. }

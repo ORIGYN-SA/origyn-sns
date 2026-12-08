@@ -2,7 +2,7 @@ use bity_ic_types::BuildVersion;
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{Account, FeeTier, LedgerKind, Limits, PauseState, PoolKey};
+use crate::{Account, FeeTier, LedgerKind, Limits, PauseState, PoolKey, TransferPurpose};
 
 /// A page of the event log: `length` events from `start`.
 #[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub enum PauseBy {
     Sns,
     /// The event's caller is the guardian key.
     Guardian,
-    /// The DEX itself, because this push was refused for lack of funds.
+    /// The DEX itself, because this withdrawal was refused for lack of funds.
     Dex {
         transfer: u64,
     },
@@ -73,14 +73,6 @@ pub enum PauseBy {
 pub enum TokenPauseBy {
     Sns,
     Guardian,
-}
-
-/// The call that wallet pulls fund.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum FundingOf {
-    Swap,
-    OpenPosition { pool: PoolKey },
-    AddLiquidity { position: u64 },
 }
 
 /// Where an operation's input came from; the account is in the event.
@@ -104,12 +96,12 @@ pub enum DeliveryRecord {
         token: Principal,
         amount: Nat,
     },
-    /// `gross` left the books; `to` receives `gross - fee`.
+    /// `to` receives `amount`; the books paid `amount + fee`.
     Wallet {
         transfer: u64,
         to: Account,
         token: Principal,
-        gross: Nat,
+        amount: Nat,
         fee: Nat,
     },
 }
@@ -237,26 +229,38 @@ pub enum LedgerReplyRecord {
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum FailCauseRecord {
     Reply(LedgerReplyRecord),
-    /// After a BadFee refusal, the ledger's new fee is at least what the push holds.
-    FeeNotCovered {
-        fee: Nat,
+    /// The ledger refused a withdrawal's fee. It is never sent again with another fee;
+    /// `new_fee` is the fee read back from the ledger, `None` when it could not be read.
+    FeeChanged {
+        old_fee: Nat,
+        new_fee: Option<Nat>,
     },
 }
 
-/// Why a transfer was rebuilt and sent once more.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+/// Why a transfer was sent once more with a new time.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryReasonRecord {
-    BadFee { new_fee: Nat },
     TooOld,
     CreatedInFuture,
 }
 
-/// Why pulled tokens went back to the wallet.
+/// Why deposited tokens went back.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum RefundReasonRecord {
-    FailedAfterPull { error: String },
-    CompanionPull { transfer: u64 },
-    LateSettle { transfer: u64 },
+    /// The call could not run after its deposits landed.
+    OperationFailed { error: String },
+    /// The deposit of the call's other token did not land; `transfer` is its journal
+    /// record when its answer was lost.
+    OtherDepositFailed {
+        token: Principal,
+        transfer: Option<u64>,
+    },
+    /// The deposit `transfer`, whose answer was lost, landed after its call had ended.
+    LateSettle {
+        transfer: u64,
+        block_index: Nat,
+        duplicate: bool,
+    },
 }
 
 /// What an event did. It mirrors the stored kind field by field, with token ids shown as
@@ -302,23 +306,26 @@ pub enum EventKindView {
         sqrt_price_x96: Nat,
         tick: i32,
     },
+    /// A deposit whose ledger answer (`reply`) was lost, kept as the journal record
+    /// `transfer` until it settles.
     DepositStarted {
         transfer: u64,
         token: Principal,
         from: Account,
         amount: Nat,
+        purpose: TransferPurpose,
+        memo: Vec<u8>,
+        created_at_time: u64,
+        reply: LedgerReplyRecord,
     },
+    /// `amount + fee` left the balance of `from`; `to` receives `amount`.
     WithdrawStarted {
         transfer: u64,
         token: Principal,
         from: Account,
         to: Account,
-        gross: Nat,
+        amount: Nat,
         fee: Nat,
-    },
-    PullStarted {
-        transfers: Vec<u64>,
-        funding_of: FundingOf,
     },
     Swapped(SwappedRecord),
     LiquidityAdded(LiquidityAddedRecord),
@@ -333,7 +340,8 @@ pub enum EventKindView {
         transfer: u64,
         cause: FailCauseRecord,
     },
-    TransferUnknown {
+    /// The ledger's answer was lost; the settle timer checks until it knows.
+    TransferPending {
         transfer: u64,
         attempt: u32,
         reply: LedgerReplyRecord,
@@ -357,22 +365,32 @@ pub enum EventKindView {
         old_fee: Nat,
         new_fee: Nat,
     },
+    /// `to` receives `amount`; the token's protocol fees paid `amount + fee`.
     ProtocolFeesCollected {
         token: Principal,
         amount: Nat,
         to: Account,
         transfer: u64,
+        fee: Nat,
     },
     TokenPauseChanged {
         token: Principal,
         paused: bool,
         by: TokenPauseBy,
     },
-    FundingRefunded {
-        /// The event that started the pulls.
-        pull_event: u64,
-        funding_of: FundingOf,
+    /// Deposited tokens went back because the call they paid for (`purpose`) could not use
+    /// them; an amount at or below the ledger fee stays in the DEX balance.
+    DepositRefunded {
+        purpose: TransferPurpose,
         reason: RefundReasonRecord,
         refunds: Vec<DeliveryRecord>,
+    },
+    /// A `deposit` call landed at ledger block `block_index`.
+    Deposited {
+        token: Principal,
+        from: Account,
+        amount: Nat,
+        memo: Vec<u8>,
+        block_index: Nat,
     },
 }

@@ -4,7 +4,7 @@
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{CommonError, Credit, PullError};
+use crate::{CommonError, Credit, TransferFromError};
 
 pub type Args = DepositArgs;
 pub type Response = Result<DepositOk, DepositError>;
@@ -25,11 +25,13 @@ pub struct DepositOk {
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum DepositError {
-    Common(CommonError),
     /// Nothing moved.
-    Pull(PullError),
-    /// The ledger's answer was lost; the deposit settles into your DEX balance later.
-    Pending {
-        transfer_id: u64,
-    },
+    Rejected(CommonError),
+    /// The ledger refused, with its own error; nothing moved.
+    DepositFailed(TransferFromError),
+    /// The ledger could not be called (stopped, missing, out of cycles); nothing moved.
+    LedgerCallFailed { message: String },
+    /// The ledger's answer was lost. If the deposit went through, your DEX balance is
+    /// credited when it settles.
+    DepositPending { transfer_id: u64 },
 }

@@ -1,12 +1,13 @@
-//! Pays every unclaimed fee of a position the caller's principal owns.
+//! Delivers every unclaimed fee of a position the caller's principal owns. It fails only
+//! before anything moves.
 
 use candid::{CandidType, Nat};
 use serde::Deserialize;
 
-use crate::{CommonError, Delivery, Destination, LiquidityFailure};
+use crate::{Delivery, Destination, LiquidityFailure};
 
 pub type Args = CollectFeesArgs;
-pub type Response = Result<CollectFeesOk, CollectFeesError>;
+pub type Response = Result<CollectFeesOk, LiquidityFailure>;
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct CollectFeesArgs {
@@ -22,10 +23,4 @@ pub struct CollectFeesOk {
     pub fees1: Nat,
     pub deliveries: Vec<Delivery>,
     pub event_id: u64,
-}
-
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum CollectFeesError {
-    Common(CommonError),
-    Rejected(LiquidityFailure),
 }

@@ -4,8 +4,8 @@
 use candid::Principal;
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, EventKind, FeesCollected, FundingOf, HopRecord, LiquidityAdded, LiquidityRemoved,
-    Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, EventKind, FeesCollected, HopRecord, LiquidityAdded, LiquidityRemoved, Minimums,
+    PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{FailCause, LedgerError, LedgerReply, RetryReason};
 use swapic_dex_core::route::SwapMode;
@@ -14,7 +14,7 @@ use swapic_dex_core::types::{Config, PoolId, TokenId};
 
 use super::{
     account_to_wire, build_version_to_wire, fee_tier_to_wire, ledger_kind_to_wire, limits_to_wire,
-    nat_from_u128, nat_from_u256, pause_state_to_wire, pool_key_to_wire,
+    nat_from_u128, nat_from_u256, pause_state_to_wire, pool_key_to_wire, purpose_to_wire,
 };
 
 /// The view of `kind`, or `None` when a token or pool it names has no row (which `apply`
@@ -96,33 +96,34 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             token,
             from,
             amount,
+            purpose,
+            memo,
+            created_at_time,
+            reply,
         } => api::EventKindView::DepositStarted {
             transfer: transfer.0,
             token: names.ledger(*token)?,
             from: account_to_wire(from),
             amount: nat_from_u128(*amount),
+            purpose: purpose_to_wire(*purpose),
+            memo: memo.to_vec(),
+            created_at_time: *created_at_time,
+            reply: ledger_reply(reply),
         },
         EventKind::WithdrawStarted {
             transfer,
             token,
             from,
             to,
-            gross,
+            amount,
             fee,
         } => api::EventKindView::WithdrawStarted {
             transfer: transfer.0,
             token: names.ledger(*token)?,
             from: account_to_wire(from),
             to: account_to_wire(to),
-            gross: nat_from_u128(*gross),
+            amount: nat_from_u128(*amount),
             fee: nat_from_u128(*fee),
-        },
-        EventKind::PullStarted {
-            transfers,
-            funding_of,
-        } => api::EventKindView::PullStarted {
-            transfers: transfers.iter().map(|id| id.0).collect(),
-            funding_of: names.funding_of(funding_of)?,
         },
         EventKind::Swapped(swapped) => api::EventKindView::Swapped(names.swapped(swapped)?),
         EventKind::LiquidityAdded(added) => {
@@ -147,11 +148,11 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             transfer: transfer.0,
             cause: fail_cause(cause),
         },
-        EventKind::TransferUnknown {
+        EventKind::TransferPending {
             transfer,
             attempt,
             reply,
-        } => api::EventKindView::TransferUnknown {
+        } => api::EventKindView::TransferPending {
             transfer: transfer.0,
             attempt: *attempt,
             reply: ledger_reply(reply),
@@ -193,11 +194,13 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             amount,
             to,
             transfer,
+            fee,
         } => api::EventKindView::ProtocolFeesCollected {
             token: names.ledger(*token)?,
             amount: nat_from_u128(*amount),
             to: account_to_wire(to),
             transfer: transfer.0,
+            fee: nat_from_u128(*fee),
         },
         EventKind::TokenPauseChanged { token, paused, by } => {
             api::EventKindView::TokenPauseChanged {
@@ -206,16 +209,27 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
                 by: token_pause_by(*by),
             }
         }
-        EventKind::FundingRefunded {
-            pull_event,
-            funding_of,
+        EventKind::DepositRefunded {
+            purpose,
             reason,
             refunds,
-        } => api::EventKindView::FundingRefunded {
-            pull_event: pull_event.0,
-            funding_of: names.funding_of(funding_of)?,
-            reason: refund_reason(reason),
+        } => api::EventKindView::DepositRefunded {
+            purpose: purpose_to_wire(*purpose),
+            reason: names.refund_reason(reason)?,
             refunds: names.deliveries(refunds)?,
+        },
+        EventKind::Deposited {
+            token,
+            from,
+            amount,
+            memo,
+            block_index,
+        } => api::EventKindView::Deposited {
+            token: names.ledger(*token)?,
+            from: account_to_wire(from),
+            amount: nat_from_u128(*amount),
+            memo: memo.to_vec(),
+            block_index: nat_from_u128(*block_index),
         },
     })
 }
@@ -255,14 +269,25 @@ impl<S: Store> Names<'_, S> {
         pool_key_to_wire(&self.store.pool(pool)?.key(), self.store)
     }
 
-    fn funding_of(&self, funding_of: &FundingOf) -> Option<api::FundingOf> {
-        Some(match funding_of {
-            FundingOf::Swap => api::FundingOf::Swap,
-            FundingOf::OpenPosition { pool } => api::FundingOf::OpenPosition {
-                pool: self.pool(*pool)?,
+    fn refund_reason(&self, reason: &RefundReason) -> Option<api::RefundReasonRecord> {
+        Some(match reason {
+            RefundReason::OperationFailed { error } => api::RefundReasonRecord::OperationFailed {
+                error: error.as_str().to_owned(),
             },
-            FundingOf::AddLiquidity { position } => api::FundingOf::AddLiquidity {
-                position: position.0,
+            RefundReason::OtherDepositFailed { token, transfer } => {
+                api::RefundReasonRecord::OtherDepositFailed {
+                    token: self.ledger(*token)?,
+                    transfer: transfer.map(|id| id.0),
+                }
+            }
+            RefundReason::LateSettle {
+                transfer,
+                block_index,
+                duplicate,
+            } => api::RefundReasonRecord::LateSettle {
+                transfer: transfer.0,
+                block_index: nat_from_u128(*block_index),
+                duplicate: *duplicate,
             },
         })
     }
@@ -282,13 +307,13 @@ impl<S: Store> Names<'_, S> {
                 transfer,
                 to,
                 token,
-                gross,
+                amount,
                 fee,
             } => api::DeliveryRecord::Wallet {
                 transfer: transfer.0,
                 to: account_to_wire(to),
                 token: self.ledger(*token)?,
-                gross: nat_from_u128(*gross),
+                amount: nat_from_u128(*amount),
                 fee: nat_from_u128(*fee),
             },
         })
@@ -476,32 +501,16 @@ fn ledger_reply(reply: &LedgerReply) -> api::LedgerReplyRecord {
 fn fail_cause(cause: &FailCause) -> api::FailCauseRecord {
     match cause {
         FailCause::Reply(reply) => api::FailCauseRecord::Reply(ledger_reply(reply)),
-        FailCause::FeeNotCovered { fee } => api::FailCauseRecord::FeeNotCovered {
-            fee: nat_from_u128(*fee),
+        FailCause::FeeChanged { old_fee, new_fee } => api::FailCauseRecord::FeeChanged {
+            old_fee: nat_from_u128(*old_fee),
+            new_fee: new_fee.map(nat_from_u128),
         },
     }
 }
 
 fn retry_reason(reason: RetryReason) -> api::RetryReasonRecord {
     match reason {
-        RetryReason::BadFee { new_fee } => api::RetryReasonRecord::BadFee {
-            new_fee: nat_from_u128(new_fee),
-        },
         RetryReason::TooOld => api::RetryReasonRecord::TooOld,
         RetryReason::CreatedInFuture => api::RetryReasonRecord::CreatedInFuture,
-    }
-}
-
-fn refund_reason(reason: &RefundReason) -> api::RefundReasonRecord {
-    match reason {
-        RefundReason::FailedAfterPull { error } => api::RefundReasonRecord::FailedAfterPull {
-            error: error.as_str().to_owned(),
-        },
-        RefundReason::CompanionPull { transfer } => api::RefundReasonRecord::CompanionPull {
-            transfer: transfer.0,
-        },
-        RefundReason::LateSettle { transfer } => api::RefundReasonRecord::LateSettle {
-            transfer: transfer.0,
-        },
     }
 }

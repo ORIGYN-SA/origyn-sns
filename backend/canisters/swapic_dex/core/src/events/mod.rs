@@ -21,8 +21,8 @@ use crate::store::Changes;
 use crate::types::cbor;
 
 pub use kind::{
-    Delivery, EventKind, FeesCollected, FundingOf, HopRecord, LiquidityAdded, LiquidityRemoved,
-    Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, EventKind, FeesCollected, HopRecord, LiquidityAdded, LiquidityRemoved, Minimums,
+    PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 
 /// The parent hash of the first event.

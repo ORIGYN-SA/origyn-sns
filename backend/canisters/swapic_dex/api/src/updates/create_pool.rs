@@ -1,9 +1,9 @@
 //! Anyone (not anonymous) creates a pool between two approved tokens on an existing tier.
 
-use candid::{CandidType, Nat};
+use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{CommonError, PoolKey, PoolView};
+use crate::{with_common_errors, PoolKey, PoolView};
 
 pub type Args = CreatePoolArgs;
 pub type Response = Result<PoolView, CreatePoolError>;
@@ -15,12 +15,24 @@ pub struct CreatePoolArgs {
     pub sqrt_price_x96: Nat,
 }
 
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum CreatePoolError {
-    Common(CommonError),
-    TokensNotSorted,
-    SameToken,
-    FeeTierNotFound(u32),
-    PoolExists { pool_id: u32 },
-    InvalidPrice,
+with_common_errors! {
+    /// Why a pool was not created: every `CommonError` case, then its own. It fails only
+    /// before anything moves.
+    pub enum CreatePoolError {
+        /// The key must be sorted. The DEX never sorts it, because amount0 and amount1 would
+        /// swap meaning.
+        TokensOutOfOrderOrEqual {
+            token0: Principal,
+            token1: Principal,
+        },
+        FeeTierNotFound {
+            fee: u32,
+        },
+        PoolAlreadyInitialized {
+            pool_id: u32,
+        },
+        InvalidSqrtPrice {
+            sqrt_price_x96: Nat,
+        },
+    }
 }

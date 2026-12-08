@@ -9,12 +9,11 @@ use swapic_dex_api_canister::get_ticks::GetTicksArgs;
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
 use swapic_dex_api_canister::{
-    ConfigView, EventView, GetEventBytesResult, GetEventsArgs, GetEventsResult, TickView,
-    TokenView, TransferKind as WireTransferKind, TransferOwner, TransferPurpose,
-    TransferState as WireState, TransferView,
+    ConfigView, EventView, GetEventBytesResult, GetEventsArgs, GetEventsResult, OpenTransferStatus,
+    TickView, TokenView, TransferKind as WireTransferKind, TransferOwner, TransferView,
 };
 use swapic_dex_core::events;
-use swapic_dex_core::journal::{Owner, Purpose, TransferKind, TransferRecord, TransferState};
+use swapic_dex_core::journal::{Owner, TransferKind, TransferRecord, TransferState};
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{Account, EventId, TickInfo, TokenInfo, TransferId};
 
@@ -25,7 +24,7 @@ use crate::state::State;
 use crate::wire::{
     account_to_wire, build_version_to_wire, event_kind_view, fee_tier_to_wire, int_from_i128,
     ledger_kind_to_wire, limits_to_wire, nat_from_u128, nat_from_u256, pause_state_to_wire,
-    pool_key_from_wire,
+    pool_key_from_wire, purpose_to_wire,
 };
 
 /// The rows a listing returns: `requested`, or 100 when it names none, never more than
@@ -147,10 +146,10 @@ pub fn transfer_view(record: &TransferRecord, store: &impl Store) -> Option<Tran
         id: record.id.0,
         token: store.token(record.token)?.ledger,
         kind: match &record.kind {
-            TransferKind::Pull { from } => WireTransferKind::Pull {
+            TransferKind::Deposit { from } => WireTransferKind::Deposit {
                 from: account_to_wire(from),
             },
-            TransferKind::Push { to } => WireTransferKind::Push {
+            TransferKind::Withdrawal { to } => WireTransferKind::Withdrawal {
                 to: account_to_wire(to),
             },
         },
@@ -158,23 +157,16 @@ pub fn transfer_view(record: &TransferRecord, store: &impl Store) -> Option<Tran
             Owner::Account(account) => TransferOwner::Account(account_to_wire(account)),
             Owner::Protocol => TransferOwner::Protocol,
         },
-        gross: nat_from_u128(record.gross),
         amount: nat_from_u128(record.amount),
         fee: record.fee.map(nat_from_u128),
         memo: record.memo.to_vec(),
         created_at_time: record.created_at_time,
-        purpose: match record.purpose {
-            Purpose::Deposit => TransferPurpose::Deposit,
-            Purpose::Funding(event) => TransferPurpose::Funding(event.0),
-            Purpose::Withdraw => TransferPurpose::Withdraw,
-            Purpose::Payout(event) => TransferPurpose::Payout(event.0),
-            Purpose::Refund(event) => TransferPurpose::Refund(event.0),
-            Purpose::ProtocolFees => TransferPurpose::ProtocolFees,
-        },
-        state: match record.state {
-            TransferState::InFlight { since } => WireState::InFlight { since },
-            TransferState::Unknown { since } => WireState::Unknown { since },
-            TransferState::Stuck { since } => WireState::Stuck { since },
+        purpose: purpose_to_wire(record.purpose),
+        event_id: Some(record.event.0),
+        status: match record.state {
+            TransferState::InFlight { since } => OpenTransferStatus::InFlight { since },
+            TransferState::Unknown { since } => OpenTransferStatus::Pending { since },
+            TransferState::Stuck { since } => OpenTransferStatus::Stuck { since },
         },
         attempts: record.attempts,
         last_error: record

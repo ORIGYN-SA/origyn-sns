@@ -24,6 +24,7 @@ use crate::testing::{
     TestState, GOVERNANCE, GUARDIANS, START,
 };
 use crate::wire::{account_to_wire, limits_to_wire};
+use swapic_dex_api_canister::TransferPurpose;
 
 fn commit(state: &mut TestState, env: &TestEnv, changes: Changes) -> EventId {
     state
@@ -354,16 +355,16 @@ fn transfer(id: TransferId, token: TokenId, owner: Owner) -> TransferRecord {
     TransferRecord {
         id,
         token,
-        kind: TransferKind::Pull {
+        kind: TransferKind::Deposit {
             from: Account::new(user(1), None),
         },
         owner,
-        gross: 100,
         amount: 100,
         fee: None,
         memo: [7; 16],
         created_at_time: START,
         purpose: Purpose::Deposit,
+        event: EventId(3),
         state: TransferState::InFlight { since: START },
         attempts: 1,
         any_unknown: false,
@@ -441,27 +442,28 @@ fn the_transfer_view_shows_every_field_and_variant() {
         TransferView {
             id: 4,
             token: ledger(1),
-            kind: WireTransferKind::Pull {
+            kind: WireTransferKind::Deposit {
                 from: WireAccount {
                     owner: user(1),
                     subaccount: None
                 }
             },
             owner: TransferOwner::Protocol,
-            gross: Nat::from(100u8),
             amount: Nat::from(100u8),
             fee: None,
             memo: vec![7; 16],
             created_at_time: START,
             purpose: TransferPurpose::Deposit,
-            state: WireState::InFlight { since: START },
+            event_id: Some(3),
+            status: OpenTransferStatus::InFlight { since: START },
             attempts: 1,
             last_error: None,
         }
     );
     let record = TransferRecord {
-        kind: TransferKind::Push { to: account },
+        kind: TransferKind::Withdrawal { to: account },
         owner: Owner::Account(account),
+        amount: 90,
         fee: Some(10),
         last_error: Some(ErrorText::new("BadFee")),
         ..base.clone()
@@ -469,10 +471,11 @@ fn the_transfer_view_shows_every_field_and_variant() {
     let view = transfer_view(&record, &state.store).unwrap();
     assert_eq!(
         view.kind,
-        WireTransferKind::Push {
+        WireTransferKind::Withdrawal {
             to: account_to_wire(&account)
         }
     );
+    assert_eq!(view.amount, Nat::from(90u8));
     assert_eq!(
         view.owner,
         TransferOwner::Account(account_to_wire(&account))
@@ -481,10 +484,12 @@ fn the_transfer_view_shows_every_field_and_variant() {
     assert_eq!(view.last_error, Some("BadFee".to_string()));
 
     let purposes = [
-        (Purpose::Funding(EventId(1)), TransferPurpose::Funding(1)),
         (Purpose::Withdraw, TransferPurpose::Withdraw),
-        (Purpose::Payout(EventId(2)), TransferPurpose::Payout(2)),
-        (Purpose::Refund(EventId(3)), TransferPurpose::Refund(3)),
+        (Purpose::Swap, TransferPurpose::Swap),
+        (Purpose::AddLiquidity, TransferPurpose::AddLiquidity),
+        (Purpose::RemoveLiquidity, TransferPurpose::RemoveLiquidity),
+        (Purpose::CollectFees, TransferPurpose::CollectFees),
+        (Purpose::Refund, TransferPurpose::Refund),
         (Purpose::ProtocolFees, TransferPurpose::ProtocolFees),
     ];
     for (purpose, expected) in purposes {
@@ -500,11 +505,11 @@ fn the_transfer_view_shows_every_field_and_variant() {
     let states = [
         (
             TransferState::Unknown { since: 5 },
-            WireState::Unknown { since: 5 },
+            OpenTransferStatus::Pending { since: 5 },
         ),
         (
             TransferState::Stuck { since: 6 },
-            WireState::Stuck { since: 6 },
+            OpenTransferStatus::Stuck { since: 6 },
         ),
     ];
     for (record_state, expected) in states {
@@ -513,7 +518,7 @@ fn the_transfer_view_shows_every_field_and_variant() {
             ..base.clone()
         };
         assert_eq!(
-            transfer_view(&record, &state.store).unwrap().state,
+            transfer_view(&record, &state.store).unwrap().status,
             expected
         );
     }
@@ -695,14 +700,25 @@ fn an_event_page_stops_before_it_passes_the_byte_cap() {
     assert_eq!(bytes.blocks.len(), 4);
 }
 
-/// Events whose views are about eight times their stored size: each holds a thousand transfer
-/// numbers, one byte each stored and eight each in candid.
+/// Events whose views are about four times their stored size: each sends a thousand refunds
+/// of one token, whose id takes one byte stored and its 29-byte ledger in candid.
 fn state_with_wide_events(env: &TestEnv) -> TestState {
     let mut state = installed_state(env);
+    let token = add_token(&mut state, env, user(7));
+    let refund = events::Delivery::Wallet {
+        transfer: TransferId(1),
+        to: Account::new(Principal::from_slice(&[1]), None),
+        token,
+        amount: 1,
+        fee: 1,
+    };
     for _ in 0..3 {
-        let kind = EventKind::PullStarted {
-            transfers: vec![TransferId(1); 1_000],
-            funding_of: events::FundingOf::Swap,
+        let kind = EventKind::DepositRefunded {
+            purpose: Purpose::Swap,
+            reason: events::RefundReason::OperationFailed {
+                error: ErrorText::new("slippage"),
+            },
+            refunds: vec![refund; 1_000],
         };
         commit_kind(&mut state, env, kind);
     }
@@ -713,15 +729,15 @@ fn state_with_wide_events(env: &TestEnv) -> TestState {
 fn an_event_page_stops_before_its_views_pass_the_byte_cap() {
     let env = TestEnv::new();
     let state = state_with_wide_events(&env);
-    let stored: usize = (1..4)
+    let stored: usize = (2..5)
         .map(|id| state.log.get(EventId(id)).unwrap().len())
         .sum();
     // The three stored events fit the cap together.
-    assert_eq!(state.log.page(1, 100, stored).len(), 3);
+    assert_eq!(state.log.page(2, 100, stored).len(), 3);
     let page = events_page_within(
         &state,
         &GetEventsArgs {
-            start: 1,
+            start: 2,
             length: 100,
         },
         stored,
@@ -730,9 +746,9 @@ fn an_event_page_stops_before_its_views_pass_the_byte_cap() {
     assert!(candid_size(&page.events[0]) > stored);
     assert_eq!(
         page.events.iter().map(|event| event.id).collect::<Vec<_>>(),
-        [1]
+        [2]
     );
-    assert_eq!(page.log_length, 4);
+    assert_eq!(page.log_length, 5);
 }
 
 #[test]

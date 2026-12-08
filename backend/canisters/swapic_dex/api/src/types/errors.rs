@@ -1,9 +1,14 @@
-use candid::{CandidType, Nat, Principal};
+use candid::{CandidType, Principal};
 use serde::Deserialize;
 
 use crate::{Account, PauseSwitch};
 
-/// Refusals every update method shares. Nothing moved.
+/// The ledger's own refusal of an `icrc1_transfer`, unchanged.
+pub use icrc_ledger_types::icrc1::transfer::TransferError;
+/// The ledger's own refusal of an `icrc2_transfer_from`, unchanged.
+pub use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+
+/// Refusals every update method makes before anything moves.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum CommonError {
     AnonymousCaller,
@@ -12,44 +17,85 @@ pub enum CommonError {
         now: u64,
     },
     Paused(PauseSwitch),
-    TokenNotApproved(Principal),
+    /// Everything involving this token is stopped.
+    TokenPaused {
+        token: Principal,
+    },
+    TokenNotApproved {
+        token: Principal,
+    },
     AmountZero,
     /// An amount does not fit 128 bits (swap amounts: 127 bits).
     AmountTooLarge,
     /// A subaccount that does not have 32 bytes.
     InvalidSubaccount,
-    RecipientNotAllowed(Account),
+    /// Anonymous, the DEX itself, or the token's minting account.
+    RecipientNotAllowed {
+        recipient: Account,
+    },
     TooManyInFlight,
     /// The token has too many open transfers; try again later.
-    TokenBusy(Principal),
-    /// Everything involving this token is stopped.
-    TokenPaused(Principal),
+    TokenBusy {
+        token: Principal,
+    },
 }
 
-/// Why a pull from a wallet did not happen. Nothing moved.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum PullError {
-    InsufficientAllowance { allowance: Nat },
-    InsufficientFunds { balance: Nat },
-    TemporarilyUnavailable,
-    Ledger { code: Nat, message: String },
-    NotDelivered(String),
+/// Declares a public error enum whose cases are every `CommonError` case followed by the
+/// listed ones, with a conversion from `CommonError`. A method that fails in its own ways
+/// too replies with one flat list, so a client matches a single enum.
+macro_rules! with_common_errors {
+    ($(#[$attr:meta])* pub enum $name:ident { $($cases:tt)* }) => {
+        $(#[$attr])*
+        #[derive(candid::CandidType, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+        pub enum $name {
+            AnonymousCaller,
+            DeadlinePassed {
+                deadline: u64,
+                now: u64,
+            },
+            Paused($crate::PauseSwitch),
+            TokenPaused {
+                token: candid::Principal,
+            },
+            TokenNotApproved {
+                token: candid::Principal,
+            },
+            AmountZero,
+            AmountTooLarge,
+            InvalidSubaccount,
+            RecipientNotAllowed {
+                recipient: $crate::Account,
+            },
+            TooManyInFlight,
+            TokenBusy {
+                token: candid::Principal,
+            },
+            $($cases)*
+        }
+
+        impl From<$crate::CommonError> for $name {
+            fn from(error: $crate::CommonError) -> Self {
+                use $crate::CommonError as Common;
+                match error {
+                    Common::AnonymousCaller => Self::AnonymousCaller,
+                    Common::DeadlinePassed { deadline, now } => {
+                        Self::DeadlinePassed { deadline, now }
+                    }
+                    Common::Paused(switch) => Self::Paused(switch),
+                    Common::TokenPaused { token } => Self::TokenPaused { token },
+                    Common::TokenNotApproved { token } => Self::TokenNotApproved { token },
+                    Common::AmountZero => Self::AmountZero,
+                    Common::AmountTooLarge => Self::AmountTooLarge,
+                    Common::InvalidSubaccount => Self::InvalidSubaccount,
+                    Common::RecipientNotAllowed { recipient } => {
+                        Self::RecipientNotAllowed { recipient }
+                    }
+                    Common::TooManyInFlight => Self::TooManyInFlight,
+                    Common::TokenBusy { token } => Self::TokenBusy { token },
+                }
+            }
+        }
+    };
 }
 
-/// Why a push to a wallet did not happen.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum PushError {
-    /// The ledger's fee changed: nothing was sent and the tokens are back in the caller's DEX
-    /// balance. `new_fee` is `None` when the DEX could not read the new fee.
-    FeeChanged {
-        old_fee: Nat,
-        new_fee: Option<Nat>,
-    },
-    TemporarilyUnavailable,
-    InsufficientFunds,
-    Ledger {
-        code: Nat,
-        message: String,
-    },
-    NotDelivered(String),
-}
+pub(crate) use with_common_errors;

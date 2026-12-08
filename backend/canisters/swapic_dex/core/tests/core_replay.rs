@@ -8,7 +8,9 @@ use swapic_dex_core::events::{
     self, Event, EventKind, LiquidityAdded, Minimums, Source, GENESIS_PARENT,
 };
 use swapic_dex_core::invariants;
-use swapic_dex_core::journal::{on_reply, LedgerReply, Owner, Purpose, Settlement, TransferRecord};
+use swapic_dex_core::journal::{
+    on_reply, LedgerReply, Owner, Purpose, RecordStart, Settlement, TransferRecord,
+};
 use swapic_dex_core::replay::{self, ChainError};
 use swapic_dex_core::route::{self, PathKey, RouteRequest};
 use swapic_dex_core::store::{apply, MemStore, Overlay, Snapshot, Store};
@@ -147,18 +149,29 @@ fn scenario() -> (Dex, Account) {
     });
     let alice = Account::new(Principal::from_slice(&[9; 29]), Some([1; 32]));
     let mut record = None;
+    let lost = LedgerReply::Unknown {
+        message: swapic_dex_core::journal::ErrorText::new("SysUnknown"),
+    };
     let started = EventKind::DepositStarted {
         transfer: swapic_dex_core::types::TransferId(0),
         token: TokenId(0),
         from: alice,
         amount: 1_000,
+        purpose: Purpose::Deposit,
+        memo: swapic_dex_core::journal::memo(swapic_dex_core::types::TransferId(0)),
+        created_at_time: START,
+        reply: lost,
     };
     dex.call(started, |o| {
         let id = o.alloc_transfer_id().unwrap();
-        let pull =
-            TransferRecord::pull(id, TokenId(0), alice, 1_000, Purpose::Deposit, START).unwrap();
-        o.set_transfer(id, Some(pull.clone()));
-        record = Some(pull);
+        let start = RecordStart {
+            purpose: Purpose::Deposit,
+            event: swapic_dex_core::types::EventId(0),
+            now: START,
+        };
+        let deposit = TransferRecord::deposit(id, TokenId(0), alice, 1_000, start).unwrap();
+        o.set_transfer(id, Some(deposit.clone()));
+        record = Some(deposit);
     });
     let record = record.unwrap();
     let reply = LedgerReply::Executed { block_index: 42 };
@@ -167,9 +180,9 @@ fn scenario() -> (Dex, Account) {
         duplicate,
     } = on_reply(&record, LedgerKind::Dfinity, &reply, START)
     else {
-        panic!("an executed pull settles");
+        panic!("an executed deposit settles");
     };
-    let credit = record.closing_credit(true).unwrap();
+    let credit = record.closing_credit(true).unwrap().unwrap();
     let settled = EventKind::TransferSettled {
         transfer: record.id,
         block_index,

@@ -203,16 +203,16 @@ fn transfer_row(id: TransferId, token: TokenId, owner: Owner) -> TransferRecord 
     TransferRecord {
         id,
         token,
-        kind: TransferKind::Push {
+        kind: TransferKind::Withdrawal {
             to: Account::new(user(3), None),
         },
         owner,
-        gross: 20,
         amount: 10,
         fee: Some(10),
         memo: [1; 16],
         created_at_time: START,
         purpose: Purpose::Withdraw,
+        event: swapic_dex_core::types::EventId(1),
         state: TransferState::InFlight { since: START },
         attempts: 0,
         any_unknown: false,

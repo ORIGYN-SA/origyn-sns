@@ -80,16 +80,16 @@ fn transfer(id: u64, owner: Owner) -> TransferRecord {
     TransferRecord {
         id: TransferId(id),
         token: TokenId(0),
-        kind: TransferKind::Pull {
+        kind: TransferKind::Deposit {
             from: Account::new(Principal::anonymous(), None),
         },
         owner,
-        gross: 5,
         amount: 5,
         fee: None,
         memo: [0; 16],
         created_at_time: 0,
         purpose: Purpose::Deposit,
+        event: swapic_dex_core::types::EventId(0),
         state: TransferState::InFlight { since: 0 },
         attempts: 0,
         any_unknown: false,

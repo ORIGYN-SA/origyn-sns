@@ -5,7 +5,9 @@ use alloy_primitives::U256;
 use candid::Principal;
 use proptest::prelude::*;
 
-use crate::journal::{ErrorText, LedgerReply, Owner, Purpose, PushAmounts, TransferRecord};
+use crate::journal::{
+    ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferRecord, WithdrawalAmounts,
+};
 use crate::types::{
     Account, Config, EventId, Fee, IdCounters, LedgerKind, PauseSwitch, PoolId, PoolKey, PoolState,
     PositionId, PositionState, TickInfo, TickSpacing, TokenId, TokenInfo, TransferId,
@@ -358,26 +360,20 @@ fn start_transfer<S: Store>(
     };
     let id = ov.alloc_transfer_id().unwrap();
     let amount = u128::from(amount) + 1;
+    let start = |purpose| RecordStart {
+        purpose,
+        event: EventId(3),
+        now: NOW,
+    };
     let record = match owner {
         Some(owner) if !push => {
-            TransferRecord::pull(id, token, account(owner), amount, Purpose::Deposit, NOW)
+            TransferRecord::deposit(id, token, account(owner), amount, start(Purpose::Deposit))
         }
         _ => {
             let owner = owner.map_or(Owner::Protocol, |owner| Owner::Account(account(owner)));
             let to = account(owner_index(owner).wrapping_add(1));
-            let amounts = PushAmounts {
-                gross: amount + 1,
-                fee: 1,
-            };
-            TransferRecord::push(
-                id,
-                token,
-                to,
-                owner,
-                amounts,
-                Purpose::Payout(EventId(3)),
-                NOW,
-            )
+            let amounts = WithdrawalAmounts { amount, fee: 1 };
+            TransferRecord::withdrawal(id, token, to, owner, amounts, start(Purpose::Swap))
         }
     };
     ov.set_transfer(id, Some(record.unwrap()));
