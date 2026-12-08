@@ -105,6 +105,9 @@ elif [[ $DEPLOYMENT_VIA == "proposal" ]]; then
   fi
 
   WASM_PATH=backend/canisters/$CANISTER/target/wasm32-unknown-unknown/release/${CANISTER}_canister.wasm.gz
+  # An integration-test build (build-canister.sh -it) writes the same path, and exports the
+  # test-only methods of impl/src/inttest, some of which can make the canister mint: refuse it.
+  scripts/check-no-inttest-methods.sh "$CANISTER" "$WASM_PATH" || exit 1
   echo "The proposal installs $WASM_PATH with sha256 $(sha256sum "$WASM_PATH" | cut -d' ' -f1)"
 
   quill sns --canister-ids-file sns_canister_ids.json make-upgrade-canister-proposal $PROPOSER \
