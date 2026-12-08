@@ -1,0 +1,329 @@
+use candid::{Nat, Principal};
+use ic_stable_structures::VectorMemory;
+use swapic_dex_api_canister::{FeeTier, Limits as WireLimits, TransferResolution, UpgradeArgs};
+use swapic_dex_core::events::{self, EventKind, GENESIS_PARENT};
+use swapic_dex_core::store::Store;
+use swapic_dex_core::types::{BuildVersion, EventId, PauseState};
+
+use super::*;
+use crate::testing::{
+    add_token, fresh_state, init_args, installed_state, ledger, state_on, user, TestEnv,
+    GOVERNANCE, GUARDIANS, START,
+};
+use crate::wire::limits_to_wire;
+
+fn install_with(args: swapic_dex_api_canister::InitArgs) -> Result<EventId, InstallError> {
+    let env = TestEnv::new();
+    install(&mut fresh_state(), &env, Args::Init(args))
+}
+
+fn upgrade_args(patch: u32) -> UpgradeArgs {
+    UpgradeArgs {
+        version: bity_ic_types::BuildVersion {
+            major: 0,
+            minor: 1,
+            patch,
+        },
+        commit_hash: format!("commit-{patch}"),
+        resolve_transfers: None,
+    }
+}
+
+#[test]
+fn the_install_stores_the_settings_with_every_switch_running() {
+    let env = TestEnv::new();
+    env.set_caller(user(5));
+    let mut state = fresh_state();
+    assert_eq!(
+        install(&mut state, &env, Args::Init(init_args())),
+        Ok(EventId(0))
+    );
+
+    let config = state.store.config();
+    assert_eq!(config.layout_version, LAYOUT_VERSION);
+    assert_eq!(
+        config.version,
+        BuildVersion {
+            major: 0,
+            minor: 1,
+            patch: 0
+        }
+    );
+    assert_eq!(config.commit_hash, "test");
+    assert!(config.test_mode);
+    assert_eq!(config.sns_governance, GOVERNANCE);
+    assert_eq!(config.guardians, GUARDIANS);
+    assert_eq!(config.paused, PauseState::default());
+    assert_eq!(config.protocol_fee_divisor, 0);
+    let tiers: Vec<(u32, i32)> = config
+        .fee_tiers
+        .iter()
+        .map(|tier| (tier.fee.pips(), tier.tick_spacing.get()))
+        .collect();
+    assert_eq!(tiers, [(500, 10), (3_000, 60), (10_000, 200)]);
+    assert_eq!(config.limits, default_limits());
+    assert_eq!(state.store.counters(), Default::default());
+
+    let bytes = state.log.get(EventId(0)).unwrap();
+    let event = events::decode(&bytes).unwrap();
+    assert_eq!(event.kind, EventKind::Installed { config });
+    assert_eq!((event.time, event.caller), (START, user(5)));
+    assert_eq!(event.parent_hash, GENESIS_PARENT);
+    assert_eq!(env.certified_data(), Some(events::hash(&bytes)));
+}
+
+#[test]
+fn the_install_takes_limits_from_its_argument() {
+    let env = TestEnv::new();
+    let mut limits = limits_to_wire(default_limits());
+    limits.max_page_size = 50;
+    let args = swapic_dex_api_canister::InitArgs {
+        limits: Some(limits),
+        ..init_args()
+    };
+    let mut state = fresh_state();
+    install(&mut state, &env, Args::Init(args)).unwrap();
+    assert_eq!(state.store.config().limits.max_page_size, 50);
+}
+
+#[test]
+fn the_install_refuses_an_upgrade_argument() {
+    assert_eq!(
+        install(
+            &mut fresh_state(),
+            &TestEnv::new(),
+            Args::Upgrade(upgrade_args(1))
+        ),
+        Err(InstallError::UpgradeArgument)
+    );
+}
+
+#[test]
+fn a_state_that_holds_events_cannot_be_installed_again() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    assert_eq!(
+        install(&mut state, &env, Args::Init(init_args())),
+        Err(InstallError::AlreadyInstalled)
+    );
+    assert_eq!(state.log.len(), 1);
+}
+
+#[test]
+fn outside_test_mode_governance_must_be_origyns() {
+    let args = swapic_dex_api_canister::InitArgs {
+        test_mode: false,
+        ..init_args()
+    };
+    assert_eq!(
+        install_with(args.clone()),
+        Err(InstallError::GovernanceNotOrigyn { given: GOVERNANCE })
+    );
+    let origyn = swapic_dex_api_canister::InitArgs {
+        sns_governance: SNS_GOVERNANCE_CANISTER_ID,
+        ..args
+    };
+    assert_eq!(install_with(origyn), Ok(EventId(0)));
+}
+
+#[test]
+fn the_install_refuses_invalid_fee_tiers() {
+    let with_tiers = |fee_tiers: Vec<FeeTier>| swapic_dex_api_canister::InitArgs {
+        fee_tiers,
+        ..init_args()
+    };
+    let tier = |fee, tick_spacing| FeeTier { fee, tick_spacing };
+    assert_eq!(
+        install_with(with_tiers(vec![tier(1_000_000, 60)])),
+        Err(InstallError::FeeTier(FeeTierError::Fee { pips: 1_000_000 }))
+    );
+    assert_eq!(
+        install_with(with_tiers(vec![tier(500, 0)])),
+        Err(InstallError::FeeTier(FeeTierError::TickSpacing {
+            spacing: 0
+        }))
+    );
+    assert_eq!(
+        install_with(with_tiers(Vec::new())),
+        Err(InstallError::FeeTiers(FeeTierListError::Empty))
+    );
+    assert_eq!(
+        install_with(with_tiers(vec![tier(500, 10), tier(500, 60)])),
+        Err(InstallError::FeeTiers(FeeTierListError::RepeatedFee {
+            pips: 500
+        }))
+    );
+}
+
+#[test]
+fn the_install_refuses_invalid_guardian_lists() {
+    let with_guardians = |guardians: Vec<Principal>| swapic_dex_api_canister::InitArgs {
+        guardians,
+        ..init_args()
+    };
+    let mut four = GUARDIANS.to_vec();
+    four.push(user(0xA4));
+    assert_eq!(
+        install_with(with_guardians(four)),
+        Err(InstallError::Guardians(GuardianListError::TooMany {
+            count: 4
+        }))
+    );
+    assert_eq!(
+        install_with(with_guardians(vec![Principal::anonymous()])),
+        Err(InstallError::Guardians(GuardianListError::Anonymous))
+    );
+    assert_eq!(
+        install_with(with_guardians(vec![user(1), user(1)])),
+        Err(InstallError::Guardians(GuardianListError::Repeated(user(
+            1
+        ))))
+    );
+    assert_eq!(install_with(with_guardians(Vec::new())), Ok(EventId(0)));
+}
+
+#[test]
+fn the_install_refuses_limits_outside_their_ranges() {
+    let limits = WireLimits {
+        settle_batch: 0,
+        ..limits_to_wire(default_limits())
+    };
+    let args = swapic_dex_api_canister::InitArgs {
+        limits: Some(limits),
+        ..init_args()
+    };
+    let Err(InstallError::Limits(error)) = install_with(args) else {
+        panic!("limits out of range were accepted");
+    };
+    assert_eq!((error.range.name, error.value), ("settle_batch", 0));
+}
+
+#[test]
+fn a_refused_install_writes_nothing() {
+    let env = TestEnv::new();
+    let mut state = fresh_state();
+    let args = swapic_dex_api_canister::InitArgs {
+        guardians: vec![Principal::anonymous()],
+        ..init_args()
+    };
+    assert!(install(&mut state, &env, Args::Init(args)).is_err());
+    assert!(state.log.is_empty());
+    assert_eq!(state.store.config(), Default::default());
+    assert_eq!(env.certified_data(), None);
+}
+
+#[test]
+fn an_upgrade_records_the_new_version_and_keeps_everything_else() {
+    let memory = VectorMemory::default();
+    let env = TestEnv::new();
+    let mut state = state_on(&memory);
+    install(&mut state, &env, Args::Init(init_args())).unwrap();
+    add_token(&mut state, &env, ledger(1));
+    let before = state.store.config();
+    let tip = state.store.tip();
+
+    // The new code opens the same memory.
+    let mut upgraded = state_on(&memory);
+    env.set_caller(user(6));
+    assert_eq!(
+        upgrade(&mut upgraded, &env, Args::Upgrade(upgrade_args(7))),
+        Ok(EventId(2))
+    );
+    let after = upgraded.store.config();
+    assert_eq!(after.version.patch, 7);
+    assert_eq!(after.commit_hash, "commit-7");
+    assert_eq!(
+        Config {
+            version: before.version,
+            commit_hash: before.commit_hash.clone(),
+            ..after
+        },
+        before
+    );
+    assert_eq!(
+        upgraded.store.token_by_ledger(&ledger(1)).map(|id| id.0),
+        Some(0)
+    );
+    let bytes = upgraded.log.get(EventId(2)).unwrap();
+    let event = events::decode(&bytes).unwrap();
+    assert_eq!(
+        event.kind,
+        EventKind::Upgraded {
+            version: BuildVersion {
+                major: 0,
+                minor: 1,
+                patch: 7
+            },
+            commit_hash: "commit-7".to_string(),
+        }
+    );
+    assert_eq!(event.caller, user(6));
+    assert_eq!(event.parent_hash, tip);
+    assert_eq!(env.certified_data(), Some(events::hash(&bytes)));
+}
+
+#[test]
+fn an_upgrade_refuses_an_install_argument() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Init(init_args())),
+        Err(UpgradeError::InitArgument)
+    );
+    assert_eq!(state.log.len(), 1);
+}
+
+#[test]
+fn an_upgrade_refuses_a_layout_it_does_not_read() {
+    let env = TestEnv::new();
+    let mut state = fresh_state();
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
+        Err(UpgradeError::UnknownLayout { found: 0 })
+    );
+    let mut state = installed_state(&env);
+    let mut overlay = swapic_dex_core::store::Overlay::new(&state.store);
+    overlay.set_config(Config {
+        layout_version: LAYOUT_VERSION + 1,
+        ..state.store.config()
+    });
+    let changes = overlay.into_changes();
+    state
+        .commit(&env, EventKind::ProtocolFeeSet { divisor: 0 }, changes)
+        .unwrap();
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(upgrade_args(1))),
+        Err(UpgradeError::UnknownLayout {
+            found: LAYOUT_VERSION + 1
+        })
+    );
+    assert_eq!(state.log.len(), 2);
+}
+
+#[test]
+fn an_upgrade_refuses_transfer_resolutions_and_accepts_an_empty_list() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    let resolution = TransferResolution {
+        transfer_id: 0,
+        executed: true,
+        block_index: Some(Nat::from(5u8)),
+    };
+    let args = UpgradeArgs {
+        resolve_transfers: Some(vec![resolution.clone(), resolution]),
+        ..upgrade_args(2)
+    };
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(args)),
+        Err(UpgradeError::TransferResolutionUnsupported { count: 2 })
+    );
+    assert_eq!(state.log.len(), 1);
+    let args = UpgradeArgs {
+        resolve_transfers: Some(Vec::new()),
+        ..upgrade_args(2)
+    };
+    assert_eq!(
+        upgrade(&mut state, &env, Args::Upgrade(args)),
+        Ok(EventId(1))
+    );
+}
