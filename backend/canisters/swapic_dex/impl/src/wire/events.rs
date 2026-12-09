@@ -125,7 +125,9 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             amount: nat_from_u128(*amount),
             fee: nat_from_u128(*fee),
         },
-        EventKind::Swapped(swapped) => api::EventKindView::Swapped(names.swapped(swapped)?),
+        EventKind::Swapped(swapped) => {
+            api::EventKindView::Swapped(Box::new(names.swapped(swapped)?))
+        }
         EventKind::LiquidityAdded(added) => {
             api::EventKindView::LiquidityAdded(names.liquidity_added(added)?)
         }
@@ -236,6 +238,13 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
     })
 }
 
+/// The reply view of the hops of a route as it ran, in swap order, or `None` when a pool or
+/// token a hop names has no row.
+pub fn hop_results(hops: &[HopRecord], store: &impl Store) -> Option<Vec<api::HopResult>> {
+    let names = Names { store };
+    hops.iter().map(|hop| names.hop_result(hop)).collect()
+}
+
 /// The installed configuration as the public record.
 pub fn config_record(config: &Config) -> api::ConfigRecord {
     api::ConfigRecord {
@@ -325,18 +334,20 @@ impl<S: Store> Names<'_, S> {
         deliveries.iter().map(|d| self.delivery(d)).collect()
     }
 
+    fn receipt(&self, receipt: &DepositReceipt) -> Option<api::DepositReceiptRecord> {
+        Some(api::DepositReceiptRecord {
+            token: self.ledger(receipt.token)?,
+            from: account_to_wire(&receipt.from),
+            amount: nat_from_u128(receipt.amount),
+            memo: receipt.memo.to_vec(),
+            block_index: nat_from_u128(receipt.block_index),
+        })
+    }
+
     fn receipts(&self, receipts: &[DepositReceipt]) -> Option<Vec<api::DepositReceiptRecord>> {
         receipts
             .iter()
-            .map(|receipt| {
-                Some(api::DepositReceiptRecord {
-                    token: self.ledger(receipt.token)?,
-                    from: account_to_wire(&receipt.from),
-                    amount: nat_from_u128(receipt.amount),
-                    memo: receipt.memo.to_vec(),
-                    block_index: nat_from_u128(receipt.block_index),
-                })
-            })
+            .map(|receipt| self.receipt(receipt))
             .collect()
     }
 
@@ -351,6 +362,31 @@ impl<S: Store> Names<'_, S> {
             sqrt_price_after: nat_from_u256(hop.sqrt_price_after),
             tick_after: hop.tick_after,
             liquidity_after: nat_from_u128(hop.liquidity_after),
+            steps: hop.steps,
+            initialized_ticks_crossed: hop.initialized_ticks_crossed,
+        })
+    }
+
+    /// The reply view of a hop: the pool's key and the tokens in and out.
+    fn hop_result(&self, hop: &HopRecord) -> Option<api::HopResult> {
+        let pool = self.store.pool(hop.pool)?;
+        let (token_in, token_out) = if hop.zero_for_one {
+            (pool.token0, pool.token1)
+        } else {
+            (pool.token1, pool.token0)
+        };
+        Some(api::HopResult {
+            pool: self.pool(hop.pool)?,
+            token_in: self.ledger(token_in)?,
+            token_out: self.ledger(token_out)?,
+            amount_in: nat_from_u128(hop.amount_in),
+            amount_out: nat_from_u128(hop.amount_out),
+            lp_fee: nat_from_u128(hop.lp_fee),
+            protocol_fee: nat_from_u128(hop.protocol_fee),
+            sqrt_price_x96_after: nat_from_u256(hop.sqrt_price_after),
+            tick_after: hop.tick_after,
+            liquidity_after: nat_from_u128(hop.liquidity_after),
+            initialized_ticks_crossed: hop.initialized_ticks_crossed,
             steps: hop.steps,
         })
     }
@@ -378,6 +414,10 @@ impl<S: Store> Names<'_, S> {
                 Some(leftover) => Some(self.delivery(leftover)?),
                 None => None,
             },
+            deposit: match &swapped.deposit {
+                Some(deposit) => Some(self.receipt(deposit)?),
+                None => None,
+            },
         })
     }
 
@@ -399,6 +439,7 @@ impl<S: Store> Names<'_, S> {
             fees_owed1: nat_from_u128(added.fees_owed1),
             minimums: minimums(&added.minimums),
             returned: self.deliveries(&added.returned)?,
+            deposits: self.receipts(&added.deposits)?,
         })
     }
 
@@ -449,6 +490,9 @@ fn token_pause_by(by: TokenPauseBy) -> api::TokenPauseBy {
     match by {
         TokenPauseBy::Sns => api::TokenPauseBy::Sns,
         TokenPauseBy::Guardian => api::TokenPauseBy::Guardian,
+        TokenPauseBy::Dex { transfer } => api::TokenPauseBy::Dex {
+            transfer: transfer.0,
+        },
     }
 }
 

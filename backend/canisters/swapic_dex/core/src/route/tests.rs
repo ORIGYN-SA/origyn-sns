@@ -516,9 +516,9 @@ fn hardening_85_token_in_and_out_come_from_the_route_ends() {
     }
 }
 
-/// The old swap took the payout fee per hop. Each hop here names the two tokens it moves,
-/// which are exactly its pool's tokens in its direction, so any lookup by token (the ledger
-/// fee of the token paid out) uses the token that moves.
+/// The old swap took the output's withdrawal fee once per hop. Each hop here names the two
+/// tokens it moves, which are exactly its pool's tokens in its direction, so any lookup by
+/// token (the ledger fee of the output token) uses the token that moves.
 #[test]
 fn hardening_86_each_hop_names_the_tokens_it_moves() {
     let store = store();

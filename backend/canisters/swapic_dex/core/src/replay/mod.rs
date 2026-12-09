@@ -10,6 +10,10 @@ use crate::invariants::{self, Scan};
 use crate::store::{apply, ApplyError, MemStore, StoreScan};
 use crate::types::{Account, EventId, PoolId, PositionId, TokenId, TransferId};
 
+mod rerun;
+
+pub use rerun::{rerun, Divergence, RerunFailure, RerunReport};
+
 /// Why stored event bytes are not a valid chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChainError {

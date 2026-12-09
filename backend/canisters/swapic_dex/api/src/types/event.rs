@@ -72,7 +72,12 @@ pub enum PauseBy {
 #[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenPauseBy {
     Sns,
+    /// The event's caller is the guardian key.
     Guardian,
+    /// The DEX itself, because this withdrawal of the token was refused for lack of funds.
+    Dex {
+        transfer: u64,
+    },
 }
 
 /// Where an operation's input came from; the account is in the event.
@@ -136,6 +141,8 @@ pub struct HopRecord {
     pub tick_after: i32,
     pub liquidity_after: Nat,
     pub steps: u32,
+    /// The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+    pub initialized_ticks_crossed: u32,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -152,6 +159,8 @@ pub struct SwappedRecord {
     pub hops: Vec<HopRecord>,
     pub delivery: DeliveryRecord,
     pub leftover: Option<DeliveryRecord>,
+    /// The wallet deposit that paid, credited by this event; none for a DEX balance source.
+    pub deposit: Option<DepositReceiptRecord>,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -172,6 +181,8 @@ pub struct LiquidityAddedRecord {
     pub fees_owed1: Nat,
     pub minimums: Minimums,
     pub returned: Vec<DeliveryRecord>,
+    /// The wallet deposits that paid, credited by this event; none for a DEX balance source.
+    pub deposits: Vec<DepositReceiptRecord>,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -337,7 +348,8 @@ pub enum EventKindView {
         amount: Nat,
         fee: Nat,
     },
-    Swapped(SwappedRecord),
+    /// Boxed, as the largest record; candid sees the record itself.
+    Swapped(Box<SwappedRecord>),
     LiquidityAdded(LiquidityAddedRecord),
     LiquidityRemoved(LiquidityRemovedRecord),
     FeesCollected(FeesCollectedRecord),

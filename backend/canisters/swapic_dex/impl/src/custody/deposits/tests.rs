@@ -108,6 +108,7 @@ fn a_landed_deposit_credits_exactly_the_amount_in_one_commit() {
     assert!(waiting().is_empty() && records().is_empty());
     assert!(heap::open_counts().is_empty());
     assert_eq!(in_flight(&user(1)), (0, 0));
+    assert_log_reruns();
 }
 
 #[test]
@@ -619,9 +620,9 @@ fn deposits_of_one_call_go_out_together_and_are_credited_by_its_commit() {
     assert_eq!(waiting().len(), 2);
     let changes = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
-        landed
-            .iter()
-            .for_each(|deposit| deposit.credit(&mut overlay).unwrap());
+        for deposit in &landed {
+            ops::deposit(&mut overlay, &deposit.receipt()).unwrap();
+        }
         overlay.into_changes()
     });
     let kind = EventKind::TransferStuck {
@@ -637,13 +638,14 @@ fn deposits_of_one_call_go_out_together_and_are_credited_by_its_commit() {
     );
 }
 
-/// Credits every deposit of `landed` in one set of changes, as an operation's commit does.
+/// Credits every deposit of `landed` in one set of changes by the core credit, as an
+/// operation's commit does.
 fn credits(landed: &[LandedDeposit]) -> Changes {
     read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
-        landed
-            .iter()
-            .for_each(|deposit| deposit.credit(&mut overlay).unwrap());
+        for deposit in landed {
+            ops::deposit(&mut overlay, &deposit.receipt()).unwrap();
+        }
         overlay.into_changes()
     })
 }
@@ -931,6 +933,7 @@ fn landed_deposits_a_call_cannot_use_go_back_to_their_wallets() {
     assert_eq!(events_since(start)[0], refunded);
     assert!(waiting().is_empty() && records().is_empty());
     assert_eq!(balance(alice(), token), 10);
+    assert_log_reruns();
 }
 
 #[test]
@@ -960,6 +963,7 @@ fn deposits_stay_in_the_dex_balance_while_withdrawals_are_paused() {
         .calls()
         .iter()
         .all(|call| !matches!(call, LedgerCall::Transfer { .. })));
+    assert_log_reruns();
 }
 
 #[test]
@@ -985,7 +989,8 @@ fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
         ..landed
     };
     let refused = run(custody.refund_deposits(Purpose::Swap, reason, vec![unknown]));
-    assert_eq!(refused, Err(SaveError::UnknownToken(TokenId(42))));
+    let missing = DepositFailure::Unexpected(Box::new(ops::Unexpected::TokenMissing(TokenId(42))));
+    assert_eq!(refused, Err(SaveError::Deposit(missing)));
 }
 
 #[test]

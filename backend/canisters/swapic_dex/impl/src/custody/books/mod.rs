@@ -1,27 +1,22 @@
 //! The commits that settle one ledger answer for a journal record: every row of the
-//! settlement table, the fee refresh after BadFee, the DEX's own pause of withdrawals, and the
-//! late deposit rule.
+//! settlement table, the fee refresh after BadFee, the DEX's own pause of a token, and an
+//! executed deposit by the core rule, late deposits included.
 
-use swapic_dex_core::events::{Delivery, EventKind, PauseBy, RefundReason};
+use swapic_dex_core::events::{EventKind, TokenPauseBy};
 use swapic_dex_core::journal::{
-    late_deposit, on_reply, ErrorText, FailCause, LateDeposit, LedgerReply, Owner, Purpose,
-    Settlement, TransferKind, TransferRecord, WithdrawalAmounts,
+    on_reply, FailCause, LedgerReply, Owner, Settlement, TransferRecord,
 };
+use swapic_dex_core::ops::{self, Commit, DepositFailure, SettledDeposit};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{Account, Config, PauseState, TokenId, TokenInfo};
+use swapic_dex_core::types::{TokenId, TokenInfo, TransferId};
 use tracing::error;
 
 use super::heap::HoldGuard;
-use super::withdrawals::{add_withdrawal, NewWithdrawal, SaveError};
 use super::Custody;
 use crate::env::Env;
 use crate::ledger::{LedgerClient, LedgerOutcome};
 use crate::state::read_state;
 use crate::wire::u128_from_nat;
-
-/// Why the DEX paused withdrawals by itself.
-const SHORT_ACCOUNT: &str =
-    "a withdrawal was refused for lack of funds: the DEX's own ledger account is short";
 
 /// What settling one answer did to its record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,11 +72,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             Settlement::Settled {
                 block_index,
                 duplicate,
-            } => self.executed(record, token, reply, block_index, duplicate),
-            Settlement::Failed {
-                cause,
-                pause_withdrawals,
-            } => self.failed(record, reply, cause, pause_withdrawals),
+            } => self.executed(record, reply, block_index, duplicate),
+            Settlement::Failed { cause, pause_token } => {
+                self.failed(record, reply, cause, pause_token)
+            }
             Settlement::Unknown => {
                 let record = record.after_unknown(reply, now);
                 let kind = EventKind::TransferPending {
@@ -130,71 +124,65 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         Closing::Open
     }
 
-    /// The ledger executed the call of `record`. A withdrawal closes; a deposit is credited to
-    /// its payer, and the deposit of a swap or a liquidity call goes back to its wallet when
-    /// it can.
+    /// The ledger executed the call of `record`. A withdrawal closes. A deposit settles by the
+    /// core rule (`ops::settle_deposit`): credited to its payer, or, for a swap or a liquidity
+    /// call that has ended, sent back to its wallet when it can.
     fn executed(
         &self,
         record: &TransferRecord,
-        token: &TokenInfo,
         reply: &LedgerReply,
         block_index: u128,
         duplicate: bool,
     ) -> Closing {
-        let executed = Closing::Executed {
-            block_index,
-            refund: None,
-        };
-        let late = RefundReason::LateSettle {
-            transfer: record.id,
-            block_index,
-            duplicate,
-        };
-        let paused = read_state(|state| state.store.config().paused.withdrawals);
-        let kind = match (
-            record.kind,
-            late_deposit(record, token.fee, paused, token.paused),
-        ) {
-            (TransferKind::Deposit { .. }, LateDeposit::Refund { to, amounts }) => {
-                let refund = self.send_back(record, late, to, amounts);
-                return refund.map_or(Closing::Open, |refund| Closing::Executed {
-                    block_index,
-                    refund: Some(refund),
-                });
-            }
-            (TransferKind::Deposit { from }, _) if record.purpose.refunds_late_deposit() => {
-                EventKind::DepositRefunded {
-                    purpose: record.purpose,
-                    reason: late,
-                    refunds: vec![Delivery::DexBalance {
-                        account: from,
-                        token: record.token,
-                        amount: record.amount,
-                    }],
-                    deposits: Vec::new(),
-                }
-            }
-            _ => EventKind::TransferSettled {
+        if record.is_withdrawal() {
+            let kind = EventKind::TransferSettled {
                 transfer: record.id,
                 block_index,
                 duplicate,
-            },
+            };
+            return if self.close(record, reply, true, kind) {
+                Closing::Executed {
+                    block_index,
+                    refund: None,
+                }
+            } else {
+                Closing::Open
+            };
+        }
+        let commit = Commit {
+            now: self.env.now(),
+            event: self.next_event(),
         };
-        if self.close(record, reply, true, kind) {
-            executed
-        } else {
-            Closing::Open
+        let settled = read_state(|state| {
+            settle_changes(&state.store, record, block_index, duplicate, commit)
+        });
+        match settled {
+            Some(Ok(settled)) => match self.commit(settled.kind, settled.changes) {
+                Ok(_) => Closing::Executed {
+                    block_index,
+                    refund: settled.refund,
+                },
+                Err(_) => Closing::Open,
+            },
+            None => Closing::Open,
+            Some(Err(DepositFailure::AmountTooLarge)) => {
+                self.stuck(record.after_stuck(Some(reply), self.env.now()))
+            }
+            Some(Err(failure)) => {
+                error!("the deposit {:?} could not settle: {failure:?}", record.id);
+                Closing::Open
+            }
         }
     }
 
     /// Nothing executed: the record closes, and a withdrawal's `amount + fee` goes back to its
-    /// owner. After InsufficientFunds on a withdrawal the DEX also pauses withdrawals.
+    /// owner. After InsufficientFunds on a withdrawal the DEX also pauses that token.
     fn failed(
         &self,
         record: &TransferRecord,
         reply: &LedgerReply,
         cause: FailCause,
-        pause_withdrawals: bool,
+        pause_token: bool,
     ) -> Closing {
         let kind = EventKind::TransferFailed {
             transfer: record.id,
@@ -203,8 +191,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         if !self.close(record, reply, false, kind) {
             return Closing::Open;
         }
-        if pause_withdrawals {
-            self.pause_withdrawals(record.id);
+        if pause_token {
+            self.pause_token(record.token, record.id);
         }
         Closing::Failed(cause)
     }
@@ -231,69 +219,32 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
     }
 
-    /// Sends a late deposit back to the wallet `to` it came from: in one commit the record
-    /// closes and a refund withdrawal of the same tokens opens, so no balance changes.
-    fn send_back(
-        &self,
-        record: &TransferRecord,
-        reason: RefundReason,
-        to: Account,
-        amounts: WithdrawalAmounts,
-    ) -> Result<TransferRecord, SaveError> {
-        let event = self.next_event();
-        let now = self.env.now();
-        let withdrawal = NewWithdrawal {
-            token: record.token,
-            to,
-            owner: Owner::Account(to),
-            amounts,
-            purpose: Purpose::Refund,
-        };
-        let (changes, refund) = read_state(|state| {
-            let mut overlay = Overlay::new(&state.store);
-            overlay.set_transfer(record.id, None);
-            let refund = add_withdrawal(&mut overlay, &withdrawal, event, now)?;
-            Ok::<_, SaveError>((overlay.into_changes(), refund))
-        })?;
-        let kind = EventKind::DepositRefunded {
-            purpose: record.purpose,
-            reason,
-            refunds: vec![Delivery::Wallet {
-                transfer: refund.id,
-                to,
-                token: record.token,
-                amount: amounts.amount,
-                fee: amounts.fee,
-            }],
-            deposits: Vec::new(),
-        };
-        self.commit(kind, changes).map_err(SaveError::Commit)?;
-        Ok(refund)
-    }
-
-    /// The DEX's own ledger account was short for a withdrawal: every withdrawal pauses until
-    /// the SNS resumes them. A failed commit leaves them running, with a log line.
-    fn pause_withdrawals(&self, transfer: swapic_dex_core::types::TransferId) {
-        let config = read_state(|state| state.store.config());
-        if config.paused.withdrawals {
+    /// The DEX's own ledger account for `token` was short for the withdrawal `transfer`: that
+    /// token pauses until the SNS unpauses it, and every other token keeps working. A token
+    /// already paused stays as it is; a failed commit leaves it running, with a log line.
+    fn pause_token(&self, token: TokenId, transfer: TransferId) {
+        let row = read_state(|state| state.store.token(token)).filter(|row| !row.paused);
+        let Some(row) = row else {
             return;
-        }
-        let paused = PauseState {
-            withdrawals: true,
-            ..config.paused
         };
         let changes = read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
-            overlay.set_config(Config { paused, ..config });
+            overlay.set_token(
+                token,
+                TokenInfo {
+                    paused: true,
+                    ..row
+                },
+            );
             overlay.into_changes()
         });
-        let kind = EventKind::PauseChanged {
-            by: PauseBy::Dex { transfer },
-            paused,
-            reason: Some(ErrorText::new(SHORT_ACCOUNT)),
+        let kind = EventKind::TokenPauseChanged {
+            token,
+            paused: true,
+            by: TokenPauseBy::Dex { transfer },
         };
         if let Err(failure) = self.commit(kind, changes) {
-            error!("withdrawals could not pause after transfer {transfer:?}: {failure:?}");
+            error!("the token {token:?} could not pause after transfer {transfer:?}: {failure:?}");
         }
     }
 
@@ -351,6 +302,44 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             }
         }
     }
+}
+
+/// An executed deposit record settled by the core rule, still to commit.
+struct SettledChanges {
+    kind: EventKind,
+    changes: Changes,
+    /// The withdrawal that sends a late deposit back, to send once committed.
+    refund: Option<TransferRecord>,
+}
+
+/// What settles the executed deposit `record`, by the core rule, made only while `record` is
+/// still the stored record. `None` when another call closed or changed the record.
+fn settle_changes(
+    store: &impl Store,
+    record: &TransferRecord,
+    block_index: u128,
+    duplicate: bool,
+    commit: Commit,
+) -> Option<Result<SettledChanges, DepositFailure>> {
+    if !still_open(store, record) {
+        return None;
+    }
+    let mut overlay = Overlay::new(store);
+    let settled = ops::settle_deposit(&mut overlay, record.id, block_index, duplicate, commit);
+    Some(settled.map(|settled| {
+        let refund = match &settled {
+            SettledDeposit::Refunded(refund) => refund
+                .withdrawals()
+                .next()
+                .and_then(|id| overlay.transfer(id)),
+            SettledDeposit::Credited { .. } => None,
+        };
+        SettledChanges {
+            kind: settled.kind(),
+            changes: overlay.into_changes(),
+            refund,
+        }
+    }))
 }
 
 /// The changes that delete `record`, with its closing credit, made only while `record` is

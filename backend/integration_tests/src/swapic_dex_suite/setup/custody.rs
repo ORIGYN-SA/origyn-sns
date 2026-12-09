@@ -446,12 +446,16 @@ impl CustodyEnv {
 
     /// The fee the DEX holds for `token`.
     pub fn fee_of(&self, token: Token) -> u128 {
+        u128::try_from(self.token_view(token).fee.0).expect("a fee fits 128 bits")
+    }
+
+    /// The DEX's view of `token`.
+    pub fn token_view(&self, token: Token) -> TokenView {
         let tokens: Vec<TokenView> = self.query("get_tokens", &GetTokensArgs::default());
-        let view = tokens
+        tokens
             .into_iter()
             .find(|view| view.ledger == token.ledger)
-            .expect("the token is approved");
-        u128::try_from(view.fee.0).expect("a fee fits 128 bits")
+            .expect("the token is approved")
     }
 
     pub fn transfers(&self) -> Vec<TransferView> {

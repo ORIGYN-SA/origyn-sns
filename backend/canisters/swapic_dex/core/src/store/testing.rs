@@ -138,7 +138,7 @@ pub(crate) enum Op {
         owner: Option<u8>,
         token: u8,
         amount: u64,
-        push: bool,
+        withdrawal: bool,
     },
     ChangeTransfer {
         transfer: u8,
@@ -162,7 +162,7 @@ pub(crate) fn any_op() -> impl Strategy<Value = Op> {
         1 => any::<(u8, u64)>().prop_map(|(token, amount)| Op::AddProtocolFees { token, amount }),
         1 => any::<(u8, u64)>().prop_map(|(token, amount)| Op::SubProtocolFees { token, amount }),
         2 => any::<(Option<u8>, u8, u64, bool)>()
-            .prop_map(|(owner, token, amount, push)| Op::StartTransfer { owner, token, amount, push }),
+            .prop_map(|(owner, token, amount, withdrawal)| Op::StartTransfer { owner, token, amount, withdrawal }),
         2 => any::<(u8, bool)>().prop_map(|(transfer, close)| Op::ChangeTransfer { transfer, close }),
         1 => any::<u8>().prop_map(|switch| Op::Pause { switch }),
     ]
@@ -298,8 +298,8 @@ pub(crate) fn run_op<S: Store>(ov: &mut Overlay<'_, S>, op: &Op) {
             owner,
             token,
             amount,
-            push,
-        } => start_transfer(ov, owner, token, amount, push),
+            withdrawal,
+        } => start_transfer(ov, owner, token, amount, withdrawal),
         Op::ChangeTransfer { transfer, close } => {
             if let Some((id, record)) = pick_transfer(ov, transfer) {
                 let lost = LedgerReply::Unknown {
@@ -353,7 +353,7 @@ fn start_transfer<S: Store>(
     owner: Option<u8>,
     token: u8,
     amount: u64,
-    push: bool,
+    withdrawal: bool,
 ) {
     let Some(token) = pick_token(ov, token) else {
         return;
@@ -366,7 +366,7 @@ fn start_transfer<S: Store>(
         now: NOW,
     };
     let record = match owner {
-        Some(owner) if !push => {
+        Some(owner) if !withdrawal => {
             TransferRecord::deposit(id, token, account(owner), amount, start(Purpose::Deposit))
         }
         _ => {
@@ -718,13 +718,13 @@ pub(crate) fn two_of_each() -> MemStore {
             owner: Some(0),
             token: 0,
             amount: 7,
-            push: false,
+            withdrawal: false,
         },
         Op::StartTransfer {
             owner: Some(2),
             token: 1,
             amount: 8,
-            push: true,
+            withdrawal: true,
         },
     ];
     build(&ops).0

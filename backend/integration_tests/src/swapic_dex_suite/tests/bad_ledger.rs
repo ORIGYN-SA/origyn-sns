@@ -10,14 +10,12 @@ use icrc_ledger_types::icrc1::transfer::TransferError;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::deposit::{self, DepositError};
 use swapic_dex_api_canister::withdraw::{self, WithdrawError};
-use swapic_dex_api_canister::{
-    CommonError, LedgerKind, Limits, PauseState, PauseSwitch, TransferResolution,
-};
-use swapic_dex_core::events::{EventKind, PauseBy};
+use swapic_dex_api_canister::{CommonError, LedgerKind, Limits, PauseState, TransferResolution};
+use swapic_dex_core::events::{EventKind, TokenPauseBy};
 
 use crate::swapic_dex_suite::setup::custody::{
-    alice, bob, carol, default_limits, sub, user, with_custody, with_custody_limits, CustodyEnv,
-    Open, Token, FAKE_FEE, REAL_FEE, TIMEOUT_SECONDS,
+    alice, bob, default_limits, sub, user, with_custody, with_custody_limits, CustodyEnv, Open,
+    Token, FAKE_FEE, REAL_FEE, TIMEOUT_SECONDS,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::{
     Method, Misbehaviour, OutgoingCall, Query, ReceivedArg,
@@ -76,26 +74,36 @@ fn settles_once_or_sticks(c: &CustodyEnv, token: Token, ids: &[u64]) {
     }
 }
 
-/// The DEX paused every withdrawal by itself, in one event after event `start`.
-fn assert_withdrawals_paused_by_the_dex(c: &CustodyEnv, start: u64) {
+/// The DEX paused `token` by itself, in one event after event `start`, and nothing else: the
+/// switches and every other token keep running.
+fn assert_paused_alone_by_the_dex(c: &CustodyEnv, start: u64, token: Token) {
     let pauses: Vec<EventKind> = c
         .kinds_since(start)
         .into_iter()
-        .filter(|kind| matches!(kind, EventKind::PauseChanged { .. }))
+        .filter(|kind| {
+            matches!(
+                kind,
+                EventKind::PauseChanged { .. } | EventKind::TokenPauseChanged { .. }
+            )
+        })
         .collect();
     assert_eq!(pauses.len(), 1, "{pauses:?}");
     assert!(
         matches!(
             &pauses[0],
-            EventKind::PauseChanged {
-                by: PauseBy::Dex { .. },
-                paused,
-                reason: Some(_),
-            } if paused.withdrawals && !paused.deposits
+            EventKind::TokenPauseChanged {
+                paused: true,
+                by: TokenPauseBy::Dex { .. },
+                ..
+            }
         ),
         "{pauses:?}"
     );
-    assert!(c.dex.config().paused.withdrawals);
+    assert_eq!(c.dex.config().paused, PauseState::default());
+    for other in [c.icrc, c.fake, c.fake_other] {
+        let paused = c.token_view(other).paused;
+        assert_eq!(paused, other.ledger == token.ledger, "{}", other.ledger);
+    }
 }
 
 #[test]
@@ -796,16 +804,17 @@ fn row_13_a_one_megabyte_error_message_is_cut_and_the_heap_stays_flat() {
     });
 }
 
-/// Row 14. The pause stops the withdrawals of every token, not only the lying one's, until
-/// the SNS resumes them.
+/// Row 14. The DEX pauses only the token whose withdrawal was refused for lack of funds, on
+/// either kind of ledger: the switches and every other token keep running, and only the SNS
+/// unpauses it.
 #[test]
-fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_withdrawals() {
+fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_that_token() {
     with_custody(|c| {
         c.bystander_deposits();
         let short = TransferFromError::InsufficientFunds {
             balance: Nat::from(3u8),
         };
-        for token in [c.fake, c.fake_other] {
+        for (token, other) in [(c.fake, c.fake_other), (c.fake_other, c.fake)] {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
             let start = c.event_count();
@@ -819,15 +828,19 @@ fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_withd
                 ))
             );
             assert_eq!(c.balance(alice(), token), 100_000);
-            assert_withdrawals_paused_by_the_dex(c, start);
+            assert_paused_alone_by_the_dex(c, start, token);
             assert_eq!(
-                c.withdraw(carol(), c.icrc, 1_000, None),
-                Err(WithdrawError::Rejected(CommonError::Paused(
-                    PauseSwitch::Withdrawals
-                )))
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(CommonError::TokenPaused {
+                    token: token.ledger
+                }))
             );
+            // The other tokens keep working.
+            c.deposit_ok(other, bob(), 10_000);
+            CustodyEnv::completed_block(&c.withdraw(bob(), other, 1_000, None));
             c.deposit_ok(c.icrc, bob(), 100_000);
-            c.set_paused(PauseState::default());
+            CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, 1_000, None));
+            c.pause_token(token, false);
         }
 
         // After a lost answer on a DFINITY ledger InsufficientFunds proves that no attempt
@@ -841,8 +854,71 @@ fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_withd
         c.run_settle_timer();
         assert_eq!(c.transfer(id), None);
         assert_eq!(c.balance(alice(), token), 100_000);
-        assert_withdrawals_paused_by_the_dex(c, start);
-        c.set_paused(PauseState::default());
+        assert_paused_alone_by_the_dex(c, start, token);
+        c.pause_token(token, false);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 14 across tokens: one token's withdrawal is refused for lack of funds and only that
+/// token pauses. Its withdrawal sent before the pause still settles, the other tokens keep
+/// working, and once the SNS unpauses the token it works again.
+#[test]
+fn hardening_9_a_short_token_pauses_alone_and_its_sent_withdrawal_still_settles() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        let wallet = c.wallet(token, alice());
+        // Sent before the pause: the ledger executed it and its answer was lost.
+        let sent = c.lost_withdrawal(alice(), token, 2_000);
+        assert_eq!(c.status_of(sent), Open::Pending);
+
+        let start = c.event_count();
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::InsufficientFunds {
+                balance: Nat::from(3u8),
+            },
+            1,
+        );
+        assert!(matches!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::WithdrawFailed(
+                TransferError::InsufficientFunds { .. }
+            ))
+        ));
+        assert_paused_alone_by_the_dex(c, start, token);
+        let paused = CommonError::TokenPaused {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::Rejected(paused.clone()))
+        );
+        assert_eq!(
+            c.deposit(alice(), token, 1_000),
+            Err(DepositError::Rejected(paused))
+        );
+
+        // The pause does not stop what was sent before it: the next settle run sends the
+        // same call again, learns that it executed, and closes it.
+        c.run_settle_timer();
+        assert_eq!(c.transfer(sent), None);
+        assert_eq!(c.wallet(token, alice()), wallet + 2_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 2_000 - FAKE_FEE);
+
+        // A withdrawal and a deposit of each other token still work.
+        for other in [c.fake_other, c.icrc] {
+            c.deposit_ok(other, bob(), 100_000);
+            let wallet = c.wallet(other, bob());
+            CustodyEnv::completed_block(&c.withdraw(bob(), other, 1_000, None));
+            assert_eq!(c.wallet(other, bob()), wallet + 1_000);
+        }
+
+        c.pause_token(token, false);
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
         c.assert_bystander_unharmed();
     });
 }

@@ -81,6 +81,7 @@ fn hop(pool: u32) -> HopRecord {
         tick_after: -887_272,
         liquidity_after: u128::MAX,
         steps: 3,
+        initialized_ticks_crossed: 2,
     }
 }
 
@@ -165,13 +166,20 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             hops: vec![hop(0), hop(1)],
             delivery: wallet(5),
             leftover: Some(credit(1)),
+            deposit: Some(DepositReceipt {
+                token: TokenId(0),
+                from: alice(),
+                amount: 1_100_000,
+                memo: [0xEF; 16],
+                block_index: 77,
+            }),
         })),
         EventKind::LiquidityAdded(Box::new(LiquidityAdded {
             position: PositionId(41),
             opened: true,
             owner: alice(),
             from: Account::new(alice().owner, Some([1; 32])),
-            source: Source::DexBalance,
+            source: Source::Wallet,
             pool: PoolId(3),
             tick_lower: -600,
             tick_upper: 600,
@@ -186,6 +194,13 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
                 amount1: 99,
             },
             returned: vec![credit(2)],
+            deposits: vec![DepositReceipt {
+                token: TokenId(1),
+                from: Account::new(alice().owner, Some([1; 32])),
+                amount: 102,
+                memo: [0xEE; 16],
+                block_index: 78,
+            }],
         })),
         EventKind::LiquidityRemoved(Box::new(LiquidityRemoved {
             position: PositionId(42),
@@ -393,20 +408,23 @@ const GOLDEN_KINDS: [(u8, &str); 26] = [
     (
         12,
         concat!(
-            "820c818b824a010101010101010101014082018082018000021a000f42401a000dbba01a0010c8e0828a00f5",
+            "820c818c824a010101010101010101014082018082018000021a000f42401a000dbba01a0010c8e0828b00f5",
             "1a000f42401a000f1b301908ca1902eec24d010000000000000000000000003a000d89e7c250ffffffffffff",
-            "ffffffffffffffffffff038a01f41a000f42401a000f1b301908ca1902eec24d010000000000000000000000",
-            "003a000d89e7c250ffffffffffffffffffffffffffffffff038201850582581d020202020202020202020202",
-            "0202020202020202020202020202020202582003030303030303030303030303030303030303030303030303",
-            "03030303030303011903e80a820083824a01010101010101010101400001",
+            "ffffffffffffffffffff03028b01f41a000f42401a000f1b301908ca1902eec24d0100000000000000000000",
+            "00003a000d89e7c250ffffffffffffffffffffffffffffffff03028201850582581d02020202020202020202",
+            "0202020202020202020202020202020202020258200303030303030303030303030303030303030303030303",
+            "030303030303030303011903e80a820083824a010101010101010101014000018500824a0101010101010101",
+            "0101401a0010c8e050efefefefefefefefefefefefefefefef184d",
         ),
     ),
     (
         13,
         concat!(
-            "820d81901829f5824a0101010101010101010140824a01010101010101010101582001010101010101010101",
-            "01010101010101010101010101010101010101010101820080033902571902581a075bcd151a075bcd150a18",
-            "6400008209186381820083824a01010101010101010101400002",
+            "820d81911829f5824a0101010101010101010140824a01010101010101010101582001010101010101010101",
+            "01010101010101010101010101010101010101010101820180033902571902581a075bcd151a075bcd150a18",
+            "6400008209186381820083824a01010101010101010101400002818501824a01010101010101010101582001",
+            "01010101010101010101010101010101010101010101010101010101010101186650eeeeeeeeeeeeeeeeeeee",
+            "eeeeeeeeeeee184e",
         ),
     ),
     (
@@ -531,6 +549,28 @@ fn golden_bytes_of_an_event() {
     assert_eq!(decode(&unhex(GOLDEN_EVENT)).unwrap(), event);
 }
 
+/// Who paused a token, byte for byte: each is `[variant, [fields]]`, as stored events keep it.
+#[test]
+fn golden_bytes_of_who_paused_a_token() {
+    let cases = [
+        (TokenPauseBy::Sns, "820080"),
+        (TokenPauseBy::Guardian, "820180"),
+        (
+            TokenPauseBy::Dex {
+                transfer: TransferId(9),
+            },
+            "82028109",
+        ),
+    ];
+    for (by, golden) in cases {
+        assert_eq!(hex(&minicbor::to_vec(by).unwrap()), golden);
+        assert_eq!(
+            minicbor::decode::<TokenPauseBy>(&unhex(golden)).unwrap(),
+            by
+        );
+    }
+}
+
 #[test]
 fn damaged_events_are_refused() {
     use crate::store::testing::refuses_damaged_copies;
@@ -547,7 +587,13 @@ fn damaged_events_are_refused() {
     ] {
         refuses_damaged_copies(&by);
     }
-    for by in [TokenPauseBy::Sns, TokenPauseBy::Guardian] {
+    for by in [
+        TokenPauseBy::Sns,
+        TokenPauseBy::Guardian,
+        TokenPauseBy::Dex {
+            transfer: TransferId(1),
+        },
+    ] {
         refuses_damaged_copies(&by);
     }
     for reason in [

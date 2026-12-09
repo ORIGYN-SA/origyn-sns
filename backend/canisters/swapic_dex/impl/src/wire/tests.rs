@@ -422,6 +422,7 @@ fn hop() -> HopRecord {
         tick_after: -6,
         liquidity_after: 7,
         steps: 8,
+        initialized_ticks_crossed: 9,
     }
 }
 
@@ -437,6 +438,28 @@ fn hop_record() -> api::HopRecord {
         tick_after: -6,
         liquidity_after: Nat::from(7u8),
         steps: 8,
+        initialized_ticks_crossed: 9,
+    }
+}
+
+/// The wallet deposit of 100 of token 0 (ledger 1) from account 3.
+fn receipt() -> DepositReceipt {
+    DepositReceipt {
+        token: TokenId(0),
+        from: account(3),
+        amount: 100,
+        memo: [5; 16],
+        block_index: 44,
+    }
+}
+
+fn receipt_record() -> api::DepositReceiptRecord {
+    api::DepositReceiptRecord {
+        token: ledger(1),
+        from: wire(3),
+        amount: Nat::from(100u8),
+        memo: vec![5; 16],
+        block_index: Nat::from(44u8),
     }
 }
 
@@ -453,6 +476,7 @@ fn swapped(mode: SwapMode, leftover: Option<Delivery>) -> Swapped {
         hops: vec![hop()],
         delivery: to_dex(1, 90),
         leftover,
+        deposit: Some(receipt()),
     }
 }
 
@@ -472,6 +496,7 @@ fn swapped_record(
         hops: vec![hop_record()],
         delivery: dex_record(ledger(2), 90),
         leftover,
+        deposit: Some(receipt_record()),
     }
 }
 
@@ -716,14 +741,14 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
         ),
         (
             EventKind::Swapped(Box::new(swapped(SwapMode::ExactInput, None))),
-            V::Swapped(swapped_record(api::SwapMode::ExactInput, None)),
+            V::Swapped(Box::new(swapped_record(api::SwapMode::ExactInput, None))),
         ),
         (
             EventKind::Swapped(Box::new(swapped(SwapMode::ExactOutput, Some(to_wallet(0))))),
-            V::Swapped(swapped_record(
+            V::Swapped(Box::new(swapped_record(
                 api::SwapMode::ExactOutput,
                 Some(wallet_record(ledger(1))),
-            )),
+            ))),
         ),
         (
             EventKind::LiquidityAdded(Box::new(LiquidityAdded {
@@ -731,7 +756,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 opened: true,
                 owner: account(1),
                 from: account(2),
-                source: Source::DexBalance,
+                source: Source::Wallet,
                 pool: PoolId(0),
                 tick_lower: -60,
                 tick_upper: 60,
@@ -743,13 +768,14 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 fees_owed1: 15,
                 minimums: minimums(),
                 returned: vec![to_dex(0, 1), to_wallet(1)],
+                deposits: vec![receipt()],
             })),
             V::LiquidityAdded(api::LiquidityAddedRecord {
                 position: 9,
                 opened: true,
                 owner: wire(1),
                 from: wire(2),
-                source: api::SourceKind::DexBalance,
+                source: api::SourceKind::Wallet,
                 pool: wire_pool(),
                 tick_lower: -60,
                 tick_upper: 60,
@@ -761,6 +787,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 fees_owed1: Nat::from(15u8),
                 minimums: wire_minimums(),
                 returned: vec![dex_record(ledger(1), 1), wallet_record(ledger(2))],
+                deposits: vec![receipt_record()],
             }),
         ),
         (
@@ -1018,6 +1045,20 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             },
         ),
         (
+            EventKind::TokenPauseChanged {
+                token: TokenId(1),
+                paused: true,
+                by: TokenPauseBy::Dex {
+                    transfer: TransferId(5),
+                },
+            },
+            V::TokenPauseChanged {
+                token: ledger(2),
+                paused: true,
+                by: api::TokenPauseBy::Dex { transfer: 5 },
+            },
+        ),
+        (
             EventKind::DepositRefunded {
                 purpose: Purpose::Swap,
                 reason: RefundReason::OperationFailed {
@@ -1195,6 +1236,44 @@ fn every_event_kind_shows_ledgers_pool_keys_and_nats() {
     // Every kind number but the retired 11.
     let expected: std::collections::BTreeSet<u8> = (0..=26).filter(|n| *n != 11).collect();
     assert_eq!(numbers, expected, "every kind number is covered");
+}
+
+/// A hop's reply view names its pool's key and the tokens it moved, in its direction, and
+/// carries the ticks it crossed and its steps.
+#[test]
+fn hop_results_name_the_tokens_each_hop_moves() {
+    let store = named_store();
+    let back = HopRecord {
+        zero_for_one: false,
+        ..hop()
+    };
+    let results = hop_results(&[hop(), back], &store).unwrap();
+    let expected = |token_in, token_out| api::HopResult {
+        pool: wire_pool(),
+        token_in,
+        token_out,
+        amount_in: Nat::from(1u8),
+        amount_out: Nat::from(2u8),
+        lp_fee: Nat::from(3u8),
+        protocol_fee: Nat::from(4u8),
+        sqrt_price_x96_after: Nat::from(5u8),
+        tick_after: -6,
+        liquidity_after: Nat::from(7u8),
+        initialized_ticks_crossed: 9,
+        steps: 8,
+    };
+    assert_eq!(
+        results,
+        vec![
+            expected(ledger(1), ledger(2)),
+            expected(ledger(2), ledger(1))
+        ]
+    );
+    let missing = HopRecord {
+        pool: PoolId(5),
+        ..hop()
+    };
+    assert_eq!(hop_results(&[missing], &store), None);
 }
 
 #[test]

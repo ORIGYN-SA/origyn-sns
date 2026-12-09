@@ -17,6 +17,7 @@ use swapic_dex_core::journal::{
     check_recipient, FailCause, JournalError, Owner, Purpose, RecordStart, TransferKind,
     TransferRecord, WithdrawalAmounts,
 };
+use swapic_dex_core::ops::DepositFailure;
 use swapic_dex_core::store::{Overlay, OverlayError, Store};
 use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo};
 
@@ -45,7 +46,7 @@ pub struct NewWithdrawal {
 }
 
 /// Why a custody commit was not made. Nothing was written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveError {
     Overlay(OverlayError),
     Journal(JournalError),
@@ -55,6 +56,8 @@ pub enum SaveError {
     /// The deposit call waiting as this attempt no longer waits: the settle timer took it
     /// over and settles it, so this commit must not save its answer.
     NotWaiting(u64),
+    /// The core refused to credit or send back a landed deposit.
+    Deposit(DepositFailure),
 }
 
 /// Writes the record of `withdrawal` into `overlay`, for the commit of event `event` at

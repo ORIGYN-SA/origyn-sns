@@ -2,11 +2,13 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::journal::{Purpose, RecordStart, TransferRecord};
+use crate::ops::{self, Commit, CreatePoolArgs};
+use crate::pool::{self as engine, StepBudget, SwapAmount};
 use crate::store::testing::{
     self, account, ledger, tick_info, token_info, Op, Spoil, Tampered, NOW,
 };
-use crate::store::{MemStore, Store, StoreMut};
-use crate::types::{IdCounters, PoolState, PositionState};
+use crate::store::{apply, MemStore, Overlay, Store, StoreMut};
+use crate::types::{Config, EventId, FeeTier, IdCounters, PoolState, PositionState};
 
 /// Two tokens, a pool with spacing 60, ticks at -60 and 15,360, a position and a transfer.
 fn sound() -> MemStore {
@@ -46,13 +48,13 @@ fn sound() -> MemStore {
             owner: Some(3),
             token: 0,
             amount: 5,
-            push: true,
+            withdrawal: true,
         },
         Op::StartTransfer {
             owner: None,
             token: 1,
             amount: 5,
-            push: true,
+            withdrawal: true,
         },
     ];
     testing::build(&ops).0
@@ -319,4 +321,180 @@ proptest! {
             prop_assert_eq!(check(&store), Vec::new());
         }
     }
+}
+
+/// A pool the engine built: spacing 60 at price 1, a position around the price and one
+/// above it, and a swap that crossed both of their lower ticks and grew the fees.
+fn engine_pool() -> (MemStore, PoolId, [PositionId; 2]) {
+    let mut store = MemStore::default();
+    let mut ov = Overlay::new(&store);
+    let config = Config {
+        fee_tiers: vec![FeeTier {
+            fee: testing::fee(3_000),
+            tick_spacing: testing::spacing(60),
+        }],
+        ..Config::default()
+    };
+    ov.set_config(config);
+    for index in 1..=2 {
+        let id = ov.alloc_token_id().unwrap();
+        ov.set_token(id, token_info(ledger(index)));
+    }
+    let commit = Commit {
+        now: NOW,
+        event: EventId(0),
+    };
+    let args = CreatePoolArgs {
+        token0: ledger(1),
+        token1: ledger(2),
+        fee: 3_000,
+        sqrt_price_x96: U256::from(1u8) << 96,
+    };
+    let pool = ops::create_pool(&mut ov, &args, commit).unwrap().pool;
+    let owner = account(1);
+    let (around, _) = engine::open_position(&mut ov, owner, pool, -120, 120, 1_000_000).unwrap();
+    let (above, _) = engine::open_position(&mut ov, owner, pool, 60, 600, 1_000_000).unwrap();
+    let mut budget = StepBudget::new(100);
+    let amount = SwapAmount::ExactIn(10_000);
+    engine::swap(&mut ov, pool, false, amount, None, 0, &mut budget).unwrap();
+    let changes = ov.into_changes();
+    apply(&mut store, &changes).unwrap();
+    (store, pool, [around, above])
+}
+
+fn pool_violations_after(
+    change: impl FnOnce(&mut MemStore, PoolId, [PositionId; 2]),
+) -> Vec<Violation> {
+    let (mut store, pool, positions) = engine_pool();
+    change(&mut store, pool, positions);
+    check_pools(&store)
+}
+
+#[test]
+fn an_engine_built_pool_keeps_every_pool_invariant() {
+    let (store, pool, _) = engine_pool();
+    assert!(store.pool(pool).unwrap().tick > 120);
+    assert_eq!(check(&store), Vec::new());
+    assert_eq!(check_pools(&store), Vec::new());
+}
+
+/// A position row without liquidity is reported, and only that: it adds to no tick and is
+/// worth nothing.
+#[test]
+fn a_position_must_hold_liquidity() {
+    let empty = PositionId(9);
+    let found = pool_violations_after(|store, _, [around, _]| {
+        let mut row = store.position(around).unwrap();
+        row.liquidity = 0;
+        row.tokens_owed0 = 0;
+        row.tokens_owed1 = 0;
+        store.write_position(empty, Some(row));
+    });
+    assert_eq!(
+        found,
+        vec![Violation::PositionWithoutLiquidity { position: empty }]
+    );
+}
+
+/// A position of a pool that is not stored is reported by both checks, and only that: it
+/// cannot be valued without its pool.
+#[test]
+fn a_position_must_have_its_pool() {
+    let (mut store, _, [around, _]) = engine_pool();
+    let mut row = store.position(around).unwrap();
+    row.pool = PoolId(7);
+    store.write_position(PositionId(9), Some(row));
+    let missing = Violation::PositionWithoutPool {
+        position: PositionId(9),
+        pool: PoolId(7),
+    };
+    assert_eq!(check_pools(&store), vec![missing]);
+    assert!(check(&store).contains(&missing));
+}
+
+#[test]
+fn a_position_range_must_be_valid_for_its_pool() {
+    let bad = PositionId(9);
+    let found = pool_violations_after(|store, _, [around, _]| {
+        let mut row = store.position(around).unwrap();
+        row.tick_lower = -61;
+        store.write_position(bad, Some(row));
+    });
+    assert_eq!(found, vec![Violation::PositionRange { position: bad }]);
+}
+
+/// A price the math cannot use leaves every position of the pool without a value.
+#[test]
+fn a_position_value_must_be_computable() {
+    let (store, pool, [around, above]) = engine_pool();
+    let mut broken = store;
+    let mut state = broken.pool(pool).unwrap();
+    state.sqrt_price_x96 = U256::from(1u8) << 160;
+    broken.write_pool(pool, state);
+    assert_eq!(
+        check_pools(&broken),
+        vec![
+            Violation::PositionValue { position: around },
+            Violation::PositionValue { position: above },
+        ]
+    );
+}
+
+/// Tick rows hold exactly the sums of their positions, and none exists without one.
+#[test]
+fn tick_liquidity_must_be_the_sum_of_its_positions() {
+    let found = pool_violations_after(|store, pool, _| {
+        let mut lower = store.tick(pool, -120).unwrap();
+        lower.liquidity_gross += 1;
+        store.write_tick(pool, -120, Some(lower));
+        let mut upper = store.tick(pool, 600).unwrap();
+        upper.liquidity_net -= 1;
+        store.write_tick(pool, 600, Some(upper));
+        store.write_tick(pool, 1_200, Some(lower));
+    });
+    let tick = |tick| Violation::TickLiquidity {
+        pool: PoolId(0),
+        tick,
+    };
+    assert_eq!(found, vec![tick(-120), tick(600), tick(1_200)]);
+}
+
+#[test]
+fn active_liquidity_must_be_the_sum_over_the_current_tick() {
+    let (store, pool, _) = engine_pool();
+    let expected = store.pool(pool).unwrap().liquidity;
+    let found = pool_violations_after(|store, pool, _| {
+        let mut state = store.pool(pool).unwrap();
+        state.liquidity += 5;
+        store.write_pool(pool, state);
+    });
+    let violation = Violation::ActiveLiquidity {
+        pool,
+        stored: expected + 5,
+        expected,
+    };
+    assert_eq!(found, vec![violation]);
+}
+
+/// Each reserve must cover what every position of the pool would get if removed now.
+#[test]
+fn reserves_must_cover_every_position() {
+    let (store, pool, _) = engine_pool();
+    let held = store.pool(pool).unwrap();
+    let found = pool_violations_after(|store, pool, _| {
+        let mut state = store.pool(pool).unwrap();
+        state.reserve1 = 0;
+        store.write_pool(pool, state);
+    });
+    let [Violation::PoolCollateral {
+        pool: short,
+        token,
+        reserve: 0,
+        owed,
+    }] = found[..]
+    else {
+        panic!("one collateral violation, not {found:?}");
+    };
+    assert_eq!((short, token), (pool, held.token1));
+    assert!(owed > U256::ZERO && owed <= U256::from(held.reserve1));
 }

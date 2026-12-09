@@ -210,6 +210,7 @@ fn scenario() -> (Dex, Account) {
         fees_owed1: 0,
         minimums: Minimums::default(),
         returned: Vec::new(),
+        deposits: Vec::new(),
     };
     dex.call(EventKind::LiquidityAdded(Box::new(added)), |o| {
         o.sub_balance(&alice, TokenId(0), 400).unwrap();

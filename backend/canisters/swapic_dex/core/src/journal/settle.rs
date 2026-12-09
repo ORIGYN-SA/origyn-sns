@@ -1,4 +1,4 @@
-use crate::types::{Account, LedgerKind, TokenId};
+use crate::types::{LedgerKind, TokenId};
 
 use super::{
     FailCause, LedgerError, LedgerReply, Owner, RetryReason, TransferKind, TransferRecord,
@@ -16,12 +16,9 @@ pub enum Settlement {
     /// (`closing_credit(true)`).
     Settled { block_index: u128, duplicate: bool },
     /// No attempt executed. Delete the record; a withdrawal gives `amount + fee` back to its
-    /// owner (`closing_credit(false)`). `pause_withdrawals`: a withdrawal was refused for lack
-    /// of funds, so the DEX's own account is short and withdrawals must pause.
-    Failed {
-        cause: FailCause,
-        pause_withdrawals: bool,
-    },
+    /// owner (`closing_credit(false)`). `pause_token`: a withdrawal was refused for lack of
+    /// funds, so the DEX's own account for that token is short and the token must pause.
+    Failed { cause: FailCause, pause_token: bool },
     /// The outcome is not known. Keep the record (`after_unknown`); the settle timer sends the
     /// identical call again.
     Unknown,
@@ -68,9 +65,9 @@ pub fn on_reply(
 /// ledgers and once the 24 hours are over.
 fn by_table(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
     let withdrawal = record.is_withdrawal();
-    let failed = |pause_withdrawals| Settlement::Failed {
+    let failed = |pause_token| Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals,
+        pause_token,
     };
     // A record rebuilt with a new time has had one reply already; it gets no second rebuild.
     let first_reply = record.attempts == 0;
@@ -166,40 +163,6 @@ pub fn timer_step(
             LedgerKind::Dfinity => TimerStep::Resend(Box::new(record.presumed_unknown())),
             LedgerKind::Other => TimerStep::MarkStuck,
         },
-    }
-}
-
-/// What happens to the deposit of a swap or a liquidity call that landed after its call
-/// ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LateDeposit {
-    /// The credited tokens stay in the DEX balance.
-    Keep,
-    /// Credit, then withdraw to the wallet `to` in the same commit: `amounts.amount` lands
-    /// and the ledger fee comes out of the deposit.
-    Refund {
-        to: Account,
-        amounts: WithdrawalAmounts,
-    },
-}
-
-/// The rule for a deposit that the settle timer finds executed: the deposit of a swap or a
-/// liquidity call goes back to the wallet it came from, by `refund_amounts`; anything else (a
-/// `deposit` call, dust, a paused withdrawal) stays credited.
-pub fn late_deposit(
-    record: &TransferRecord,
-    token_fee: u128,
-    withdrawals_paused: bool,
-    token_paused: bool,
-) -> LateDeposit {
-    let amounts = refund_amounts(record.amount, token_fee, withdrawals_paused, token_paused);
-    match (record.kind, amounts) {
-        (TransferKind::Deposit { from }, Some(amounts))
-            if record.purpose.refunds_late_deposit() =>
-        {
-            LateDeposit::Refund { to: from, amounts }
-        }
-        _ => LateDeposit::Keep,
     }
 }
 

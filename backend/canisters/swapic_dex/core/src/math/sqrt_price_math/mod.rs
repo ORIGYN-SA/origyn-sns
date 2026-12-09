@@ -81,7 +81,7 @@ fn price_after_removing_amount0(
 /// Sqrt price after adding (`add`) or removing `amount` of token1, rounded down.
 ///
 /// Errors when removing would take the price to zero or below (`NotEnoughLiquidity`), when
-/// adding would push it past 160 bits, or when a division has nothing to divide by.
+/// adding would take it past 160 bits, or when a division has nothing to divide by.
 pub fn get_next_sqrt_price_from_amount1_rounding_down(
     sqrt_price_x96: U160,
     liquidity: u128,

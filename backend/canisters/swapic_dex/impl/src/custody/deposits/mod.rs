@@ -24,16 +24,17 @@ use swapic_dex_api_canister::deposit::{
 use swapic_dex_api_canister::{CommonError, Credit, Delivery as WireDelivery, Withdrawal};
 use swapic_dex_core::events::{Delivery, DepositReceipt, EventKind, RefundReason};
 use swapic_dex_core::journal::{
-    on_reply, refund_amounts, DepositCall, LedgerReply, Owner, Purpose, Settlement, TransferKind,
-    TransferRecord, TransferState,
+    on_reply, DepositCall, LedgerReply, Purpose, Settlement, TransferKind, TransferRecord,
+    TransferState,
 };
-use swapic_dex_core::store::{Changes, Overlay, OverlayError, Store};
+use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
+use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenInfo, TransferId};
 
 use super::answer::{answer, Answer};
 use super::heap::{self, Held, HoldGuard};
 use super::waiting::{DepositRequest, WaitingDeposit};
-use super::withdrawals::{add_withdrawal, NewWithdrawal, SaveError};
+use super::withdrawals::SaveError;
 use super::{icrc_account, remove_waiting, usable_token, with_waiting, Custody};
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
@@ -42,9 +43,9 @@ use crate::state::read_state;
 use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat};
 
 /// A deposit the ledger executed, not saved yet: the commit of the call it pays for credits
-/// it, or `refund_deposits` sends it back. Until then its call waits in the waiting list,
-/// held for the call, so a commit that never happens leaves it to the settle timer once the
-/// hold runs out.
+/// it (the core operation credits the `receipt` it is given), or `refund_deposits` sends it
+/// back. Until then its call waits in the waiting list, held for the call, so a commit that
+/// never happens leaves it to the settle timer once the hold runs out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandedDeposit {
     attempt: u64,
@@ -64,7 +65,7 @@ impl LandedDeposit {
         self.block_index
     }
 
-    /// The deposit as an event names it.
+    /// The deposit as an event names it, and as the core operation it pays for credits it.
     pub fn receipt(&self) -> DepositReceipt {
         DepositReceipt {
             token: self.call.token,
@@ -73,11 +74,6 @@ impl LandedDeposit {
             memo: self.call.memo,
             block_index: self.block_index,
         }
-    }
-
-    /// Credits the deposit to the DEX balance of its payer in `overlay`.
-    pub fn credit<S: Store>(&self, overlay: &mut Overlay<S>) -> Result<(), OverlayError> {
-        overlay.add_balance(&self.call.from, self.call.token, self.call.amount)
     }
 }
 
@@ -194,12 +190,13 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let call = landed.call;
         let credited = read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
-            landed.credit(&mut overlay).map(|()| overlay.into_changes())
+            let kind = ops::deposit(&mut overlay, &landed.receipt())?;
+            Ok::<_, DepositFailure>((kind, overlay.into_changes()))
         });
         let reply = LedgerReply::Executed {
             block_index: landed.block_index,
         };
-        let Ok(changes) = credited else {
+        let Ok((kind, changes)) = credited else {
             let stuck = call
                 .record(TransferId(0), EventId(0))
                 .after_stuck(Some(&reply), self.env.now());
@@ -209,13 +206,6 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 }
                 _ => Err(not_saved(landed)),
             };
-        };
-        let kind = EventKind::Deposited {
-            token: call.token,
-            from: call.from,
-            amount: call.amount,
-            memo: call.memo,
-            block_index: landed.block_index,
         };
         let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
             Ok(event) => event,
@@ -254,10 +244,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Commits an operation together with the credits of its landed deposits, which
-    /// `changes` must hold (`LandedDeposit::credit`), and drops their waiting entries in the
-    /// same step. `SaveError::NotWaiting` when the settle timer took one of them over:
-    /// nothing is saved, and `refund_deposits` then sends the others back and names the
-    /// taken ones.
+    /// `changes` must hold (the core operation credits the receipts it is given), and drops
+    /// their waiting entries in the same step. `SaveError::NotWaiting` when the settle timer
+    /// took one of them over: nothing is saved, and `refund_deposits` then sends the others
+    /// back and names the taken ones.
     pub fn commit_operation(
         &self,
         kind: EventKind,
@@ -402,12 +392,13 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Sends landed deposits of a call that could not use them back to the wallets they came
-    /// from, in one commit (event DepositRefunded with `purpose` and `reason`), then sends
-    /// those withdrawals and returns where each deposit went. What lands is the deposit less
-    /// one ledger fee; a deposit at or below the fee, or of a paused token, or while
-    /// withdrawals are paused, stays in the payer's DEX balance. A deposit the settle timer
-    /// took over is left to the timer and named in `taken`. On an error nothing is saved and
-    /// the deposits stay waiting: the settle timer finds them and sends them back later.
+    /// from, in one commit of the core refund (`ops::refund_deposits`, event DepositRefunded
+    /// with `purpose` and `reason`), then sends those withdrawals and returns where each
+    /// deposit went. What lands is the deposit less one ledger fee; a deposit at or below the
+    /// fee, or of a paused token, or while withdrawals are paused, stays in the payer's DEX
+    /// balance. A deposit the settle timer took over is left to the timer and named in
+    /// `taken`. On an error nothing is saved and the deposits stay waiting: the settle timer
+    /// finds them and sends them back later.
     pub async fn refund_deposits(
         &self,
         purpose: Purpose,
@@ -430,19 +421,22 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 taken,
             });
         }
-        let event = self.next_event();
-        let now = self.env.now();
-        let (changes, refunds, sends) =
-            read_state(|state| plan_refunds(&state.store, &landed, event, now))?;
-        let kind = EventKind::DepositRefunded {
-            purpose,
-            reason,
-            refunds: refunds.clone(),
-            deposits: landed.iter().map(LandedDeposit::receipt).collect(),
+        let commit = Commit {
+            now: self.env.now(),
+            event: self.next_event(),
         };
-        self.commit_operation(kind, changes, &landed)?;
+        let receipts: Vec<DepositReceipt> = landed.iter().map(LandedDeposit::receipt).collect();
+        let (refund, changes, sends) = read_state(|state| {
+            let mut overlay = Overlay::new(&state.store);
+            let refund = ops::refund_deposits(&mut overlay, purpose, reason, &receipts, commit)
+                .map_err(SaveError::Deposit)?;
+            let sends = refund_sends(&overlay, &refund)?;
+            Ok::<_, SaveError>((refund, overlay.into_changes(), sends))
+        })?;
+        self.commit_operation(refund.kind(), changes, &landed)?;
         let mut sent = self.send_withdrawals(sends).await.into_iter();
-        let deliveries = refunds
+        let deliveries = refund
+            .refunds
             .iter()
             .filter_map(|delivery| self.delivery_view(delivery, &mut sent))
             .collect();
@@ -473,60 +467,24 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 }
 
-/// Where each landed deposit goes back: a refund withdrawal when anything would land and
-/// nothing is paused, else the payer's DEX balance. Returns the changes, the deliveries in
-/// the order of `landed`, and the refund records to send.
-#[allow(clippy::type_complexity)]
-fn plan_refunds(
-    store: &impl Store,
-    landed: &[LandedDeposit],
-    event: EventId,
-    now: u64,
-) -> Result<(Changes, Vec<Delivery>, Vec<(TransferRecord, TokenInfo)>), SaveError> {
-    let paused = store.config().paused.withdrawals;
-    let mut overlay = Overlay::new(store);
-    let mut refunds = Vec::new();
-    let mut sends = Vec::new();
-    for deposit in landed {
-        let DepositCall {
-            token,
-            from,
-            amount,
-            ..
-        } = deposit.call;
-        let info = store.token(token).ok_or(SaveError::UnknownToken(token))?;
-        match refund_amounts(amount, info.fee, paused, info.paused) {
-            Some(amounts) => {
-                let withdrawal = NewWithdrawal {
-                    token,
-                    to: from,
-                    owner: Owner::Account(from),
-                    amounts,
-                    purpose: Purpose::Refund,
-                };
-                let record = add_withdrawal(&mut overlay, &withdrawal, event, now)?;
-                refunds.extend([Delivery::Wallet {
-                    transfer: record.id,
-                    to: from,
-                    token,
-                    amount: amounts.amount,
-                    fee: amounts.fee,
-                }]);
-                sends.extend([(record, info)]);
-            }
-            None => {
-                overlay
-                    .add_balance(&from, token, amount)
-                    .map_err(SaveError::Overlay)?;
-                refunds.extend([Delivery::DexBalance {
-                    account: from,
-                    token,
-                    amount,
-                }]);
-            }
-        }
-    }
-    Ok((overlay.into_changes(), refunds, sends))
+/// The refund withdrawals of `refund`, in order, with their token rows, as `overlay` holds
+/// them before its commit: what to send once committed.
+fn refund_sends<S: Store>(
+    overlay: &Overlay<S>,
+    refund: &DepositRefund,
+) -> Result<Vec<(TransferRecord, TokenInfo)>, SaveError> {
+    refund
+        .withdrawals()
+        .map(|id| {
+            let record = overlay
+                .transfer(id)
+                .ok_or(SaveError::Deposit(DepositFailure::TransferNotFound(id)))?;
+            let token = overlay
+                .token(record.token)
+                .ok_or(SaveError::UnknownToken(record.token))?;
+            Ok((record, token))
+        })
+        .collect()
 }
 
 /// The outcome of a deposit call whose answer came after the settle timer took the call over:

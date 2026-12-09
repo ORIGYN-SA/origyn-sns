@@ -16,8 +16,8 @@ use crate::types::{cbor, Account, EventId, TokenId, TransferId};
 
 pub use reply::{ErrorText, FailCause, LedgerError, LedgerReply, RetryReason};
 pub use settle::{
-    late_deposit, on_reply, refund_amounts, timer_step, Credit, CreditOverflow, LateDeposit,
-    Settlement, TimerStep, DEDUP_WINDOW_NANOS,
+    on_reply, refund_amounts, timer_step, Credit, CreditOverflow, Settlement, TimerStep,
+    DEDUP_WINDOW_NANOS,
 };
 
 /// The first eight bytes of every withdrawal memo.

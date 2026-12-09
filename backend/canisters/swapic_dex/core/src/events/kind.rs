@@ -320,6 +320,13 @@ pub enum TokenPauseBy {
     Sns,
     #[n(1)]
     Guardian,
+    /// The DEX itself, because the withdrawal `transfer` of the token was refused for lack of
+    /// funds.
+    #[n(2)]
+    Dex {
+        #[n(0)]
+        transfer: TransferId,
+    },
 }
 
 /// Why deposited tokens went back.
@@ -442,6 +449,9 @@ pub struct HopRecord {
     /// Loop passes the hop used from the step budget.
     #[n(9)]
     pub steps: u32,
+    /// The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+    #[n(10)]
+    pub initialized_ticks_crossed: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
@@ -468,9 +478,13 @@ pub struct Swapped {
     pub hops: Vec<HopRecord>,
     #[n(9)]
     pub delivery: Delivery,
-    /// The unused input of a wallet-funded exact output swap.
+    /// The unused input of an exact output swap paid from the wallet.
     #[n(10)]
     pub leftover: Option<Delivery>,
+    /// The wallet deposit that paid, credited to `from` by this event: the swap's input
+    /// (exact input) or its maximum input (exact output). `None` for a DEX balance source.
+    #[n(11)]
+    pub deposit: Option<DepositReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
@@ -511,6 +525,10 @@ pub struct LiquidityAdded {
     /// The unused amounts, back to the source.
     #[n(15)]
     pub returned: Vec<Delivery>,
+    /// The wallet deposits that paid, credited to `from` by this event: one per token with a
+    /// desired amount, of exactly that amount, in token order. Empty for a DEX balance source.
+    #[n(16)]
+    pub deposits: Vec<DepositReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]

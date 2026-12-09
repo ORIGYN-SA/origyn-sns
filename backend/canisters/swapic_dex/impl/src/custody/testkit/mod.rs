@@ -230,6 +230,15 @@ pub fn changes_of(id: u64) -> Changes {
     event(id).changes
 }
 
+/// The whole event log re-runs with no divergence: every commit wrote exactly what the core
+/// operations give from its event alone.
+pub fn assert_log_reruns() {
+    let log: Vec<events::Event> = (0..log_len()).map(event).collect();
+    let report = swapic_dex_core::replay::rerun(&log).unwrap();
+    assert_eq!(report.events, log.len());
+    assert_eq!(report.divergences, Vec::new());
+}
+
 /// The whole stored state of the books as snapshot bytes.
 pub fn dump() -> Vec<u8> {
     read_state(|state| Snapshot::of(&state.store).encode())

@@ -66,6 +66,9 @@ pub struct HopResult {
     pub sqrt_price_x96_after: Nat,
     pub tick_after: i32,
     pub liquidity_after: Nat,
+    /// The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them
+    /// (`initializedTicksCrossedList`).
+    pub initialized_ticks_crossed: u32,
     /// Swap loop passes.
     pub steps: u32,
 }

@@ -3,16 +3,19 @@ use std::time::Duration;
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use swapic_dex_api_canister::WithdrawalStatus;
+use swapic_dex_core::events::{Delivery, RefundReason};
 use swapic_dex_core::journal::{
-    deposit_memo, DepositCall, LedgerError, RetryReason, TransferState, DEDUP_WINDOW_NANOS,
+    deposit_memo, DepositCall, ErrorText, LedgerError, Purpose, RetryReason, TransferKind,
+    TransferState, WithdrawalAmounts, DEDUP_WINDOW_NANOS,
 };
 use swapic_dex_core::store::StoreScan;
-use swapic_dex_core::types::{LedgerKind, TransferId};
+use swapic_dex_core::types::{LedgerKind, PauseState, TransferId};
 
 use super::*;
 use crate::custody::fail_commits;
 use crate::custody::heap::{self, Held};
 use crate::custody::testkit::*;
+use crate::custody::withdrawals::{add_withdrawal, NewWithdrawal};
 use crate::ledger::CallTimeout;
 use crate::state::mutate_state;
 use crate::testing::{add_pool, ledger, LedgerCall, TestEnv, TestLedger, START};
@@ -195,7 +198,7 @@ fn a_definite_refusal_of_a_first_answer_gives_amount_and_fee_back_on_both_kinds(
                     cause,
                 };
                 assert_eq!(events_since(start), vec![failed]);
-                assert!(!config().paused.withdrawals);
+                assert!(!token_row(token).paused);
             });
         }
     }
@@ -369,35 +372,35 @@ fn a_refused_time_rebuilds_the_withdrawal_once() {
 }
 
 #[test]
-fn hardening_9_insufficient_funds_gives_the_withdrawal_back_and_pauses_withdrawals_once() {
+fn hardening_9_insufficient_funds_gives_the_withdrawal_back_and_pauses_the_token_once() {
     for kind in [LedgerKind::Dfinity, LedgerKind::Other] {
         fresh(move || {
-            let (custody, _, _, token, record) = withdrawal_on(kind);
+            let (custody, env, _, token, record) = withdrawal_on(kind);
+            let other = approve_kind(&env, 2, kind);
             let second = open_withdrawal(&custody, token, 100);
             let start = log_len();
             let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
             let closing = settle(&custody, &record, &reply);
             assert_eq!(closing, Closing::Failed(FailCause::Reply(reply.clone())));
             assert_eq!(balance(alice(), token), 1_000 - 110);
-            let paused = PauseState {
-                withdrawals: true,
-                ..PauseState::default()
-            };
-            assert_eq!(config().paused, paused);
             let expected = vec![
                 EventKind::TransferFailed {
                     transfer: record.id,
                     cause: FailCause::Reply(reply.clone()),
                 },
-                EventKind::PauseChanged {
-                    by: PauseBy::Dex {
+                EventKind::TokenPauseChanged {
+                    token,
+                    paused: true,
+                    by: TokenPauseBy::Dex {
                         transfer: record.id,
                     },
-                    paused,
-                    reason: Some(ErrorText::new(SHORT_ACCOUNT)),
                 },
             ];
             assert_eq!(events_since(start), expected);
+            // Only that token stops: the switches and every other token keep running.
+            assert!(token_row(token).paused);
+            assert!(!token_row(other).paused);
+            assert_eq!(config().paused, PauseState::default());
             // Already paused: the next refusal pauses nothing again.
             let start = log_len();
             settle(&custody, &second, &reply);
@@ -642,6 +645,7 @@ fn an_executed_deposit_record_credits_its_payer() {
                 duplicate,
             };
             assert_eq!(events_since(start), vec![settled]);
+            assert_log_reruns();
         });
     }
 }
@@ -689,6 +693,7 @@ fn a_late_swap_or_liquidity_deposit_goes_back_to_its_wallet() {
                 deposits: Vec::new(),
             };
             assert_eq!(events_since(start), vec![refunded]);
+            assert_log_reruns();
         });
     }
 }
@@ -741,6 +746,7 @@ fn a_late_deposit_follows_its_token_row_as_it_is_after_the_answer() {
                     "the fee read after the answer"
                 );
             }
+            assert_log_reruns();
         });
     }
 }
@@ -790,6 +796,7 @@ fn a_late_deposit_that_cannot_go_back_stays_in_the_payer_balance() {
                 deposits: Vec::new(),
             };
             assert_eq!(events_since(start), vec![refunded]);
+            assert_log_reruns();
         });
     }
 }
@@ -808,8 +815,8 @@ fn a_deposit_proven_not_executed_closes_without_credit() {
             assert_eq!(closing, Closing::Failed(FailCause::Reply(reply)));
             assert_eq!(balance(alice(), token), 0);
             assert!(records().is_empty());
-            // Only a withdrawal refused for lack of funds pauses withdrawals.
-            assert!(!config().paused.withdrawals);
+            // Only a withdrawal refused for lack of funds pauses its token.
+            assert!(!token_row(token).paused);
         });
     }
 }
@@ -896,7 +903,7 @@ fn a_pause_or_fee_that_cannot_be_saved_still_settles_the_withdrawal() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
     let closing = settle(&custody, &record, &reply);
     assert_eq!(closing, Closing::Failed(FailCause::Reply(reply)));
-    assert!(!config().paused.withdrawals);
+    assert!(!token_row(token).paused);
     assert_eq!(balance(alice(), token), 1_000);
     fresh(|| {
         let (custody, _, icrc, token, record) = withdrawal_on(LedgerKind::Dfinity);

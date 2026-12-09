@@ -87,7 +87,7 @@ fn other(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
 fn failed(reply: &LedgerReply) -> Settlement {
     Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: false,
+        pause_token: false,
     }
 }
 
@@ -328,11 +328,11 @@ fn table_deposit_insufficient_funds_or_allowance_fails() {
 }
 
 #[test]
-fn table_withdrawal_insufficient_funds_fails_and_pauses_withdrawals() {
+fn table_withdrawal_insufficient_funds_fails_and_pauses_the_token() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
     let expected = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
     assert_eq!(dfinity(&withdrawal(), &reply), expected);
 }
@@ -426,7 +426,7 @@ fn table_withdrawal_insufficient_funds_fails_and_pauses_after_a_lost_reply() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
     let expected = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
     assert_eq!(dfinity(&after_lost(withdrawal()), &reply), expected);
 }
@@ -599,9 +599,9 @@ enum Cell {
 
 impl Cell {
     fn settlement(self, reply: &LedgerReply) -> Settlement {
-        let failed = |pause_withdrawals| Settlement::Failed {
+        let failed = |pause_token| Settlement::Failed {
             cause: FailCause::Reply(reply.clone()),
-            pause_withdrawals,
+            pause_token,
         };
         match self {
             Cell::Settled => Settlement::Settled {
@@ -649,8 +649,8 @@ fn every_reply() -> [LedgerReply; 12] {
 }
 
 /// The whole reply table at once: every reply, before and after a lost reply, for a
-/// withdrawal and a deposit, on a DFINITY ledger and on another one. A lost reply must never give tokens back
-/// unless a reply proves that no attempt executed.
+/// withdrawal and a deposit, on a DFINITY ledger and on another one. A lost reply must never
+/// give tokens back unless a reply proves that no attempt executed.
 #[test]
 fn finding_c3_on_reply_table() {
     use Cell::*;
@@ -937,42 +937,6 @@ fn timer_marks_other_ledger_records_stuck() {
 }
 
 #[test]
-fn late_deposit_goes_back_to_the_wallet_less_the_fee() {
-    let refund = |amount, fee| LateDeposit::Refund {
-        to: alice(),
-        amounts: WithdrawalAmounts { amount, fee },
-    };
-    assert_eq!(late_deposit(&deposit(), 10, false, false), refund(990, 10));
-    assert_eq!(late_deposit(&deposit(), 999, false, false), refund(1, 999));
-    let liquidity = TransferRecord {
-        purpose: Purpose::AddLiquidity,
-        ..deposit()
-    };
-    assert_eq!(late_deposit(&liquidity, 0, false, false), refund(1_000, 0));
-}
-
-#[test]
-fn late_deposit_stays_credited_when_it_cannot_go_back() {
-    let record = deposit();
-    // Dust at or below the fee, a paused withdrawal switch or a paused token.
-    for fee in [1_000, 1_001, u128::MAX] {
-        assert_eq!(late_deposit(&record, fee, false, false), LateDeposit::Keep);
-    }
-    assert_eq!(late_deposit(&record, 10, true, false), LateDeposit::Keep);
-    assert_eq!(late_deposit(&record, 10, false, true), LateDeposit::Keep);
-    // A `deposit` call is meant to stay; a withdrawal is not a deposit.
-    let plain = TransferRecord {
-        purpose: Purpose::Deposit,
-        ..deposit()
-    };
-    assert_eq!(late_deposit(&plain, 10, false, false), LateDeposit::Keep);
-    assert_eq!(
-        late_deposit(&withdrawal(), 10, false, false),
-        LateDeposit::Keep
-    );
-}
-
-#[test]
 fn only_swap_and_liquidity_deposits_go_back_when_late() {
     let sent_back = [Purpose::Swap, Purpose::AddLiquidity];
     for purpose in [
@@ -1146,7 +1110,7 @@ fn hardening_9_insufficient_funds_is_an_answer_not_a_panic() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
     let failed = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
     assert_eq!(dfinity(&withdrawal(), &reply), failed);
     assert_eq!(dfinity(&after_lost(withdrawal()), &reply), failed);
@@ -1154,19 +1118,16 @@ fn hardening_9_insufficient_funds_is_an_answer_not_a_panic() {
 }
 
 /// A short DEX account must not cost the withdrawer the claim: the refused withdrawal gives
-/// amount plus fee back to its owner, and withdrawals pause so the next withdrawer is not
-/// sent to the same short account.
+/// amount plus fee back to its owner, and the token pauses so the next withdrawer is not sent
+/// to the same short account.
 #[test]
 fn hardening_35_a_refused_withdrawal_gives_amount_and_fee_back() {
     let record = withdrawal();
     let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
-    let Settlement::Failed {
-        pause_withdrawals, ..
-    } = dfinity(&record, &reply)
-    else {
+    let Settlement::Failed { pause_token, .. } = dfinity(&record, &reply) else {
         panic!("expected a failed withdrawal");
     };
-    assert!(pause_withdrawals);
+    assert!(pause_token);
     let back = Credit {
         owner: Owner::Account(alice()),
         token: record.token,
@@ -1267,32 +1228,6 @@ fn hardening_38_badfee_settles_only_the_record_in_hand() {
             amount: 1_000,
         }))
     );
-}
-
-/// The old swap refund went to the caller's default account, not to the subaccount that
-/// paid. A late deposit refund goes to the exact account the deposit came from.
-#[test]
-fn hardening_72_refund_goes_back_to_the_source_account() {
-    let source = Account::new(alice().owner, Some([7; 32]));
-    let record = TransferRecord::deposit(
-        TransferId(5),
-        TokenId(3),
-        source,
-        1_000,
-        start(Purpose::Swap),
-    )
-    .unwrap();
-    assert_eq!(
-        late_deposit(&record, 10, false, false),
-        LateDeposit::Refund {
-            to: source,
-            amounts: WithdrawalAmounts {
-                amount: 990,
-                fee: 10
-            },
-        }
-    );
-    assert_ne!(source, Account::new(alice().owner, None));
 }
 
 #[test]

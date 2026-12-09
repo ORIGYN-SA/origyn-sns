@@ -1,13 +1,19 @@
 use alloy_primitives::U256;
 use proptest::prelude::*;
 
+use super::rerun::rerun_with;
 use super::*;
 use crate::events::tests::sample_kinds;
-use crate::events::{encode, hash, EventKind, GENESIS_PARENT};
+use crate::events::{encode, hash, DepositReceipt, EventKind, Source, GENESIS_PARENT};
 use crate::invariants;
+use crate::journal::{deposit_memo, DepositCall, ErrorText, LedgerReply, Purpose};
+use crate::ops::{
+    self, Commit, CreatePoolArgs, Destination, LiquidityAmounts, OpenPositionArgs, SwapArgs,
+};
+use crate::route::{self, PathKey, RouteRequest};
 use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Spoil, Tampered};
 use crate::store::{Overlay, Snapshot, Store, StoreMut};
-use crate::types::{Config, IdCounters, PauseSwitch, PoolState, TokenInfo};
+use crate::types::{Config, FeeTier, IdCounters, Limits, PauseSwitch, PoolState, TokenInfo};
 
 /// Commits `ops` one by one as the canister does: apply, then append an event that holds
 /// the changes and the hash of the event before. Returns the live state and the log.
@@ -73,13 +79,13 @@ fn sample_ops() -> Vec<Op> {
             owner: Some(2),
             token: 0,
             amount: 70,
-            push: true,
+            withdrawal: true,
         },
         Op::StartTransfer {
             owner: Some(3),
             token: 1,
             amount: 70,
-            push: false,
+            withdrawal: false,
         },
         Op::ChangeTransfer {
             transfer: 1,
@@ -222,7 +228,7 @@ fn small() -> MemStore {
             owner: Some(0),
             token: 0,
             amount: 1,
-            push: false,
+            withdrawal: false,
         },
     ];
     testing::build(&ops).0
@@ -465,5 +471,358 @@ fn every_kind_is_used_by_the_sample_log() {
     assert!(matches!(
         decoded(&blocks)[0].kind,
         EventKind::Installed { .. }
+    ));
+}
+
+/// A log of engine operations, recorded as the canister records them.
+struct Log {
+    live: MemStore,
+    events: Vec<Event>,
+    tip: [u8; 32],
+}
+
+impl Log {
+    fn record<T>(
+        &mut self,
+        op: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> (EventKind, T),
+    ) -> T {
+        let number = u64::try_from(self.events.len()).unwrap();
+        let commit = Commit {
+            now: testing::NOW + number,
+            event: EventId(number),
+        };
+        let mut ov = Overlay::new(&self.live);
+        let (kind, out) = op(&mut ov, commit);
+        let event = Event {
+            time: commit.now,
+            caller: account(0).owner,
+            kind,
+            changes: ov.into_changes(),
+            parent_hash: self.tip,
+        };
+        let bytes = encode(&event).unwrap();
+        apply(&mut self.live, &event.changes).unwrap();
+        self.tip = hash(&bytes);
+        self.events.push(event);
+        out
+    }
+}
+
+/// Install, two tokens, a deposit of each, a pool, a position and a swap.
+fn engine_log() -> Vec<Event> {
+    engine_run().events
+}
+
+/// `engine_log` as a log that can record more.
+fn engine_run() -> Log {
+    let mut log = Log {
+        live: MemStore::default(),
+        events: Vec::new(),
+        tip: GENESIS_PARENT,
+    };
+    let config = Config {
+        fee_tiers: vec![FeeTier {
+            fee: testing::fee(3_000),
+            tick_spacing: testing::spacing(60),
+        }],
+        limits: Limits {
+            max_swap_steps: 1_000,
+            ..Limits::default()
+        },
+        ..Config::default()
+    };
+    log.record(|ov, _| {
+        ov.set_config(config.clone());
+        (EventKind::Installed { config }, ())
+    });
+    for index in 1..=2 {
+        log.record(|ov, _| {
+            let info = token_info(ledger(index));
+            let token = ov.alloc_token_id().unwrap();
+            ov.set_token(token, info.clone());
+            let kind = EventKind::TokenApproved {
+                token,
+                ledger: info.ledger,
+                symbol: info.symbol,
+                decimals: info.decimals,
+                fee: info.fee,
+                minting_account: None,
+                ledger_kind: info.ledger_kind,
+                ledger_controllers: Vec::new(),
+                ledger_module_hash: None,
+            };
+            (kind, ())
+        });
+    }
+    let owner = account(1);
+    for (token, attempt) in [(TokenId(0), 1), (TokenId(1), 2)] {
+        let deposit = DepositReceipt {
+            token,
+            from: owner,
+            amount: 1_000_000,
+            memo: deposit_memo(attempt),
+            block_index: 7,
+        };
+        log.record(|ov, _| (ops::deposit(ov, &deposit).unwrap(), ()));
+    }
+    let pool = log.record(|ov, commit| {
+        let args = CreatePoolArgs {
+            token0: ledger(1),
+            token1: ledger(2),
+            fee: 3_000,
+            sqrt_price_x96: U256::from(1u8) << 96,
+        };
+        let created = ops::create_pool(ov, &args, commit).unwrap();
+        (created.kind(), created.pool)
+    });
+    log.record(|ov, commit| {
+        let amounts = LiquidityAmounts {
+            amount0_desired: 500_000,
+            amount1_desired: 500_000,
+            amount0_min: 0,
+            amount1_min: 0,
+        };
+        let args = OpenPositionArgs {
+            owner,
+            source: Source::DexBalance,
+            pool,
+            tick_lower: -600,
+            tick_upper: 600,
+            amounts,
+            deadline: None,
+            deposits: [None, None],
+        };
+        let added = ops::open_position(ov, &args, commit).unwrap();
+        (EventKind::LiquidityAdded(Box::new(added)), ())
+    });
+    log.record(|ov, commit| {
+        let request = RouteRequest::ExactInput {
+            token_in: ledger(1),
+            path: vec![PathKey {
+                intermediary_token: ledger(2),
+                fee: 3_000,
+            }],
+        };
+        let route = route::validate(&request, &*ov).unwrap();
+        let args = SwapArgs {
+            from: owner,
+            source: Source::DexBalance,
+            to: Destination::DexBalance(owner),
+            amount: 10_000,
+            limit: 0,
+            deadline: None,
+            deposit: None,
+        };
+        let swapped = ops::swap(ov, &route, &args, commit).unwrap();
+        (EventKind::Swapped(Box::new(swapped)), ())
+    });
+    log
+}
+
+/// `engine_log`, then a swap's deposit of 5,000 of token 0 whose answer was lost, saved as its
+/// journal record, and its settlement after the swap ended: sent back by `settle_deposit` with
+/// the reason `LateSettle`.
+fn late_refund_log() -> Vec<Event> {
+    let mut log = engine_run();
+    let owner = account(1);
+    let transfer = log.record(|ov, commit| {
+        let call = DepositCall {
+            token: TokenId(0),
+            from: owner,
+            amount: 5_000,
+            purpose: Purpose::Swap,
+            memo: deposit_memo(3),
+            created_at_time: commit.now,
+        };
+        let id = ov.alloc_transfer_id().unwrap();
+        ov.set_transfer(id, Some(call.record(id, commit.event)));
+        let kind = EventKind::DepositStarted {
+            transfer: id,
+            token: call.token,
+            from: owner,
+            amount: call.amount,
+            purpose: call.purpose,
+            memo: call.memo,
+            created_at_time: call.created_at_time,
+            reply: LedgerReply::Unknown {
+                message: ErrorText::new("lost"),
+            },
+        };
+        (kind, id)
+    });
+    log.record(|ov, commit| {
+        let settled = ops::settle_deposit(ov, transfer, 99, false, commit).unwrap();
+        let ops::SettledDeposit::Refunded(refund) = &settled else {
+            panic!("a late swap deposit is sent back");
+        };
+        assert_eq!(refund.withdrawals().count(), 1);
+        (settled.kind(), ())
+    });
+    log.events
+}
+
+fn last_event(events: &[Event]) -> EventId {
+    EventId(u64::try_from(events.len() - 1).unwrap())
+}
+
+#[test]
+fn a_rerun_of_an_engine_log_matches_it() {
+    let events = engine_log();
+    let report = rerun(&events).unwrap();
+    let expected = RerunReport {
+        events: events.len(),
+        // Two deposits, the pool, the position and the swap.
+        rerun: 5,
+        divergences: Vec::new(),
+    };
+    assert_eq!(report, expected);
+}
+
+/// Pool review finding 1: a late deposit's refund re-runs from its journal record alone, with
+/// no divergence. One recorded with deposits, which no commit writes, diverges at that event
+/// on its payload alone.
+#[test]
+fn a_late_settle_refund_reruns_from_its_record() {
+    let events = late_refund_log();
+    let report = rerun(&events).unwrap();
+    assert_eq!(report.divergences, Vec::new());
+    // Two deposits, the pool, the position, the swap and the late refund.
+    assert_eq!(report.rerun, 6);
+    let mut forged = events;
+    let last = last_event(&forged);
+    let Some(EventKind::DepositRefunded { deposits, .. }) =
+        forged.last_mut().map(|event| &mut event.kind)
+    else {
+        panic!("the late refund");
+    };
+    deposits.push(DepositReceipt {
+        token: TokenId(0),
+        from: account(1),
+        amount: 5_000,
+        memo: deposit_memo(3),
+        block_index: 99,
+    });
+    let report = rerun(&forged).unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence");
+    };
+    assert_eq!((divergence.event, &divergence.refused), (last, &None));
+    assert!(divergence.payload.is_some());
+    assert!(divergence.state.is_empty());
+}
+
+/// One more unit in one balance row of one re-run: exactly one divergence, at that event,
+/// naming that balance.
+#[test]
+fn a_changed_row_gives_exactly_that_divergence() {
+    let events = engine_log();
+    let last = last_event(&events);
+    let owner = account(1);
+    let report = rerun_with(&events, &mut |id, rerun| {
+        if id != last {
+            return;
+        }
+        for (account, token, amount) in &mut rerun.changes.balances {
+            if *account == owner && *token == TokenId(1) {
+                *amount += 1;
+            }
+        }
+    })
+    .unwrap();
+    let recorded = rebuild(events.iter().cloned())
+        .unwrap()
+        .balance(&owner, TokenId(1));
+    let balance = BalanceDiff {
+        account: owner,
+        token: TokenId(1),
+        left: recorded,
+        right: recorded + 1,
+    };
+    let expected = Divergence {
+        event: last,
+        refused: None,
+        payload: None,
+        state: StateDiff {
+            balances: vec![balance],
+            ..StateDiff::default()
+        },
+    };
+    assert_eq!(report.divergences, vec![expected]);
+}
+
+#[test]
+fn a_changed_payload_gives_exactly_that_divergence() {
+    let events = engine_log();
+    let last = last_event(&events);
+    let report = rerun_with(&events, &mut |id, rerun| {
+        if let (true, EventKind::Swapped(swapped)) = (id == last, &mut rerun.kind) {
+            swapped.amount_out += 1;
+        }
+    })
+    .unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence");
+    };
+    assert_eq!((divergence.event, &divergence.refused), (last, &None));
+    assert!(divergence.state.is_empty());
+    let Some((recorded, again)) = &divergence.payload else {
+        panic!("a payload divergence");
+    };
+    assert_eq!(Some(recorded), events.last().map(|event| &event.kind));
+    let (EventKind::Swapped(recorded), EventKind::Swapped(again)) = (recorded, again) else {
+        panic!("two swaps");
+    };
+    assert_eq!(again.amount_out, recorded.amount_out + 1);
+}
+
+#[test]
+fn changes_that_do_not_apply_are_a_refused_divergence() {
+    let events = engine_log();
+    let last = last_event(&events);
+    let report = rerun_with(&events, &mut |id, rerun| {
+        if id == last {
+            rerun.changes.counters = Some(IdCounters::default());
+        }
+    })
+    .unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence");
+    };
+    assert_eq!(divergence.event, last);
+    assert!(matches!(
+        divergence.refused,
+        Some(RerunFailure::Apply(ApplyError::CounterDecreased(_)))
+    ));
+}
+
+/// Rows written in another order, or twice with the same value, end in the same state: no
+/// divergence.
+#[test]
+fn changes_that_end_in_the_same_state_are_no_divergence() {
+    let events = engine_log();
+    let last = last_event(&events);
+    let report = rerun_with(&events, &mut |id, rerun| {
+        if id == last {
+            rerun.changes.balances.reverse();
+            let first = rerun.changes.balances[0];
+            rerun.changes.balances.push(first);
+        }
+    })
+    .unwrap();
+    assert_eq!(report.divergences, Vec::new());
+}
+
+/// Recorded changes that do not apply stop the re-run at their event, whether or not the
+/// event is one the engine runs again.
+#[test]
+fn recorded_changes_that_do_not_apply_stop_the_rerun() {
+    let mut events = engine_log();
+    events[2].changes.counters = Some(IdCounters::default());
+    assert!(matches!(
+        rerun(&events),
+        Err(ReplayError::Apply {
+            event: EventId(2),
+            error: ApplyError::CounterDecreased(_)
+        })
     ));
 }

@@ -14,7 +14,7 @@ use swapic_dex_core::types::{
     PoolKey, TickSpacing,
 };
 
-pub use events::event_kind_view;
+pub use events::{event_kind_view, hop_results};
 pub use results::route_error;
 
 /// `value` as a candid `nat`.

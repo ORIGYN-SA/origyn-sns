@@ -1119,7 +1119,7 @@ fn changes_round_trip_through_cbor() {
             owner: None,
             token: 0,
             amount: 9,
-            push: true,
+            withdrawal: true,
         },
         testing::Op::Pause { switch: 3 },
     ]);
@@ -1138,16 +1138,16 @@ fn commit_with(store: &mut MemStore, write: impl FnOnce(&mut Overlay<'_, MemStor
     apply(store, &changes).unwrap();
 }
 
-/// The old deposit wrote the balance it computed before its ledger call, erasing a payout
-/// restore credited to the same account meanwhile. Credits here add to the balance as it is
-/// when they commit.
+/// The old deposit wrote the balance it computed before its ledger call, erasing a refused
+/// withdrawal's restore credited to the same account meanwhile. Credits here add to the
+/// balance as it is when they commit.
 #[test]
 fn hardening_8_settled_deposit_keeps_a_credit_made_meanwhile() {
     let mut store = base();
     // Account 0 holds 100 of token 0 and deposits 50 more.
     let deposit = deposit_record(5, account(0));
     // While the deposit waits for its ledger, a refused withdrawal of the same account and
-    // token gives its gross of 40 back.
+    // token gives its amount and fee, 40, back.
     let amounts = WithdrawalAmounts { amount: 39, fee: 1 };
     let refused = TransferRecord::withdrawal(
         TransferId(6),
