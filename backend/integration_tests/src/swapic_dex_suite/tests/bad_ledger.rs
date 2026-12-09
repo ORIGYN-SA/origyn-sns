@@ -1,0 +1,1226 @@
+//! A ledger written to attack the DEX, one behaviour per test: the fake ledger approved as
+//! DFINITY and, where the outcome differs, as other. Every test ends with the blast radius
+//! checks: the bystander's tokens are untouched and she can still withdraw, the DEX never
+//! trapped, and `with_custody` checks that the event log rebuilds the state and that every
+//! token the test did not make lie is solvent.
+
+use candid::Nat;
+use icrc_ledger_types::icrc1::account::Account;
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister::deposit::{self, DepositError};
+use swapic_dex_api_canister::withdraw::{self, WithdrawError};
+use swapic_dex_api_canister::{CommonError, LedgerKind, Limits, PauseState, TransferResolution};
+use swapic_dex_core::events::{EventKind, TokenPauseBy};
+
+use crate::swapic_dex_suite::setup::custody::{
+    alice, bob, default_limits, sub, user, with_custody, with_custody_limits, CustodyEnv, Open,
+    Token, FAKE_FEE, REAL_FEE, TIMEOUT_SECONDS,
+};
+use crate::swapic_dex_suite::setup::fake_ledger::{
+    Method, Misbehaviour, OutgoingCall, Query, ReceivedArg,
+};
+use crate::swapic_dex_suite::setup::resolving_args;
+
+/// The ledger's duplicate window, in seconds.
+const DAY_SECONDS: u64 = 24 * 60 * 60;
+
+/// A reply just under the IC's 2 MiB limit for a reply to another canister, and one over it.
+const NEAR_LIMIT: u32 = 2_000_000;
+const OVER_LIMIT: u32 = 3_000_000;
+
+/// The longest ledger error text the DEX keeps, in bytes.
+const ERROR_TEXT_BYTES: usize = 256;
+
+/// The smallest number that does not fit 128 bits.
+fn beyond_128_bits() -> Nat {
+    Nat::from(u128::MAX) + Nat::from(1u8)
+}
+
+fn generic_error() -> TransferFromError {
+    TransferFromError::GenericError {
+        error_code: Nat::from(7u8),
+        message: "not now".to_string(),
+    }
+}
+
+/// Records whose answers were lost on `token`: on a DFINITY ledger they wait, and the next
+/// settle run sends each call again and settles it; on an other ledger they are Stuck and
+/// never sent again.
+fn settles_once_or_sticks(c: &CustodyEnv, token: Token, ids: &[u64]) {
+    let fake = c.fake_ledger(token);
+    match token.kind {
+        LedgerKind::Dfinity => {
+            for id in ids {
+                assert_eq!(c.status_of(*id), Open::Pending, "transfer {id}");
+            }
+            c.run_settle_timer();
+            for id in ids {
+                assert_eq!(c.transfer(*id), None, "transfer {id}");
+            }
+        }
+        LedgerKind::Other => {
+            for id in ids {
+                assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");
+            }
+            let calls = fake.received().len();
+            c.run_settle_timer();
+            c.run_settle_timer();
+            assert_eq!(fake.received().len(), calls);
+            for id in ids {
+                assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");
+            }
+        }
+    }
+}
+
+/// The DEX paused `token` by itself, in one event after event `start`, and nothing else: the
+/// switches and every other token keep running.
+fn assert_paused_alone_by_the_dex(c: &CustodyEnv, start: u64, token: Token) {
+    let pauses: Vec<EventKind> = c
+        .kinds_since(start)
+        .into_iter()
+        .filter(|kind| {
+            matches!(
+                kind,
+                EventKind::PauseChanged { .. } | EventKind::TokenPauseChanged { .. }
+            )
+        })
+        .collect();
+    assert_eq!(pauses.len(), 1, "{pauses:?}");
+    assert!(
+        matches!(
+            &pauses[0],
+            EventKind::TokenPauseChanged {
+                paused: true,
+                by: TokenPauseBy::Dex { .. },
+                ..
+            }
+        ),
+        "{pauses:?}"
+    );
+    assert_eq!(c.dex.config().paused, PauseState::default());
+    for other in [c.icrc, c.fake, c.fake_other] {
+        let paused = c.token_view(other).paused;
+        assert_eq!(paused, other.ledger == token.ledger, "{}", other.ledger);
+    }
+}
+
+#[test]
+fn row_1_a_ledger_that_never_answers_blocks_only_its_own_token() {
+    let limits = Limits {
+        max_open_transfers_per_token: 2,
+        ..default_limits()
+    };
+    with_custody_limits(Some(limits), |c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            c.ready_to_deposit(token, bob(), 2_000);
+            fake.hold_next(2);
+            let withdrawal = c.submit_withdraw(alice(), token, 1_000, None);
+            let deposit = c.submit_deposit(bob(), token, 2_000);
+            c.rounds(5);
+            assert!(!c.finished(&withdrawal));
+            assert!(!c.finished(&deposit));
+
+            // Two transfers wait on the ledger: that token is busy, the others are not.
+            let busy = CommonError::TokenBusy {
+                token: token.ledger,
+            };
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(busy.clone()))
+            );
+            assert_eq!(
+                c.deposit(alice(), token, 1_000),
+                Err(DepositError::Rejected(busy.clone()))
+            );
+            c.deposit_ok(c.icrc, alice(), 100_000);
+            CustodyEnv::completed_block(&c.withdraw(alice(), c.icrc, 1_000, None));
+
+            // The bounded wait ends both calls with an unknown answer.
+            c.pass_call_timeout();
+            let withdrawal = CustodyEnv::pending_withdrawal(c.outcome(withdrawal));
+            let deposit = CustodyEnv::pending_deposit(c.outcome(deposit));
+            match token.kind {
+                LedgerKind::Dfinity => {
+                    // The settle timer sends each call again once, maybe in the round that
+                    // ended the wait, and Duplicate settles each once.
+                    c.run_settle_timer();
+                    assert_eq!(c.transfer(withdrawal), None);
+                    assert_eq!(c.transfer(deposit), None);
+                    assert_eq!(fake.received().len(), 5);
+                    fake.release();
+                    assert_eq!(c.wallet(token, alice()), 1_000);
+                    assert_eq!(c.balance(bob(), token), 2_000);
+                    CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+                }
+                // Its Stuck transfers keep the token busy until an SNS upgrade resolves them.
+                LedgerKind::Other => {
+                    settles_once_or_sticks(c, token, &[withdrawal, deposit]);
+                    fake.release();
+                    assert_eq!(
+                        c.withdraw(alice(), token, 1_000, None),
+                        Err(WithdrawError::Rejected(busy))
+                    );
+                }
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 2: the ledger answers after the bounded wait ended.
+#[test]
+fn finding_c3_late_answer_pays_once() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        c.ready_to_deposit(token, bob(), 2_000);
+        fake.hold_next(2);
+        let withdrawal = c.submit_withdraw(alice(), token, 1_000, None);
+        let deposit = c.submit_deposit(bob(), token, 2_000);
+        c.rounds(5);
+        // The settle timer runs while both calls wait, and next runs a minute later: the
+        // wait ends in between.
+        c.advance(TIMEOUT_SECONDS - 2);
+        assert!(!c.finished(&withdrawal));
+        c.advance(3);
+        let withdrawal = CustodyEnv::pending_withdrawal(c.outcome(withdrawal));
+        let deposit = CustodyEnv::pending_deposit(c.outcome(deposit));
+
+        // The ledger answers now, after the wait ended: the DEX never sees it.
+        fake.release();
+        c.rounds(10);
+        assert_eq!(c.status_of(withdrawal), Open::Pending);
+        assert_eq!(c.status_of(deposit), Open::Pending);
+
+        // The resends get Duplicate: the withdrawal is paid once, the deposit credited once.
+        c.run_settle_timer();
+        assert!(c.transfers().is_empty());
+        assert_eq!(c.wallet(token, alice()), 1_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+        assert_eq!(c.balance(bob(), token), 2_000);
+        assert_eq!(c.wallet(token, bob()), 0);
+        for method in [Method::Transfer, Method::TransferFrom] {
+            let sent: Vec<ReceivedArg> = fake
+                .received_through(method)
+                .into_iter()
+                .filter(|received| received.caller == c.dex_id())
+                .map(|received| received.arg)
+                .collect();
+            let last = sent.len() - 1;
+            assert_eq!(sent[last], sent[last - 1]);
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_3_a_ledger_that_traps_on_every_call() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            c.ready_to_deposit(token, bob(), 1_000);
+            let lost = c.lost_withdrawal(alice(), token, 1_000);
+            let resends = match token.kind {
+                LedgerKind::Dfinity => 2,
+                LedgerKind::Other => 0,
+            };
+            fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1 + resends);
+            fake.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
+            let withdrawal = c.withdraw(alice(), token, 2_000, None);
+            let deposit = c.deposit(bob(), token, 1_000);
+            match token.kind {
+                LedgerKind::Dfinity => {
+                    // A DFINITY ledger that traps ran nothing: the calls fail at once.
+                    assert!(
+                        matches!(withdrawal, Err(WithdrawError::LedgerCallFailed { .. })),
+                        "{withdrawal:?}"
+                    );
+                    assert!(
+                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
+                        "{deposit:?}"
+                    );
+                    assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+                    assert_eq!(c.wallet(token, bob()), 1_000 + FAKE_FEE);
+                    // After a lost answer a trap proves nothing about the lost attempt.
+                    for _ in 0..resends {
+                        c.run_settle_timer();
+                        assert_eq!(c.status_of(lost), Open::Pending);
+                    }
+                    c.run_settle_timer();
+                    assert_eq!(c.transfer(lost), None);
+                    assert_eq!(c.wallet(token, alice()), 1_000);
+                }
+                LedgerKind::Other => {
+                    // Another ledger may trap after moving the tokens: Stuck.
+                    let withdrawal = CustodyEnv::pending_withdrawal(withdrawal);
+                    let deposit = CustodyEnv::pending_deposit(deposit);
+                    settles_once_or_sticks(c, token, &[lost, withdrawal, deposit]);
+                }
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_4_a_reply_of_the_wrong_type_is_an_unknown_answer() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            c.ready_to_deposit(token, bob(), 2_000);
+            fake.misbehave_next(Method::Transfer, Misbehaviour::WrongType, 1);
+            fake.misbehave_next(Method::TransferFrom, Misbehaviour::WrongType, 1);
+            let withdrawal =
+                CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
+            let deposit = CustodyEnv::pending_deposit(c.deposit(bob(), token, 2_000));
+            for id in [withdrawal, deposit] {
+                assert!(c.transfer(id).unwrap().last_error.is_some());
+            }
+            settles_once_or_sticks(c, token, &[withdrawal, deposit]);
+            if token.kind == LedgerKind::Dfinity {
+                assert_eq!(c.wallet(token, alice()), 1_000);
+                assert_eq!(c.balance(bob(), token), 2_000);
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_5_an_oversized_reply_is_an_unknown_answer_and_the_heap_stays_flat() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 1_000_000);
+
+        // Just under the limit: the ledger pays, then answers 2 MB of bytes. Unknown, and the
+        // resend's Duplicate settles it.
+        let heap: Vec<u128> = (0..5)
+            .map(|_| {
+                fake.misbehave_next(Method::Transfer, Misbehaviour::Oversized(NEAR_LIMIT), 1);
+                let id = CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
+                c.run_settle_timer();
+                assert_eq!(c.transfer(id), None);
+                c.heap_bytes()
+            })
+            .collect();
+        assert_eq!(c.wallet(token, alice()), 5_000);
+        // The first answer may raise the heap once; the next four reuse that memory.
+        assert!(
+            heap[4].saturating_sub(heap[0]) < u128::from(NEAR_LIMIT),
+            "{heap:?}"
+        );
+
+        // Over the limit the ledger's reply traps, which undoes its transfer: a definite
+        // reject on a DFINITY ledger, Stuck on another.
+        fake.misbehave_next(Method::Transfer, Misbehaviour::Oversized(OVER_LIMIT), 1);
+        let reply = c.withdraw(alice(), token, 1_000, None);
+        assert!(
+            matches!(reply, Err(WithdrawError::LedgerCallFailed { .. })),
+            "{reply:?}"
+        );
+        assert_eq!(c.wallet(token, alice()), 5_000);
+        let other = c.fake_other;
+        c.deposit_ok(other, alice(), 100_000);
+        c.fake_ledger(other).misbehave_next(
+            Method::Transfer,
+            Misbehaviour::Oversized(OVER_LIMIT),
+            1,
+        );
+        let id = CustodyEnv::pending_withdrawal(c.withdraw(alice(), other, 1_000, None));
+        settles_once_or_sticks(c, other, &[id]);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_6_a_block_index_beyond_128_bits_is_an_unknown_answer() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            c.ready_to_deposit(token, bob(), 2_000);
+            let huge = Misbehaviour::BlockIndex(beyond_128_bits());
+            fake.misbehave_next(Method::Transfer, huge.clone(), 1);
+            fake.misbehave_next(Method::TransferFrom, huge, 1);
+            let withdrawal =
+                CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
+            let deposit = CustodyEnv::pending_deposit(c.deposit(bob(), token, 2_000));
+            for id in [withdrawal, deposit] {
+                let error = c.transfer(id).unwrap().last_error.unwrap();
+                assert!(error.contains("beyond 128 bits"), "{error}");
+            }
+            settles_once_or_sticks(c, token, &[withdrawal, deposit]);
+        }
+        assert_eq!(c.wallet(c.fake, alice()), 1_000);
+        assert_eq!(c.balance(bob(), c.fake), 2_000);
+
+        // A Duplicate that names a block beyond 128 bits is unknown too. Nothing moved, so the
+        // resend executes for real: paid once.
+        let fake = c.fake_ledger(c.fake);
+        fake.misbehave_next(
+            Method::Transfer,
+            Misbehaviour::FakeDuplicate(beyond_128_bits()),
+            1,
+        );
+        let id = CustodyEnv::pending_withdrawal(c.withdraw(alice(), c.fake, 1_000, None));
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.wallet(c.fake, alice()), 2_000);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_7_a_fake_deposit_hurts_only_users_of_its_token() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            // Bob's wallet is empty, and the ledger answers Ok all the same. The DEX cannot
+            // know: it credits him, and the token's ledger balance falls short of its books.
+            fake.misbehave_next(
+                Method::TransferFrom,
+                Misbehaviour::FakeOk(Nat::from(77u8)),
+                1,
+            );
+            let reply = c.deposit(bob(), token, 50_000);
+            assert_eq!(reply.map(|ok| ok.block_index), Ok(Nat::from(77u8)));
+            assert_eq!(c.balance(bob(), token), 50_000);
+            let numbers = c.solvency(token);
+            assert_eq!(numbers.held + 50_000, numbers.books);
+            // What bob withdraws comes out of what alice deposited, in this token only.
+            CustodyEnv::completed_block(&c.withdraw(bob(), token, 40_000, None));
+            assert_eq!(c.wallet(token, bob()), 40_000);
+            assert_eq!(c.dex_wallet(token), 100_000 - 40_000 - FAKE_FEE);
+            c.skip_solvency(token);
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_8_a_fake_duplicate_hurts_only_users_of_its_token() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            // A deposit that never happened, answered Duplicate: credited, as a fake Ok is.
+            fake.misbehave_next(
+                Method::TransferFrom,
+                Misbehaviour::FakeDuplicate(Nat::from(5u8)),
+                1,
+            );
+            let reply = c.deposit(bob(), token, 30_000);
+            assert_eq!(reply.map(|ok| ok.block_index), Ok(Nat::from(5u8)));
+            assert_eq!(c.balance(bob(), token), 30_000);
+            // A withdrawal that never happened, answered Duplicate: booked as paid, while the
+            // recipient got nothing.
+            fake.misbehave_next(
+                Method::Transfer,
+                Misbehaviour::FakeDuplicate(Nat::from(6u8)),
+                1,
+            );
+            assert_eq!(
+                CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None)),
+                Nat::from(6u8)
+            );
+            assert_eq!(c.wallet(token, alice()), 0);
+            assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+            let numbers = c.solvency(token);
+            assert_eq!(numbers.held + 30_000, numbers.books + 1_000 + FAKE_FEE);
+            c.skip_solvency(token);
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 9: the ledger changes its fee after approval.
+#[test]
+fn finding_10_fee_change_heals_without_poisoning() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        let tokens = [c.icrc, c.fake, c.fake_other];
+        for each in tokens {
+            c.deposit_ok(each, alice(), 100_000);
+        }
+        let start = c.event_count();
+        fake.set_fee(25);
+
+        // Nothing is sent: the tokens stay in the DEX balance, and the reply names both fees.
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::FeeChanged {
+                old_fee: Nat::from(FAKE_FEE),
+                new_fee: Some(Nat::from(25u8)),
+            })
+        );
+        assert_eq!(c.balance(alice(), token), 100_000);
+        assert_eq!(c.wallet(token, alice()), 0);
+        // Only that token's fee changed, in one event.
+        let updates: Vec<EventKind> = c
+            .kinds_since(start)
+            .into_iter()
+            .filter(|kind| matches!(kind, EventKind::TokenFeeUpdated { .. }))
+            .collect();
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert!(matches!(
+            updates[0],
+            EventKind::TokenFeeUpdated {
+                old_fee: 10,
+                new_fee: 25,
+                ..
+            }
+        ));
+        assert_eq!(c.fee_of(token), 25);
+        assert_eq!(c.fee_of(c.icrc), REAL_FEE);
+        assert_eq!(c.fee_of(c.fake_other), FAKE_FEE);
+
+        // Every token withdraws again, the changed one with its new fee.
+        for each in tokens {
+            CustodyEnv::completed_block(&c.withdraw(alice(), each, 1_000, None));
+            assert_eq!(c.wallet(each, alice()), 1_000);
+        }
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - 25);
+        assert_eq!(c.balance(alice(), c.fake_other), 100_000 - 1_000 - FAKE_FEE);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_9_the_fee_comes_from_icrc1_fee_and_a_lost_withdrawal_keeps_its_fee() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+
+        // The error names 999 and icrc1_fee answers 30: the DEX stores 30.
+        fake.set_answer(Query::Fee, Some(Nat::from(30u8)));
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::BadFee {
+                expected_fee: Nat::from(999u16),
+            },
+            1,
+        );
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::FeeChanged {
+                old_fee: Nat::from(FAKE_FEE),
+                new_fee: Some(Nat::from(30u8)),
+            })
+        );
+        assert_eq!(c.fee_of(token), 30);
+        // icrc1_fee lied: the ledger still charges 10. A withdrawal with fee 30 gets BadFee,
+        // and the fee heals once icrc1_fee tells the truth.
+        fake.set_answer(Query::Fee, None);
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::FeeChanged {
+                old_fee: Nat::from(30u8),
+                new_fee: Some(Nat::from(FAKE_FEE)),
+            })
+        );
+        assert_eq!(c.fee_of(token), FAKE_FEE);
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+
+        // The fee changes after a lost answer: the resend keeps fee 10 and gets BadFee, which
+        // proves nothing then. The record waits and the stored fee stays.
+        let id = c.lost_withdrawal(alice(), token, 1_000);
+        fake.set_fee(25);
+        let calls = fake.received().len();
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
+        let resent = fake.received()[calls..].to_vec();
+        assert_eq!(resent.len(), 1);
+        match &resent[0].arg {
+            ReceivedArg::Transfer(arg) => assert_eq!(arg.fee, Some(Nat::from(FAKE_FEE))),
+            other => panic!("not a withdrawal: {other:?}"),
+        }
+        assert_eq!(c.fee_of(token), FAKE_FEE);
+        // The fee goes back: the next resend gets Duplicate, and it is paid once.
+        fake.set_fee(FAKE_FEE);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.wallet(token, alice()), 2_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 2 * (1_000 + FAKE_FEE));
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_10_absurd_fees_from_icrc1_fee_never_trap_and_stay_in_their_token() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        let bad_fee = || {
+            fake.fail_next(
+                Method::Transfer,
+                TransferFromError::BadFee {
+                    expected_fee: Nat::from(FAKE_FEE),
+                },
+                1,
+            )
+        };
+        let fee_changed = |old_fee: u128, new_fee: Option<u128>| -> withdraw::Response {
+            Err(WithdrawError::FeeChanged {
+                old_fee: Nat::from(old_fee),
+                new_fee: new_fee.map(Nat::from),
+            })
+        };
+
+        // A fee beyond 128 bits is not stored.
+        fake.set_answer(Query::Fee, Some(beyond_128_bits()));
+        bad_fee();
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            fee_changed(FAKE_FEE, None)
+        );
+        assert_eq!(c.fee_of(token), FAKE_FEE);
+
+        // Zero is stored. The ledger refuses fee 0 with BadFee, and its true fee heals it.
+        fake.set_answer(Query::Fee, Some(Nat::from(0u8)));
+        bad_fee();
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            fee_changed(FAKE_FEE, Some(0))
+        );
+        assert_eq!(c.fee_of(token), 0);
+        fake.set_answer(Query::Fee, None);
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            fee_changed(0, Some(FAKE_FEE))
+        );
+        assert_eq!(c.fee_of(token), FAKE_FEE);
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+
+        // u128::MAX is stored. Then `amount + fee` cannot fit, so every withdrawal of the
+        // token is refused before any call, and no BadFee can come to heal it. Its deposits
+        // carry no fee and go on; every other token keeps its fee.
+        fake.set_answer(Query::Fee, Some(Nat::from(u128::MAX)));
+        bad_fee();
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            fee_changed(FAKE_FEE, Some(u128::MAX))
+        );
+        assert_eq!(c.fee_of(token), u128::MAX);
+        fake.set_answer(Query::Fee, None);
+        let calls = fake.received().len();
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::Rejected(CommonError::AmountTooLarge))
+        );
+        assert_eq!(fake.received().len(), calls);
+        c.deposit_ok(token, bob(), 1_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+        assert_eq!(c.fee_of(c.fake_other), FAKE_FEE);
+        assert_eq!(c.fee_of(c.icrc), REAL_FEE);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_11_a_ledger_that_refuses_every_time() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let refusals = [
+            (TransferFromError::TooOld, TransferError::TooOld),
+            (
+                TransferFromError::CreatedInFuture { ledger_time: 5 },
+                TransferError::CreatedInFuture { ledger_time: 5 },
+            ),
+        ];
+        // A first call is sent once more with a new time, then fails, on either kind.
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            for (error, as_transfer) in refusals.clone() {
+                let calls = fake.received().len();
+                fake.fail_next(Method::Transfer, error.clone(), 2);
+                fake.fail_next(Method::TransferFrom, error.clone(), 2);
+                assert_eq!(
+                    c.withdraw(alice(), token, 1_000, None),
+                    Err(WithdrawError::WithdrawFailed(as_transfer))
+                );
+                assert_eq!(
+                    c.deposit(bob(), token, 1_000),
+                    Err(DepositError::DepositFailed(error))
+                );
+                assert_eq!(fake.received().len(), calls + 4);
+            }
+            assert_eq!(c.balance(alice(), token), 100_000);
+        }
+
+        // After a lost answer on a DFINITY ledger, TooOld goes Stuck at once.
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        let too_old = c.lost_withdrawal(alice(), token, 1_000);
+        fake.fail_next(Method::Transfer, TransferFromError::TooOld, 1);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(too_old), Open::Stuck);
+        // CreatedInFuture waits until the ledger's duplicate window has passed, then Stuck.
+        let future = c.lost_withdrawal(alice(), token, 1_000);
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::CreatedInFuture { ledger_time: 5 },
+            3,
+        );
+        c.run_settle_timer();
+        c.run_settle_timer();
+        assert_eq!(c.status_of(future), Open::Pending);
+        c.advance(DAY_SECONDS);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(future), Open::Stuck);
+        let calls = fake.received().len();
+        c.run_settle_timer();
+        assert_eq!(fake.received().len(), calls);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_12_a_ledger_unavailable_for_a_day_leaves_stuck_transfers_an_upgrade_resolves() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        // One withdrawal executed, at the block after this mint, and its answer was lost.
+        let mark = fake.mint(sub(user(9), 9), 1);
+        let executed = c.lost_withdrawal(alice(), token, 1_000);
+        let block = mark + Nat::from(1u8);
+        // The ledger refused another, and that answer was lost: nothing moved.
+        fake.fail_next(Method::Transfer, generic_error(), 1);
+        let refused = c.lost_withdrawal(alice(), token, 2_000);
+
+        // Unavailable at every resend: both wait, sent again every settle interval.
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::TemporarilyUnavailable,
+            20,
+        );
+        for _ in 0..3 {
+            let calls = fake.received().len();
+            c.run_settle_timer();
+            assert_eq!(fake.received().len(), calls + 2);
+            assert_eq!(c.status_of(executed), Open::Pending);
+            assert_eq!(c.status_of(refused), Open::Pending);
+        }
+        // Past the duplicate window the DEX cannot find out any more: Stuck.
+        c.advance(DAY_SECONDS);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(executed), Open::Stuck);
+        assert_eq!(c.status_of(refused), Open::Stuck);
+
+        // The SNS checked the ledger; an upgrade settles each its own way.
+        let start = c.event_count();
+        c.dex.propose_upgrade(&resolving_args(vec![
+            TransferResolution {
+                transfer_id: executed,
+                executed: true,
+                block_index: Some(block),
+            },
+            TransferResolution {
+                transfer_id: refused,
+                executed: false,
+                block_index: None,
+            },
+        ]));
+        assert!(c.transfers().is_empty());
+        assert_eq!(c.wallet(token, alice()), 1_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+        let resolved = c
+            .kinds_since(start)
+            .into_iter()
+            .filter(|kind| matches!(kind, EventKind::TransferResolved { .. }))
+            .count();
+        assert_eq!(resolved, 2);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_13_a_one_megabyte_error_message_is_cut_and_the_heap_stays_flat() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        let long = || TransferFromError::GenericError {
+            error_code: Nat::from(7u8),
+            message: "x".repeat(1 << 20),
+        };
+
+        // A first answer: the caller gets the ledger's error with its message cut.
+        fake.fail_next(Method::Transfer, long(), 1);
+        match c.withdraw(alice(), token, 1_000, None) {
+            Err(WithdrawError::WithdrawFailed(TransferError::GenericError {
+                error_code,
+                message,
+            })) => {
+                assert_eq!(error_code, Nat::from(7u8));
+                assert!(message.len() <= ERROR_TEXT_BYTES, "{}", message.len());
+            }
+            other => panic!("not the ledger's error: {other:?}"),
+        }
+        assert_eq!(c.balance(alice(), token), 100_000);
+
+        // After a lost answer: the record keeps the text, cut, and the heap keeps nothing.
+        let id = c.lost_withdrawal(alice(), token, 1_000);
+        let heap: Vec<u128> = (0..5)
+            .map(|_| {
+                fake.fail_next(Method::Transfer, long(), 1);
+                c.run_settle_timer();
+                let error = c.transfer(id).unwrap().last_error.unwrap();
+                assert!(error.len() <= ERROR_TEXT_BYTES, "{}", error.len());
+                c.heap_bytes()
+            })
+            .collect();
+        assert!(heap[4].saturating_sub(heap[0]) < 1 << 20, "{heap:?}");
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.wallet(token, alice()), 1_000);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 14. The DEX pauses only the token whose withdrawal was refused for lack of funds, on
+/// either kind of ledger: the switches and every other token keep running, and only the SNS
+/// unpauses it.
+#[test]
+fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_that_token() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let short = TransferFromError::InsufficientFunds {
+            balance: Nat::from(3u8),
+        };
+        for (token, other) in [(c.fake, c.fake_other), (c.fake_other, c.fake)] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            let start = c.event_count();
+            fake.fail_next(Method::Transfer, short.clone(), 1);
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::WithdrawFailed(
+                    TransferError::InsufficientFunds {
+                        balance: Nat::from(3u8)
+                    }
+                ))
+            );
+            assert_eq!(c.balance(alice(), token), 100_000);
+            assert_paused_alone_by_the_dex(c, start, token);
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(CommonError::TokenPaused {
+                    token: token.ledger
+                }))
+            );
+            // The other tokens keep working.
+            c.deposit_ok(other, bob(), 10_000);
+            CustodyEnv::completed_block(&c.withdraw(bob(), other, 1_000, None));
+            c.deposit_ok(c.icrc, bob(), 100_000);
+            CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, 1_000, None));
+            c.pause_token(token, false);
+        }
+
+        // After a lost answer on a DFINITY ledger InsufficientFunds proves that no attempt
+        // ran: the same.
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        fake.fail_next(Method::Transfer, generic_error(), 1);
+        let id = c.lost_withdrawal(alice(), token, 2_000);
+        fake.fail_next(Method::Transfer, short, 1);
+        let start = c.event_count();
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.balance(alice(), token), 100_000);
+        assert_paused_alone_by_the_dex(c, start, token);
+        c.pause_token(token, false);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 14 across tokens: one token's withdrawal is refused for lack of funds and only that
+/// token pauses. Its withdrawal sent before the pause still settles, the other tokens keep
+/// working, and once the SNS unpauses the token it works again.
+#[test]
+fn hardening_9_a_short_token_pauses_alone_and_its_sent_withdrawal_still_settles() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        let wallet = c.wallet(token, alice());
+        // Sent before the pause: the ledger executed it and its answer was lost.
+        let sent = c.lost_withdrawal(alice(), token, 2_000);
+        assert_eq!(c.status_of(sent), Open::Pending);
+
+        let start = c.event_count();
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::InsufficientFunds {
+                balance: Nat::from(3u8),
+            },
+            1,
+        );
+        assert!(matches!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::WithdrawFailed(
+                TransferError::InsufficientFunds { .. }
+            ))
+        ));
+        assert_paused_alone_by_the_dex(c, start, token);
+        let paused = CommonError::TokenPaused {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::Rejected(paused.clone()))
+        );
+        assert_eq!(
+            c.deposit(alice(), token, 1_000),
+            Err(DepositError::Rejected(paused))
+        );
+
+        // The pause does not stop what was sent before it: the next settle run sends the
+        // same call again, learns that it executed, and closes it.
+        c.run_settle_timer();
+        assert_eq!(c.transfer(sent), None);
+        assert_eq!(c.wallet(token, alice()), wallet + 2_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 2_000 - FAKE_FEE);
+
+        // A withdrawal and a deposit of each other token still work.
+        for other in [c.fake_other, c.icrc] {
+            c.deposit_ok(other, bob(), 100_000);
+            let wallet = c.wallet(other, bob());
+            CustodyEnv::completed_block(&c.withdraw(bob(), other, 1_000, None));
+            assert_eq!(c.wallet(other, bob()), wallet + 1_000);
+        }
+
+        c.pause_token(token, false);
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_15_a_deposit_refused_for_funds_after_a_lost_answer_closes_uncredited() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.ready_to_deposit(token, alice(), 1_000);
+            c.ready_to_deposit(token, bob(), 1_000);
+            // Both deposits ran, and their answers were lost.
+            let first = c.lost_deposit(alice(), token, 1_000);
+            let second = c.lost_deposit(bob(), token, 1_000);
+            fake.fail_next(
+                Method::TransferFrom,
+                TransferFromError::InsufficientFunds {
+                    balance: Nat::from(0u8),
+                },
+                1,
+            );
+            fake.fail_next(
+                Method::TransferFrom,
+                TransferFromError::InsufficientAllowance {
+                    allowance: Nat::from(0u8),
+                },
+                1,
+            );
+            match token.kind {
+                LedgerKind::Dfinity => {
+                    // A DFINITY ledger checks duplicates first, so these answers prove that no
+                    // attempt ran: both close uncredited. This ledger lied, and only the two
+                    // payers lose: the DEX holds their tokens without books for them.
+                    c.run_settle_timer();
+                    assert!(c.transfers().is_empty());
+                    assert_eq!(c.balance(alice(), token), 0);
+                    assert_eq!(c.balance(bob(), token), 0);
+                    let numbers = c.solvency(token);
+                    assert_eq!(numbers.held, numbers.books + 2_000);
+                    c.skip_solvency(token);
+                }
+                LedgerKind::Other => settles_once_or_sticks(c, token, &[first, second]),
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 17, the part the DEX holds today: the ledger's code changes (its new code starts with
+/// empty books, so the DEX's tokens there are gone) and the token is paused alone. Spotting a
+/// changed module or new controllers is the check tool's work.
+#[test]
+fn row_17_a_ledger_whose_code_changed_is_paused_alone() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        c.deposit_ok(token, alice(), 100_000);
+        c.replace_ledger_code(token);
+        assert_eq!(c.dex_wallet(token), 0);
+
+        c.pause_token(token, true);
+        let paused = CommonError::TokenPaused {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::Rejected(paused.clone()))
+        );
+        assert_eq!(
+            c.deposit(alice(), token, 1_000),
+            Err(DepositError::Rejected(paused))
+        );
+        assert_eq!(c.balance(alice(), token), 100_000);
+        assert!(!c.dex.config().paused.withdrawals);
+        c.deposit_ok(c.fake_other, bob(), 1_000);
+        CustodyEnv::completed_block(&c.withdraw(bob(), c.fake_other, 500, None));
+        c.skip_solvency(token);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_18_a_ledger_that_calls_back_into_the_dex_cannot_spend_twice() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        // The ledger's own account, which only the ledger controls.
+        let attacker = Account {
+            owner: token.ledger,
+            subaccount: None,
+        };
+        fake.mint(attacker, 100_000);
+        fake.set_allowance(attacker, c.dex_account(), 1_000_000);
+        let deposit = OutgoingCall::new(
+            c.dex_id(),
+            "deposit",
+            CustodyEnv::deposit_args(token, 10_000, attacker),
+        );
+        let everything = 10_000 - FAKE_FEE;
+        let withdraw = OutgoingCall::new(
+            c.dex_id(),
+            "withdraw",
+            CustodyEnv::withdraw_args(token, everything, attacker, None),
+        );
+        let deposited = |reply: Vec<u8>| {
+            let reply: deposit::Response = CustodyEnv::decode(&reply);
+            assert!(reply.is_ok(), "{reply:?}");
+        };
+        let refused = WithdrawError::InsufficientDexBalance {
+            token: token.ledger,
+            balance: Nat::from(0u8),
+            required: Nat::from(10_000u32),
+        };
+        deposited(fake.call_as_ledger(deposit.clone()).unwrap());
+        assert_eq!(c.balance(attacker, token), 10_000);
+
+        // Withdraw everything, and while the DEX waits, the same again: the debit was
+        // committed before the ledger call, so the second sees nothing left.
+        fake.misbehave_next(Method::Transfer, Misbehaviour::Reenter(withdraw.clone()), 1);
+        let reply: withdraw::Response =
+            CustodyEnv::decode(&fake.call_as_ledger(withdraw.clone()).unwrap());
+        CustodyEnv::completed_block(&reply);
+        let reentered: withdraw::Response =
+            CustodyEnv::decode(fake.reentries()[0].as_ref().unwrap());
+        assert_eq!(reentered, Err(refused.clone()));
+        assert_eq!(c.balance(attacker, token), 0);
+
+        // Deposit, and while the DEX waits, withdraw it: a deposit is credited only after its
+        // answer, so the withdrawal sees nothing.
+        fake.misbehave_next(
+            Method::TransferFrom,
+            Misbehaviour::Reenter(withdraw.clone()),
+            1,
+        );
+        deposited(fake.call_as_ledger(deposit.clone()).unwrap());
+        let reentered: withdraw::Response =
+            CustodyEnv::decode(fake.reentries()[1].as_ref().unwrap());
+        assert_eq!(reentered, Err(refused));
+        assert_eq!(c.balance(attacker, token), 10_000);
+
+        // Deposit, and while the DEX waits, deposit again: two deposits, each credited once.
+        fake.misbehave_next(
+            Method::TransferFrom,
+            Misbehaviour::Reenter(deposit.clone()),
+            1,
+        );
+        deposited(fake.call_as_ledger(deposit.clone()).unwrap());
+        deposited(fake.reentries()[2].clone().unwrap());
+        assert_eq!(c.balance(attacker, token), 30_000);
+
+        // Withdraw, and while the DEX waits, deposit: both count once.
+        fake.misbehave_next(Method::Transfer, Misbehaviour::Reenter(deposit), 1);
+        let reply: withdraw::Response = CustodyEnv::decode(&fake.call_as_ledger(withdraw).unwrap());
+        CustodyEnv::completed_block(&reply);
+        deposited(fake.reentries()[3].clone().unwrap());
+        assert_eq!(c.balance(attacker, token), 30_000);
+        assert_eq!(
+            c.wallet(token, attacker),
+            100_000 - 5 * (10_000 + FAKE_FEE) + 2 * everything
+        );
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_19_a_stopped_ledger_rejects_the_call() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            c.deposit_ok(token, alice(), 100_000);
+            c.ready_to_deposit(token, bob(), 1_000);
+            let lost = c.lost_withdrawal(alice(), token, 1_000);
+            c.stop_ledger(token);
+            let withdrawal = c.withdraw(alice(), token, 2_000, None);
+            let deposit = c.deposit(bob(), token, 1_000);
+            match token.kind {
+                LedgerKind::Dfinity => {
+                    assert!(
+                        matches!(withdrawal, Err(WithdrawError::LedgerCallFailed { .. })),
+                        "{withdrawal:?}"
+                    );
+                    assert!(
+                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
+                        "{deposit:?}"
+                    );
+                    assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+                    // The lost answer's resends are rejected too: it waits.
+                    c.run_settle_timer();
+                    assert_eq!(c.status_of(lost), Open::Pending);
+                    c.start_ledger(token);
+                    c.run_settle_timer();
+                    assert_eq!(c.transfer(lost), None);
+                    assert_eq!(c.wallet(token, alice()), 1_000);
+                }
+                LedgerKind::Other => {
+                    let withdrawal = CustodyEnv::pending_withdrawal(withdrawal);
+                    let deposit = CustodyEnv::pending_deposit(deposit);
+                    for id in [lost, withdrawal, deposit] {
+                        assert_eq!(c.status_of(id), Open::Stuck);
+                    }
+                    c.start_ledger(token);
+                    settles_once_or_sticks(c, token, &[lost, withdrawal, deposit]);
+                }
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_20_a_fake_withdrawal_hurts_only_its_recipient() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            let fake = c.fake_ledger(token);
+            c.deposit_ok(token, alice(), 100_000);
+            fake.misbehave_next(Method::Transfer, Misbehaviour::FakeOk(Nat::from(5u8)), 1);
+            assert_eq!(
+                CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, Some(bob()))),
+                Nat::from(5u8)
+            );
+            // Booked as paid; bob got nothing, and the DEX still holds the tokens.
+            assert_eq!(c.wallet(token, bob()), 0);
+            assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+            let numbers = c.solvency(token);
+            assert_eq!(numbers.held, numbers.books + 1_000 + FAKE_FEE);
+            c.skip_solvency(token);
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_23_open_transfers_of_one_token_make_only_that_token_busy() {
+    let limits = Limits {
+        max_open_transfers_per_token: 3,
+        ..default_limits()
+    };
+    with_custody_limits(Some(limits), |c| {
+        c.bystander_deposits();
+        for token in [c.fake, c.fake_other] {
+            c.deposit_ok(token, alice(), 100_000);
+            let ids: Vec<u64> = (0..3)
+                .map(|_| c.lost_withdrawal(alice(), token, 1_000))
+                .collect();
+            let busy = CommonError::TokenBusy {
+                token: token.ledger,
+            };
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(busy.clone()))
+            );
+            assert_eq!(
+                c.deposit(bob(), token, 1_000),
+                Err(DepositError::Rejected(busy.clone()))
+            );
+            // Every other token works.
+            c.deposit_ok(c.icrc, bob(), 100_000);
+            CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, 1_000, None));
+
+            settles_once_or_sticks(c, token, &ids);
+            match token.kind {
+                // The settle timer closed them: the token is free again.
+                LedgerKind::Dfinity => {
+                    CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+                }
+                // Stuck transfers stay open until an SNS upgrade resolves them.
+                LedgerKind::Other => assert_eq!(
+                    c.withdraw(alice(), token, 1_000, None),
+                    Err(WithdrawError::Rejected(busy))
+                ),
+            }
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_24_huge_balance_and_allowance_answers_change_nothing() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        fake.set_answer(Query::BalanceOf, Some(beyond_128_bits()));
+        fake.set_answer(Query::Allowance, Some(beyond_128_bits()));
+
+        // The DEX never asks these for money: deposits and withdrawals go on as before.
+        c.ready_to_deposit(token, alice(), 10_000);
+        let reply = c.deposit(alice(), token, 10_000);
+        assert!(reply.is_ok(), "{reply:?}");
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+        let lost = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(lost), None);
+        assert_eq!(c.balance(alice(), token), 10_000 - 2 * (1_000 + FAKE_FEE));
+
+        // The lies end before the checks read the DEX's ledger balance.
+        fake.set_answer(Query::BalanceOf, None);
+        fake.set_answer(Query::Allowance, None);
+        assert_eq!(c.wallet(token, alice()), 2_000);
+        c.assert_bystander_unharmed();
+    });
+}

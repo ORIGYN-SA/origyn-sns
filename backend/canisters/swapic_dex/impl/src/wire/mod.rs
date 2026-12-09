@@ -2,17 +2,20 @@
 //! a domain value once, at the endpoint, with a typed error; stored values become views here.
 
 mod events;
+mod results;
 
 use alloy_primitives::U256;
 use candid::{Int, Nat};
 use swapic_dex_api_canister as api;
+use swapic_dex_core::journal::Purpose;
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{
     Account, AccountError, BuildVersion, Fee, FeeTier, LedgerKind, Limits, PauseState, PauseSwitch,
     PoolKey, TickSpacing,
 };
 
-pub use events::event_kind_view;
+pub use events::{event_kind_view, hop_results};
+pub use results::route_error;
 
 /// `value` as a candid `nat`.
 pub fn nat_from_u128(value: u128) -> Nat {
@@ -93,6 +96,19 @@ pub fn pause_switch_from_wire(switch: api::PauseSwitch) -> PauseSwitch {
         api::PauseSwitch::RemoveLiquidity => PauseSwitch::RemoveLiquidity,
         api::PauseSwitch::Deposits => PauseSwitch::Deposits,
         api::PauseSwitch::Withdrawals => PauseSwitch::Withdrawals,
+    }
+}
+
+pub fn purpose_to_wire(purpose: Purpose) -> api::TransferPurpose {
+    match purpose {
+        Purpose::Deposit => api::TransferPurpose::Deposit,
+        Purpose::Withdraw => api::TransferPurpose::Withdraw,
+        Purpose::Swap => api::TransferPurpose::Swap,
+        Purpose::AddLiquidity => api::TransferPurpose::AddLiquidity,
+        Purpose::RemoveLiquidity => api::TransferPurpose::RemoveLiquidity,
+        Purpose::CollectFees => api::TransferPurpose::CollectFees,
+        Purpose::Refund => api::TransferPurpose::Refund,
+        Purpose::ProtocolFees => api::TransferPurpose::ProtocolFees,
     }
 }
 

@@ -27,8 +27,8 @@ pub struct TokenInfo {
     pub symbol: String,
     #[n(2)]
     pub decimals: u8,
-    /// The ledger fee, cached. It changes only after a push is refused with BadFee and the
-    /// canister reads the ledger's fee again.
+    /// The ledger fee, cached. It changes only after a withdrawal is refused with BadFee and
+    /// the canister reads the ledger's fee again.
     #[cbor(n(3), with = "cbor::uint128")]
     pub fee: u128,
     #[n(4)]

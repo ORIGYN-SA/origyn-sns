@@ -162,28 +162,30 @@ fn transfer(i: usize) -> TransferRecord {
         id: TransferId(at(U64, i)),
         token: TokenId(at(U32, i)),
         kind: if i.is_multiple_of(2) {
-            TransferKind::Pull { from: account }
+            TransferKind::Deposit { from: account }
         } else {
-            TransferKind::Push { to: account }
+            TransferKind::Withdrawal { to: account }
         },
         owner: if i.is_multiple_of(3) {
             Owner::Protocol
         } else {
             Owner::Account(account)
         },
-        gross: at(U128, i),
         amount: at(U128, 3 - i.min(3)),
         fee: (i % 2 == 1).then(|| at(U128, i)),
         memo: [i as u8; 16],
         created_at_time: at(U64, i),
-        purpose: match i % 6 {
+        purpose: match i % 8 {
             0 => Purpose::Deposit,
-            1 => Purpose::Funding(EventId(at(U64, i))),
-            2 => Purpose::Withdraw,
-            3 => Purpose::Payout(EventId(1)),
-            4 => Purpose::Refund(EventId(u64::MAX)),
+            1 => Purpose::Withdraw,
+            2 => Purpose::Swap,
+            3 => Purpose::AddLiquidity,
+            4 => Purpose::RemoveLiquidity,
+            5 => Purpose::CollectFees,
+            6 => Purpose::Refund,
             _ => Purpose::ProtocolFees,
         },
+        event: EventId(at(U64, i)),
         state: match i % 3 {
             0 => TransferState::InFlight { since: at(U64, i) },
             1 => TransferState::Unknown { since: 1 },

@@ -10,17 +10,17 @@ use candid::Principal;
 
 use super::{diff, ReplayError, StateDiff};
 use crate::events::{
-    Delivery, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved, RefundReason,
-    Source, Swapped,
+    Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
+    RefundReason, Source, Swapped,
 };
 use crate::ops::{
     self, AddLiquidityArgs, AddRequest, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
-    Destination, FundingFailure, LiquidityAmounts, LiquidityFailure, OpenPositionArgs, Pulled,
+    DepositFailure, Destination, LiquidityAmounts, LiquidityFailure, OpenPositionArgs,
     RemoveLiquidityArgs, SwapArgs, SwapFailure,
 };
 use crate::route::{self, PathKey, RouteError, RouteRequest, SwapMode};
 use crate::store::{apply, ApplyError, Changes, MemStore, Overlay, Store};
-use crate::types::{Account, EventId, PoolId, TokenId};
+use crate::types::{Account, EventId, PoolId, PoolState, TokenId};
 
 /// Why the recorded intent of an event no longer runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub enum RerunFailure {
     CreatePool(CreatePoolFailure),
     Liquidity(LiquidityFailure),
     Swap(SwapFailure),
-    Funding(FundingFailure),
+    Deposit(DepositFailure),
     /// The re-run's changes do not apply to the state before the event.
     Apply(ApplyError),
 }
@@ -69,9 +69,9 @@ pub(crate) struct Rerun {
 
 /// Re-runs every engine event of `events` (the whole log, from event 0) against the state
 /// rebuilt just before it: `PoolCreated`, `Swapped`, `LiquidityAdded`, `LiquidityRemoved`,
-/// `FeesCollected`, `TransferSettled` of a deposit, and `FundingRefunded`. Every other event's
-/// recorded changes are applied as recorded. Errors only when the recorded changes
-/// themselves do not apply.
+/// `FeesCollected`, `Deposited`, `TransferSettled` of a deposit, and `DepositRefunded`. Every
+/// other event's recorded changes are applied as recorded. Errors only when the recorded
+/// changes themselves do not apply.
 pub fn rerun(events: &[Event]) -> Result<RerunReport, ReplayError> {
     rerun_with(events, &mut |_, _| {})
 }
@@ -163,43 +163,55 @@ fn execute(store: &MemStore, event: &Event, id: EventId) -> Option<Result<Rerun,
         EventKind::LiquidityAdded(added) => liquidity_added(&mut ov, added, commit),
         EventKind::LiquidityRemoved(removed) => liquidity_removed(&mut ov, removed, commit),
         EventKind::FeesCollected(collected) => fees_collected(&mut ov, collected, commit),
+        EventKind::Deposited {
+            token,
+            from,
+            amount,
+            memo,
+            block_index,
+        } => {
+            let deposit = DepositReceipt {
+                token: *token,
+                from: *from,
+                amount: *amount,
+                memo: *memo,
+                block_index: *block_index,
+            };
+            ops::deposit(&mut ov, &deposit).map_err(RerunFailure::Deposit)
+        }
         EventKind::TransferSettled {
             transfer,
             block_index,
             duplicate,
         } => {
-            // Settled pushes only close their record; only pulls go through the engine.
+            // A settled withdrawal only closes its record; a deposit goes through the engine.
             if store
                 .transfer(*transfer)
-                .is_none_or(|record| record.is_push())
+                .is_none_or(|record| record.is_withdrawal())
             {
                 return None;
             }
-            ops::credit(&mut ov, *transfer, *block_index, *duplicate)
-                .map(|credited| credited.kind())
-                .map_err(RerunFailure::Funding)
+            ops::settle_deposit(&mut ov, *transfer, *block_index, *duplicate, commit)
+                .map(|settled| settled.kind())
+                .map_err(RerunFailure::Deposit)
         }
-        EventKind::FundingRefunded {
-            pull_event,
-            funding_of,
+        EventKind::DepositRefunded {
+            purpose,
             reason,
-            refunds,
-        } => {
-            let credited = match reason {
-                RefundReason::LateSettle { .. } => Vec::new(),
-                _ => refunds.iter().map(pulled).collect(),
-            };
-            ops::refund_funding(
-                &mut ov,
-                *pull_event,
-                *funding_of,
-                reason.clone(),
-                &credited,
-                commit,
-            )
-            .map(|refund| refund.kind())
-            .map_err(RerunFailure::Funding)
+            deposits,
+            ..
+        } => match *reason {
+            // A late deposit's refund is rebuilt from its journal record alone.
+            RefundReason::LateSettle {
+                transfer,
+                block_index,
+                duplicate,
+            } => ops::settle_deposit(&mut ov, transfer, block_index, duplicate, commit)
+                .map(|settled| settled.kind()),
+            _ => ops::refund_deposits(&mut ov, *purpose, reason.clone(), deposits, commit)
+                .map(|refund| refund.kind()),
         }
+        .map_err(RerunFailure::Deposit),
         _ => return None,
     };
     Some(kind.map(|kind| Rerun {
@@ -287,35 +299,15 @@ fn swap<S: Store>(
         },
         limit: swapped.amount_limit,
         deadline: None,
+        deposit: swapped.deposit,
     };
     ops::swap(ov, &route, &args, commit)
         .map(|payload| EventKind::Swapped(Box::new(payload)))
         .map_err(RerunFailure::Swap)
 }
 
-/// What a delivery handed over, and to whom.
-fn pulled(delivery: &Delivery) -> Pulled {
-    match *delivery {
-        Delivery::DexBalance {
-            account,
-            token,
-            amount,
-        } => Pulled {
-            account,
-            token,
-            amount,
-        },
-        Delivery::Wallet {
-            to, token, gross, ..
-        } => Pulled {
-            account: to,
-            token,
-            amount: gross,
-        },
-    }
-}
-
-/// The amount of `token` that left the books in `deliveries`.
+/// The amount of `token` that left the books in `deliveries`: a credit in full, a
+/// withdrawal's amount with its fee.
 fn delivered(deliveries: &[Delivery], token: TokenId) -> u128 {
     deliveries
         .iter()
@@ -326,11 +318,24 @@ fn delivered(deliveries: &[Delivery], token: TokenId) -> u128 {
                 ..
             } if sent == token => amount,
             Delivery::Wallet {
-                token: sent, gross, ..
-            } if sent == token => gross,
+                token: sent,
+                amount,
+                fee,
+                ..
+            } if sent == token => amount.saturating_add(fee),
             _ => 0,
         })
         .fold(0, u128::saturating_add)
+}
+
+/// The recorded wallet deposits of an add, per pool token.
+fn deposit_pair(deposits: &[DepositReceipt], pool: &PoolState) -> [Option<DepositReceipt>; 2] {
+    [pool.token0, pool.token1].map(|token| {
+        deposits
+            .iter()
+            .find(|deposit| deposit.token == token)
+            .copied()
+    })
 }
 
 /// A recorded add. A wallet add records what went back, so its desired amounts are known
@@ -354,6 +359,7 @@ fn liquidity_added<S: Store>(
         amount0_min: added.minimums.amount0,
         amount1_min: added.minimums.amount1,
     };
+    let deposits = deposit_pair(&added.deposits, &pool);
     let open = OpenPositionArgs {
         owner: added.owner,
         source: added.source,
@@ -362,6 +368,7 @@ fn liquidity_added<S: Store>(
         tick_upper: added.tick_upper,
         amounts,
         deadline: None,
+        deposits,
     };
     let add = AddLiquidityArgs {
         from: added.from,
@@ -369,6 +376,7 @@ fn liquidity_added<S: Store>(
         position: added.position,
         amounts,
         deadline: None,
+        deposits,
     };
     let liquidity = added.liquidity_added;
     let result = match (added.source, added.opened) {

@@ -1,13 +1,18 @@
 use bity_ic_types::BuildVersion;
-use candid::Nat;
+use candid::{Nat, Principal};
 use ic_management_canister_types::{CanisterInstallMode, CanisterStatusType};
+use icrc_ledger_types::icrc1::account::Account;
 use swapic_dex_api_canister::{Args, ConfigView, TransferResolution, UpgradeArgs};
 use swapic_dex_core::events::{self, EventKind};
 use swapic_dex_core::types::BuildVersion as StoredVersion;
 
 use crate::swapic_dex_suite::invariants::download_event_log;
+use crate::swapic_dex_suite::setup::custody::{
+    alice, bob, sub, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
+};
+use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::{
-    init_args, upgrade_args, wasm_hash, with_installed_dex, DexEnv,
+    init_args, resolving_args, upgrade_args, wasm_hash, with_installed_dex, DexEnv,
 };
 
 #[test]
@@ -135,5 +140,182 @@ fn hardening_49_an_upgrade_over_a_layout_the_code_does_not_know_fails_and_the_ol
         // state is the one the install left.
         assert_eq!(env.replace_config_bytes(installed), later);
         assert_unchanged(env, &config, &events);
+    });
+}
+
+// Upgrades with open transfers.
+
+/// Open transfer counts with the tokens that have none left out.
+fn open_counts(c: &CustodyEnv) -> Vec<(Principal, u32)> {
+    let mut open = c.custody().open;
+    open.retain(|(_, count)| *count > 0);
+    open.sort();
+    open
+}
+
+#[test]
+fn finding_14_upgrade_completes_while_ledger_holds_reply() {
+    with_custody(|c| {
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        let start = c.event_count();
+
+        // The ledger executes a withdrawal and holds its reply.
+        fake.hold_next(1);
+        let call = c.submit_withdraw(alice(), token, 1_000, Some(bob()));
+        c.rounds(5);
+        assert!(!c.finished(&call));
+        assert_eq!(c.wallet(token, bob()), 1_000);
+
+        // Root stops the DEX for the upgrade; the stop waits for the held call.
+        let version = BuildVersion::new(0, 2, 0);
+        c.dex.propose_upgrade_and_return(&upgrade_args(version));
+        c.rounds(5);
+        assert_eq!(c.dex.status(), CanisterStatusType::Stopping);
+
+        // The bounded wait ends the call; the DEX stops, and root installs and starts it.
+        c.dex.await_root(TIMEOUT_SECONDS as u32 + 30);
+        assert_eq!(c.dex.module_hash(), Some(wasm_hash()));
+        assert_eq!(c.dex.config().version, version);
+        assert!(c
+            .kinds_since(start)
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Upgraded { .. })));
+        let id = CustodyEnv::pending_withdrawal(c.outcome(call));
+        assert_eq!(c.status_of(id), Open::Pending);
+
+        // The late reply goes nowhere; the new code's settle timer sends the identical call
+        // again, and Duplicate settles it once.
+        fake.release();
+        c.rounds(5);
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.wallet(token, bob()), 1_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+        let sent = fake.received_through(Method::Transfer);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].arg, sent[1].arg);
+    });
+}
+
+#[test]
+fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
+    with_custody(|c| {
+        let token = c.fake;
+        let dave = Account {
+            owner: user(4),
+            subaccount: None,
+        };
+        c.deposit_ok(token, alice(), 100_000);
+        let withdrawal = c.lost_withdrawal(alice(), token, 1_000);
+        c.ready_to_deposit(token, bob(), 2_000);
+        let deposit = c.lost_deposit(bob(), token, 2_000);
+        // A deposit whose callback trapped after the ledger took it: only its waiting entry
+        // is left.
+        c.ready_to_deposit(token, dave, 3_000);
+        c.trap_after_next_ledger_call();
+        let call = c.submit_deposit(dave, token, 3_000);
+        assert!(c.raw_outcome(call).is_err());
+        // A Stuck withdrawal of another token stays open across the upgrade.
+        c.deposit_ok(c.fake_other, alice(), 100_000);
+        let stuck = c.lost_withdrawal(alice(), c.fake_other, 1_000);
+        let before = c.custody();
+        assert_eq!(before.waiting.len(), 1);
+
+        c.dex
+            .propose_upgrade(&upgrade_args(BuildVersion::new(0, 2, 0)));
+
+        // The new code counted the open transfers again and scheduled its timer.
+        assert_eq!(c.dex.config().version, BuildVersion::new(0, 2, 0));
+        let after = c.custody();
+        assert!(after.timer_at.is_some());
+        assert_eq!(after.waiting, before.waiting);
+        let mut expected = vec![(token.ledger, 3), (c.fake_other.ledger, 1)];
+        expected.sort();
+        assert_eq!(open_counts(c), expected);
+
+        // Every transfer started before the upgrade settles once.
+        c.advance(TIMEOUT_SECONDS);
+        c.run_settle_timer();
+        c.run_settle_timer();
+        assert_eq!(c.transfer(withdrawal), None);
+        assert_eq!(c.transfer(deposit), None);
+        assert!(c.custody().waiting.is_empty());
+        assert_eq!(c.wallet(token, alice()), 1_000);
+        assert_eq!(c.balance(bob(), token), 2_000);
+        assert_eq!(c.balance(dave, token), 3_000);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
+        assert_eq!(open_counts(c), vec![(c.fake_other.ledger, 1)]);
+    });
+}
+
+#[test]
+fn an_upgrade_that_resolves_a_pending_transfer_fails_and_the_transfer_still_settles() {
+    with_custody(|c| {
+        let token = c.fake;
+        c.deposit_ok(token, alice(), 100_000);
+        let id = c.lost_withdrawal(alice(), token, 1_000);
+        let config = c.dex.config();
+        let events = download_event_log(&c.dex).blocks;
+
+        c.dex
+            .propose_upgrade(&resolving_args(vec![TransferResolution {
+                transfer_id: id,
+                executed: false,
+                block_index: None,
+            }]));
+
+        // Only a Stuck transfer can be resolved: the old code runs on, and the DEX settles
+        // the transfer itself.
+        assert_unchanged(&c.dex, &config, &events);
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.wallet(token, alice()), 1_000);
+        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+    });
+}
+
+#[test]
+fn an_upgrade_settles_an_executed_stuck_deposit_as_the_settle_timer_does() {
+    with_custody(|c| {
+        let token = c.fake_other;
+        let fake = c.fake_ledger(token);
+        c.ready_to_deposit(token, bob(), 2_000);
+        // The deposit executed at the block after this mint, and its answer was lost: on a
+        // ledger approved as other, Stuck at once.
+        let mark = fake.mint(sub(user(9), 9), 1);
+        let deposit = c.lost_deposit(bob(), token, 2_000);
+        assert_eq!(c.status_of(deposit), Open::Stuck);
+        let start = c.event_count();
+
+        c.dex
+            .propose_upgrade(&resolving_args(vec![TransferResolution {
+                transfer_id: deposit,
+                executed: true,
+                block_index: Some(mark + Nat::from(1u8)),
+            }]));
+
+        // The resolution is logged, then the deposit is credited by the same rule and with
+        // the same event as when the settle timer finds it executed.
+        assert_eq!(c.transfer(deposit), None);
+        assert_eq!(c.balance(bob(), token), 2_000);
+        let kinds = c.kinds_since(start);
+        assert!(
+            matches!(
+                kinds[..],
+                [
+                    EventKind::Upgraded { .. },
+                    EventKind::TransferResolved { executed: true, .. },
+                    EventKind::TransferSettled {
+                        duplicate: false,
+                        ..
+                    },
+                ]
+            ),
+            "{kinds:?}"
+        );
     });
 }

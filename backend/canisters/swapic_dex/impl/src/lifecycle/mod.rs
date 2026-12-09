@@ -9,11 +9,12 @@ use candid::Principal;
 use ic_stable_structures::Memory;
 use swapic_dex_core::events::EventKind;
 use swapic_dex_core::store::{Overlay, Store};
-use swapic_dex_core::types::{Config, EventId, PauseState};
+use swapic_dex_core::types::{Config, EventId, PauseState, TransferId};
 use utils::consts::SNS_GOVERNANCE_CANISTER_ID;
 
 pub use swapic_dex_api_canister::Args;
 
+use crate::custody::{check_resolutions, resolve_transfers, ResolveError};
 use crate::env::Env;
 use crate::state::config::{
     check_commit_hash, check_fee_tiers, check_guardians, check_limits, default_limits,
@@ -53,11 +54,17 @@ pub enum UpgradeError {
         found: Option<u32>,
     },
     CommitHash(CommitHashTooLong),
-    /// This version has no journal to resolve, so it refuses every resolution.
-    TransferResolutionUnsupported {
-        count: usize,
-    },
+    /// The upgrade names a transfer it may not resolve; nothing is resolved.
+    Resolution(ResolveError),
     Commit(CommitError),
+}
+
+/// What an upgrade wrote: its `Upgraded` event, and the refund withdrawals its resolutions
+/// committed, to send once the upgrade has finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upgraded {
+    pub event: EventId,
+    pub refunds: Vec<TransferId>,
 }
 
 /// The first install: checks the argument, writes the configuration with every switch
@@ -112,13 +119,13 @@ pub fn install<M: Memory>(
         .map_err(InstallError::Commit)
 }
 
-/// Every later version: checks the stored layout, records the new version and logs
-/// `Upgraded`.
+/// Every later version: checks the stored layout and the transfer resolutions, records the
+/// new version and logs `Upgraded`, then settles each resolved Stuck transfer.
 pub fn upgrade<M: Memory>(
     state: &mut State<M>,
     env: &impl Env,
     args: Args,
-) -> Result<EventId, UpgradeError> {
+) -> Result<Upgraded, UpgradeError> {
     let Args::Upgrade(args) = args else {
         return Err(UpgradeError::InitArgument);
     };
@@ -129,11 +136,8 @@ pub fn upgrade<M: Memory>(
     check_commit_hash(&args.commit_hash).map_err(UpgradeError::CommitHash)?;
     let config = state.store.config();
     let resolutions = args.resolve_transfers.as_deref().unwrap_or_default();
-    if !resolutions.is_empty() {
-        return Err(UpgradeError::TransferResolutionUnsupported {
-            count: resolutions.len(),
-        });
-    }
+    let resolved =
+        check_resolutions(&state.store, resolutions).map_err(UpgradeError::Resolution)?;
     let version = build_version_from_wire(&args.version);
     let mut overlay = Overlay::new(&state.store);
     overlay.set_config(Config {
@@ -146,9 +150,12 @@ pub fn upgrade<M: Memory>(
         version,
         commit_hash: args.commit_hash,
     };
-    state
+    let id = state
         .commit(env, kind, changes)
-        .map_err(UpgradeError::Commit)
+        .map_err(UpgradeError::Commit)?;
+    let refunds =
+        resolve_transfers(state, env, resolved, version).map_err(UpgradeError::Resolution)?;
+    Ok(Upgraded { event: id, refunds })
 }
 
 #[cfg(test)]

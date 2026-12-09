@@ -65,10 +65,10 @@ pub struct PauseState {
     /// Also covers `collect_fees`.
     #[n(2)]
     pub remove_liquidity: bool,
-    /// Every pull, including wallet-funded operations.
+    /// Every deposit, including those of swaps and liquidity calls paid from a wallet.
     #[n(3)]
     pub deposits: bool,
-    /// Every push, including wallet deliveries, refunds and protocol fee collection.
+    /// Every withdrawal, including wallet deliveries, refunds and protocol fee collection.
     #[n(4)]
     pub withdrawals: bool,
 }

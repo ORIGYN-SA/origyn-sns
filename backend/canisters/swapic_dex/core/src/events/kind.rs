@@ -2,16 +2,17 @@ use alloy_primitives::U256;
 use candid::Principal;
 use minicbor::{Decode, Encode};
 
-use crate::journal::{ErrorText, FailCause, LedgerReply, RetryReason};
+use crate::journal::{ErrorText, FailCause, LedgerReply, Purpose, RetryReason};
 use crate::route::SwapMode;
 use crate::types::{
-    cbor, Account, BuildVersion, Config, EventId, Fee, LedgerKind, Limits, PauseState, PoolId,
-    PositionId, TickSpacing, TokenId, TransferId,
+    cbor, Account, BuildVersion, Config, Fee, LedgerKind, Limits, PauseState, PoolId, PositionId,
+    TickSpacing, TokenId, TransferId,
 };
 
-/// What happened. The variant numbers are permanent: a removed kind keeps its number and
-/// stays decodable, and a field added later is always an `Option`, so old events still
-/// decode. Amounts are in the token's base units.
+/// What happened. The variant numbers are permanent and never reused. Until v1.0.0 is
+/// installed, fields may change freely, as no event log exists yet; after that, a new field
+/// is always an `Option`, so old events still decode. Number 11 is retired: it was written
+/// by no released version. Amounts are in the token's base units.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum EventKind {
     /// The canister was installed with this configuration.
@@ -99,6 +100,9 @@ pub enum EventKind {
         #[n(6)]
         tick: i32,
     },
+    /// A deposit whose ledger answer was lost (`reply`), saved as the journal record
+    /// `transfer` so the settle timer can send the identical call again. A refused deposit
+    /// saves nothing, and a landed one is part of its operation's commit.
     #[n(9)]
     DepositStarted {
         #[n(0)]
@@ -109,8 +113,16 @@ pub enum EventKind {
         from: Account,
         #[cbor(n(3), with = "cbor::uint128")]
         amount: u128,
+        #[n(4)]
+        purpose: Purpose,
+        #[cbor(n(5), with = "minicbor::bytes")]
+        memo: [u8; 16],
+        #[n(6)]
+        created_at_time: u64,
+        #[n(7)]
+        reply: LedgerReply,
     },
-    /// `gross` left the balance of `from`; `to` receives `gross - fee`.
+    /// `amount + fee` left the balance of `from`; `to` receives `amount`.
     #[n(10)]
     WithdrawStarted {
         #[n(0)]
@@ -122,17 +134,9 @@ pub enum EventKind {
         #[n(3)]
         to: Account,
         #[cbor(n(4), with = "cbor::uint128")]
-        gross: u128,
+        amount: u128,
         #[cbor(n(5), with = "cbor::uint128")]
         fee: u128,
-    },
-    /// Wallet pulls that fund one swap or liquidity call.
-    #[n(11)]
-    PullStarted {
-        #[n(0)]
-        transfers: Vec<TransferId>,
-        #[n(1)]
-        funding_of: FundingOf,
     },
     #[n(12)]
     Swapped(#[n(0)] Box<Swapped>),
@@ -161,7 +165,7 @@ pub enum EventKind {
     },
     /// An attempt got no definite answer (`reply`) and the record waits for the settle timer.
     #[n(18)]
-    TransferUnknown {
+    TransferPending {
         #[n(0)]
         transfer: TransferId,
         #[n(1)]
@@ -204,6 +208,7 @@ pub enum EventKind {
         #[cbor(n(2), with = "cbor::uint128")]
         new_fee: u128,
     },
+    /// `amount` goes to `to`; the token's protocol fees paid `amount + fee`.
     #[n(23)]
     ProtocolFeesCollected {
         #[n(0)]
@@ -214,6 +219,8 @@ pub enum EventKind {
         to: Account,
         #[n(3)]
         transfer: TransferId,
+        #[cbor(n(4), with = "cbor::uint128")]
+        fee: u128,
     },
     #[n(24)]
     TokenPauseChanged {
@@ -224,18 +231,36 @@ pub enum EventKind {
         #[n(2)]
         by: TokenPauseBy,
     },
-    /// Pulled tokens went back after their call could not use them.
+    /// Deposited tokens went back to the wallet, or stayed in the DEX balance when they could
+    /// not go back, because the call they paid for (`purpose`: a swap or a liquidity call)
+    /// could not use them. `deposits` are the deposits of the call that landed and are
+    /// credited by this event; a deposit that settled late is the journal record the reason
+    /// names instead.
     #[n(25)]
-    FundingRefunded {
-        /// The `PullStarted` event of the call.
+    DepositRefunded {
         #[n(0)]
-        pull_event: EventId,
+        purpose: Purpose,
         #[n(1)]
-        funding_of: FundingOf,
-        #[n(2)]
         reason: RefundReason,
-        #[n(3)]
+        #[n(2)]
         refunds: Vec<Delivery>,
+        #[n(3)]
+        deposits: Vec<DepositReceipt>,
+    },
+    /// A `deposit` call landed at ledger block `block_index`: `from`'s DEX balance got
+    /// `amount`.
+    #[n(26)]
+    Deposited {
+        #[n(0)]
+        token: TokenId,
+        #[n(1)]
+        from: Account,
+        #[cbor(n(2), with = "cbor::uint128")]
+        amount: u128,
+        #[cbor(n(3), with = "minicbor::bytes")]
+        memo: [u8; 16],
+        #[cbor(n(4), with = "cbor::uint128")]
+        block_index: u128,
     },
 }
 
@@ -254,21 +279,21 @@ impl EventKind {
             Self::PoolCreated { .. } => 8,
             Self::DepositStarted { .. } => 9,
             Self::WithdrawStarted { .. } => 10,
-            Self::PullStarted { .. } => 11,
             Self::Swapped(_) => 12,
             Self::LiquidityAdded(_) => 13,
             Self::LiquidityRemoved(_) => 14,
             Self::FeesCollected(_) => 15,
             Self::TransferSettled { .. } => 16,
             Self::TransferFailed { .. } => 17,
-            Self::TransferUnknown { .. } => 18,
+            Self::TransferPending { .. } => 18,
             Self::TransferRetried { .. } => 19,
             Self::TransferStuck { .. } => 20,
             Self::TransferResolved { .. } => 21,
             Self::TokenFeeUpdated { .. } => 22,
             Self::ProtocolFeesCollected { .. } => 23,
             Self::TokenPauseChanged { .. } => 24,
-            Self::FundingRefunded { .. } => 25,
+            Self::DepositRefunded { .. } => 25,
+            Self::Deposited { .. } => 26,
         }
     }
 }
@@ -281,7 +306,7 @@ pub enum PauseBy {
     /// One of the guardian keys; the event's caller says which.
     #[n(1)]
     Guardian,
-    /// The DEX itself, because a push to `transfer` was refused for lack of funds.
+    /// The DEX itself, because the withdrawal `transfer` was refused for lack of funds.
     #[n(2)]
     Dex {
         #[n(0)]
@@ -296,47 +321,60 @@ pub enum TokenPauseBy {
     Sns,
     #[n(1)]
     Guardian,
-}
-
-/// The call that wallet pulls fund.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
-pub enum FundingOf {
-    #[n(0)]
-    Swap,
-    /// A new position in `pool`; its number is allocated when the liquidity is added.
-    #[n(1)]
-    OpenPosition {
-        #[n(0)]
-        pool: PoolId,
-    },
+    /// The DEX itself, because the withdrawal `transfer` of the token was refused for lack of
+    /// funds.
     #[n(2)]
-    AddLiquidity {
-        #[n(0)]
-        position: PositionId,
-    },
-}
-
-/// Why pulled tokens went back to the wallet.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
-pub enum RefundReason {
-    /// The call failed after its pulls settled.
-    #[n(0)]
-    FailedAfterPull {
-        #[n(0)]
-        error: ErrorText,
-    },
-    /// Another pull of the same call was refused or its answer was lost.
-    #[n(1)]
-    CompanionPull {
+    Dex {
         #[n(0)]
         transfer: TransferId,
     },
-    /// The pull settled after its call had ended.
+}
+
+/// Why deposited tokens went back.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum RefundReason {
+    /// The call could not run after its deposits landed.
+    #[n(0)]
+    OperationFailed {
+        #[n(0)]
+        error: ErrorText,
+    },
+    /// The deposit of the call's other token did not land: refused, not callable, or its
+    /// answer was lost (`transfer` is then its journal record).
+    #[n(1)]
+    OtherDepositFailed {
+        #[n(0)]
+        token: TokenId,
+        #[n(1)]
+        transfer: Option<TransferId>,
+    },
+    /// The deposit `transfer`, whose answer was lost, landed at `block_index` after its call
+    /// had ended.
     #[n(2)]
     LateSettle {
         #[n(0)]
         transfer: TransferId,
+        #[cbor(n(1), with = "cbor::uint128")]
+        block_index: u128,
+        #[n(2)]
+        duplicate: bool,
     },
+}
+
+/// A deposit the ledger executed at `block_index`: `amount` from the wallet account `from`,
+/// sent with `memo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct DepositReceipt {
+    #[n(0)]
+    pub token: TokenId,
+    #[n(1)]
+    pub from: Account,
+    #[cbor(n(2), with = "cbor::uint128")]
+    pub amount: u128,
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub memo: [u8; 16],
+    #[cbor(n(4), with = "cbor::uint128")]
+    pub block_index: u128,
 }
 
 /// Where an operation's input came from. The account is in the event.
@@ -361,8 +399,8 @@ pub enum Delivery {
         #[cbor(n(2), with = "cbor::uint128")]
         amount: u128,
     },
-    /// Pushed by the journal transfer `transfer`: `gross` left the books and `to` receives
-    /// `gross - fee`.
+    /// Withdrawn by the journal transfer `transfer`: `to` receives `amount` and the books
+    /// paid `amount + fee`.
     #[n(1)]
     Wallet {
         #[n(0)]
@@ -372,7 +410,7 @@ pub enum Delivery {
         #[n(2)]
         token: TokenId,
         #[cbor(n(3), with = "cbor::uint128")]
-        gross: u128,
+        amount: u128,
         #[cbor(n(4), with = "cbor::uint128")]
         fee: u128,
     },
@@ -441,9 +479,13 @@ pub struct Swapped {
     pub hops: Vec<HopRecord>,
     #[n(9)]
     pub delivery: Delivery,
-    /// The unused input of a wallet-funded exact output swap.
+    /// The unused input of an exact output swap paid from the wallet.
     #[n(10)]
     pub leftover: Option<Delivery>,
+    /// The wallet deposit that paid, credited to `from` by this event: the swap's input
+    /// (exact input) or its maximum input (exact output). `None` for a DEX balance source.
+    #[n(11)]
+    pub deposit: Option<DepositReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
@@ -484,6 +526,10 @@ pub struct LiquidityAdded {
     /// The unused amounts, back to the source.
     #[n(15)]
     pub returned: Vec<Delivery>,
+    /// The wallet deposits that paid, credited to `from` by this event: one per token with a
+    /// desired amount, of exactly that amount, in token order. Empty for a DEX balance source.
+    #[n(16)]
+    pub deposits: Vec<DepositReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]

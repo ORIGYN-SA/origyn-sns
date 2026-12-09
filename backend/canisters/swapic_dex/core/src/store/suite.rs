@@ -475,16 +475,16 @@ fn sample_transfer(id: TransferId, owner: Owner) -> TransferRecord {
     TransferRecord {
         id,
         token: TokenId(u32::MAX),
-        kind: TransferKind::Push {
+        kind: TransferKind::Withdrawal {
             to: Account::new(CANISTER, Some([1; 32])),
         },
         owner,
-        gross: u128::MAX,
         amount: 1,
         fee: Some(u128::MAX.saturating_sub(1)),
         memo: memo(id),
         created_at_time: u64::MAX,
-        purpose: Purpose::Payout(EventId(u64::MAX)),
+        purpose: Purpose::Swap,
+        event: EventId(u64::MAX),
         state: TransferState::Unknown { since: u64::MAX },
         attempts: u32::MAX,
         any_unknown: true,

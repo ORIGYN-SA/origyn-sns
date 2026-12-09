@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::journal::{Purpose, TransferRecord};
+use crate::journal::{Purpose, RecordStart, TransferRecord};
 use crate::ops::{self, Commit, CreatePoolArgs};
 use crate::pool::{self as engine, StepBudget, SwapAmount};
 use crate::store::testing::{
@@ -48,13 +48,13 @@ fn sound() -> MemStore {
             owner: Some(3),
             token: 0,
             amount: 5,
-            push: true,
+            withdrawal: true,
         },
         Op::StartTransfer {
             owner: None,
             token: 1,
             amount: 5,
-            push: true,
+            withdrawal: true,
         },
     ];
     testing::build(&ops).0
@@ -213,13 +213,16 @@ fn every_token_id_a_row_names_must_be_allocated() {
             ..pool()
         },
     );
-    let record = TransferRecord::pull(
+    let record = TransferRecord::deposit(
         TransferId(0),
         TokenId(10),
         account(0),
         1,
-        Purpose::Deposit,
-        NOW,
+        RecordStart {
+            purpose: Purpose::Deposit,
+            event: crate::types::EventId(0),
+            now: NOW,
+        },
     )
     .unwrap();
     store.write_transfer(TransferId(0), Some(record));
@@ -235,13 +238,16 @@ fn every_token_id_a_row_names_must_be_allocated() {
 #[test]
 fn rows_must_point_where_they_should() {
     let mut store = sound();
-    let record = TransferRecord::pull(
+    let record = TransferRecord::deposit(
         TransferId(6),
         TokenId(0),
         account(0),
         1,
-        Purpose::Deposit,
-        NOW,
+        RecordStart {
+            purpose: Purpose::Deposit,
+            event: crate::types::EventId(0),
+            now: NOW,
+        },
     )
     .unwrap();
     store.write_transfer(TransferId(1), Some(record));

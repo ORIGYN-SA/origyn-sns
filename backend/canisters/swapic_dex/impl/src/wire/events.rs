@@ -4,8 +4,8 @@
 use candid::Principal;
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, EventKind, FeesCollected, FundingOf, HopRecord, LiquidityAdded, LiquidityRemoved,
-    Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{FailCause, LedgerError, LedgerReply, RetryReason};
 use swapic_dex_core::route::SwapMode;
@@ -14,7 +14,7 @@ use swapic_dex_core::types::{Config, PoolId, TokenId};
 
 use super::{
     account_to_wire, build_version_to_wire, fee_tier_to_wire, ledger_kind_to_wire, limits_to_wire,
-    nat_from_u128, nat_from_u256, pause_state_to_wire, pool_key_to_wire,
+    nat_from_u128, nat_from_u256, pause_state_to_wire, pool_key_to_wire, purpose_to_wire,
 };
 
 /// The view of `kind`, or `None` when a token or pool it names has no row (which `apply`
@@ -96,35 +96,38 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             token,
             from,
             amount,
+            purpose,
+            memo,
+            created_at_time,
+            reply,
         } => api::EventKindView::DepositStarted {
             transfer: transfer.0,
             token: names.ledger(*token)?,
             from: account_to_wire(from),
             amount: nat_from_u128(*amount),
+            purpose: purpose_to_wire(*purpose),
+            memo: memo.to_vec(),
+            created_at_time: *created_at_time,
+            reply: ledger_reply(reply),
         },
         EventKind::WithdrawStarted {
             transfer,
             token,
             from,
             to,
-            gross,
+            amount,
             fee,
         } => api::EventKindView::WithdrawStarted {
             transfer: transfer.0,
             token: names.ledger(*token)?,
             from: account_to_wire(from),
             to: account_to_wire(to),
-            gross: nat_from_u128(*gross),
+            amount: nat_from_u128(*amount),
             fee: nat_from_u128(*fee),
         },
-        EventKind::PullStarted {
-            transfers,
-            funding_of,
-        } => api::EventKindView::PullStarted {
-            transfers: transfers.iter().map(|id| id.0).collect(),
-            funding_of: names.funding_of(funding_of)?,
-        },
-        EventKind::Swapped(swapped) => api::EventKindView::Swapped(names.swapped(swapped)?),
+        EventKind::Swapped(swapped) => {
+            api::EventKindView::Swapped(Box::new(names.swapped(swapped)?))
+        }
         EventKind::LiquidityAdded(added) => {
             api::EventKindView::LiquidityAdded(names.liquidity_added(added)?)
         }
@@ -147,11 +150,11 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             transfer: transfer.0,
             cause: fail_cause(cause),
         },
-        EventKind::TransferUnknown {
+        EventKind::TransferPending {
             transfer,
             attempt,
             reply,
-        } => api::EventKindView::TransferUnknown {
+        } => api::EventKindView::TransferPending {
             transfer: transfer.0,
             attempt: *attempt,
             reply: ledger_reply(reply),
@@ -193,11 +196,13 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             amount,
             to,
             transfer,
+            fee,
         } => api::EventKindView::ProtocolFeesCollected {
             token: names.ledger(*token)?,
             amount: nat_from_u128(*amount),
             to: account_to_wire(to),
             transfer: transfer.0,
+            fee: nat_from_u128(*fee),
         },
         EventKind::TokenPauseChanged { token, paused, by } => {
             api::EventKindView::TokenPauseChanged {
@@ -206,18 +211,38 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
                 by: token_pause_by(*by),
             }
         }
-        EventKind::FundingRefunded {
-            pull_event,
-            funding_of,
+        EventKind::DepositRefunded {
+            purpose,
             reason,
             refunds,
-        } => api::EventKindView::FundingRefunded {
-            pull_event: pull_event.0,
-            funding_of: names.funding_of(funding_of)?,
-            reason: refund_reason(reason),
+            deposits,
+        } => api::EventKindView::DepositRefunded {
+            purpose: purpose_to_wire(*purpose),
+            reason: names.refund_reason(reason)?,
             refunds: names.deliveries(refunds)?,
+            deposits: names.receipts(deposits)?,
+        },
+        EventKind::Deposited {
+            token,
+            from,
+            amount,
+            memo,
+            block_index,
+        } => api::EventKindView::Deposited {
+            token: names.ledger(*token)?,
+            from: account_to_wire(from),
+            amount: nat_from_u128(*amount),
+            memo: memo.to_vec(),
+            block_index: nat_from_u128(*block_index),
         },
     })
+}
+
+/// The reply view of the hops of a route as it ran, in swap order, or `None` when a pool or
+/// token a hop names has no row.
+pub fn hop_results(hops: &[HopRecord], store: &impl Store) -> Option<Vec<api::HopResult>> {
+    let names = Names { store };
+    hops.iter().map(|hop| names.hop_result(hop)).collect()
 }
 
 /// The installed configuration as the public record.
@@ -255,14 +280,25 @@ impl<S: Store> Names<'_, S> {
         pool_key_to_wire(&self.store.pool(pool)?.key(), self.store)
     }
 
-    fn funding_of(&self, funding_of: &FundingOf) -> Option<api::FundingOf> {
-        Some(match funding_of {
-            FundingOf::Swap => api::FundingOf::Swap,
-            FundingOf::OpenPosition { pool } => api::FundingOf::OpenPosition {
-                pool: self.pool(*pool)?,
+    fn refund_reason(&self, reason: &RefundReason) -> Option<api::RefundReasonRecord> {
+        Some(match reason {
+            RefundReason::OperationFailed { error } => api::RefundReasonRecord::OperationFailed {
+                error: error.as_str().to_owned(),
             },
-            FundingOf::AddLiquidity { position } => api::FundingOf::AddLiquidity {
-                position: position.0,
+            RefundReason::OtherDepositFailed { token, transfer } => {
+                api::RefundReasonRecord::OtherDepositFailed {
+                    token: self.ledger(*token)?,
+                    transfer: transfer.map(|id| id.0),
+                }
+            }
+            RefundReason::LateSettle {
+                transfer,
+                block_index,
+                duplicate,
+            } => api::RefundReasonRecord::LateSettle {
+                transfer: transfer.0,
+                block_index: nat_from_u128(*block_index),
+                duplicate: *duplicate,
             },
         })
     }
@@ -282,13 +318,13 @@ impl<S: Store> Names<'_, S> {
                 transfer,
                 to,
                 token,
-                gross,
+                amount,
                 fee,
             } => api::DeliveryRecord::Wallet {
                 transfer: transfer.0,
                 to: account_to_wire(to),
                 token: self.ledger(*token)?,
-                gross: nat_from_u128(*gross),
+                amount: nat_from_u128(*amount),
                 fee: nat_from_u128(*fee),
             },
         })
@@ -296,6 +332,23 @@ impl<S: Store> Names<'_, S> {
 
     fn deliveries(&self, deliveries: &[Delivery]) -> Option<Vec<api::DeliveryRecord>> {
         deliveries.iter().map(|d| self.delivery(d)).collect()
+    }
+
+    fn receipt(&self, receipt: &DepositReceipt) -> Option<api::DepositReceiptRecord> {
+        Some(api::DepositReceiptRecord {
+            token: self.ledger(receipt.token)?,
+            from: account_to_wire(&receipt.from),
+            amount: nat_from_u128(receipt.amount),
+            memo: receipt.memo.to_vec(),
+            block_index: nat_from_u128(receipt.block_index),
+        })
+    }
+
+    fn receipts(&self, receipts: &[DepositReceipt]) -> Option<Vec<api::DepositReceiptRecord>> {
+        receipts
+            .iter()
+            .map(|receipt| self.receipt(receipt))
+            .collect()
     }
 
     fn hop(&self, hop: &HopRecord) -> Option<api::HopRecord> {
@@ -309,6 +362,31 @@ impl<S: Store> Names<'_, S> {
             sqrt_price_after: nat_from_u256(hop.sqrt_price_after),
             tick_after: hop.tick_after,
             liquidity_after: nat_from_u128(hop.liquidity_after),
+            steps: hop.steps,
+            initialized_ticks_crossed: hop.initialized_ticks_crossed,
+        })
+    }
+
+    /// The reply view of a hop: the pool's key and the tokens in and out.
+    fn hop_result(&self, hop: &HopRecord) -> Option<api::HopResult> {
+        let pool = self.store.pool(hop.pool)?;
+        let (token_in, token_out) = if hop.zero_for_one {
+            (pool.token0, pool.token1)
+        } else {
+            (pool.token1, pool.token0)
+        };
+        Some(api::HopResult {
+            pool: self.pool(hop.pool)?,
+            token_in: self.ledger(token_in)?,
+            token_out: self.ledger(token_out)?,
+            amount_in: nat_from_u128(hop.amount_in),
+            amount_out: nat_from_u128(hop.amount_out),
+            lp_fee: nat_from_u128(hop.lp_fee),
+            protocol_fee: nat_from_u128(hop.protocol_fee),
+            sqrt_price_x96_after: nat_from_u256(hop.sqrt_price_after),
+            tick_after: hop.tick_after,
+            liquidity_after: nat_from_u128(hop.liquidity_after),
+            initialized_ticks_crossed: hop.initialized_ticks_crossed,
             steps: hop.steps,
         })
     }
@@ -336,6 +414,10 @@ impl<S: Store> Names<'_, S> {
                 Some(leftover) => Some(self.delivery(leftover)?),
                 None => None,
             },
+            deposit: match &swapped.deposit {
+                Some(deposit) => Some(self.receipt(deposit)?),
+                None => None,
+            },
         })
     }
 
@@ -357,6 +439,7 @@ impl<S: Store> Names<'_, S> {
             fees_owed1: nat_from_u128(added.fees_owed1),
             minimums: minimums(&added.minimums),
             returned: self.deliveries(&added.returned)?,
+            deposits: self.receipts(&added.deposits)?,
         })
     }
 
@@ -407,6 +490,9 @@ fn token_pause_by(by: TokenPauseBy) -> api::TokenPauseBy {
     match by {
         TokenPauseBy::Sns => api::TokenPauseBy::Sns,
         TokenPauseBy::Guardian => api::TokenPauseBy::Guardian,
+        TokenPauseBy::Dex { transfer } => api::TokenPauseBy::Dex {
+            transfer: transfer.0,
+        },
     }
 }
 
@@ -476,32 +562,16 @@ fn ledger_reply(reply: &LedgerReply) -> api::LedgerReplyRecord {
 fn fail_cause(cause: &FailCause) -> api::FailCauseRecord {
     match cause {
         FailCause::Reply(reply) => api::FailCauseRecord::Reply(ledger_reply(reply)),
-        FailCause::FeeNotCovered { fee } => api::FailCauseRecord::FeeNotCovered {
-            fee: nat_from_u128(*fee),
+        FailCause::FeeChanged { old_fee, new_fee } => api::FailCauseRecord::FeeChanged {
+            old_fee: nat_from_u128(*old_fee),
+            new_fee: new_fee.map(nat_from_u128),
         },
     }
 }
 
 fn retry_reason(reason: RetryReason) -> api::RetryReasonRecord {
     match reason {
-        RetryReason::BadFee { new_fee } => api::RetryReasonRecord::BadFee {
-            new_fee: nat_from_u128(new_fee),
-        },
         RetryReason::TooOld => api::RetryReasonRecord::TooOld,
         RetryReason::CreatedInFuture => api::RetryReasonRecord::CreatedInFuture,
-    }
-}
-
-fn refund_reason(reason: &RefundReason) -> api::RefundReasonRecord {
-    match reason {
-        RefundReason::FailedAfterPull { error } => api::RefundReasonRecord::FailedAfterPull {
-            error: error.as_str().to_owned(),
-        },
-        RefundReason::CompanionPull { transfer } => api::RefundReasonRecord::CompanionPull {
-            transfer: transfer.0,
-        },
-        RefundReason::LateSettle { transfer } => api::RefundReasonRecord::LateSettle {
-            transfer: transfer.0,
-        },
     }
 }

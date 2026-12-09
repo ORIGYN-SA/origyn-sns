@@ -9,7 +9,7 @@ pub struct TokenView {
     pub ledger: Principal,
     pub symbol: String,
     pub decimals: u8,
-    /// The ledger fee the DEX pays on pushes, as last read from the ledger.
+    /// The ledger fee on top of every withdrawal, as last read from the ledger.
     pub fee: Nat,
     pub minting_account: Option<Account>,
     /// Protocol fees of this token held for the SNS.

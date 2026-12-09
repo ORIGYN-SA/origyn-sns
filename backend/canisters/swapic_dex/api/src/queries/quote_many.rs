@@ -1,7 +1,7 @@
 //! Prices several routes; they share one step budget.
 
-use crate::quote::{QuoteError, QuoteOk};
-use crate::QuoteArgs;
+use crate::quote::QuoteOk;
+use crate::{QuoteArgs, SwapFailure};
 
 pub type Args = Vec<QuoteArgs>;
-pub type Response = Vec<Result<QuoteOk, QuoteError>>;
+pub type Response = Vec<Result<QuoteOk, SwapFailure>>;

@@ -7,7 +7,7 @@ use super::testing::{
 use super::*;
 use crate::events::DecodeError;
 use crate::invariants::{self, Scan, Violation};
-use crate::journal::{Owner, Purpose, PushAmounts};
+use crate::journal::{Owner, Purpose, RecordStart, WithdrawalAmounts};
 use crate::replay::diff;
 use crate::types::{EventId, IdKind, PauseSwitch};
 
@@ -42,20 +42,34 @@ fn position(owner: Account, pool: PoolId) -> PositionState {
     }
 }
 
-fn pull_record(id: u64, from: Account) -> TransferRecord {
-    TransferRecord::pull(TransferId(id), TokenId(0), from, 50, Purpose::Deposit, NOW).unwrap()
+fn start(purpose: Purpose) -> RecordStart {
+    RecordStart {
+        purpose,
+        event: EventId(0),
+        now: NOW,
+    }
 }
 
-fn push_record(id: u64, owner: Owner) -> TransferRecord {
-    let amounts = PushAmounts { gross: 50, fee: 1 };
-    TransferRecord::push(
+fn deposit_record(id: u64, from: Account) -> TransferRecord {
+    TransferRecord::deposit(
+        TransferId(id),
+        TokenId(0),
+        from,
+        50,
+        start(Purpose::Deposit),
+    )
+    .unwrap()
+}
+
+fn withdrawal_record(id: u64, owner: Owner) -> TransferRecord {
+    let amounts = WithdrawalAmounts { amount: 49, fee: 1 };
+    TransferRecord::withdrawal(
         TransferId(id),
         TokenId(1),
         account(3),
         owner,
         amounts,
-        Purpose::Withdraw,
-        NOW,
+        start(Purpose::Withdraw),
     )
     .unwrap()
 }
@@ -80,7 +94,7 @@ fn base() -> MemStore {
         positions: vec![(PositionId(0), Some(position(account(0), PoolId(0))))],
         balances: vec![(account(0), TokenId(0), 100)],
         protocol_fees: vec![(TokenId(0), 9)],
-        transfers: vec![(TransferId(0), Some(pull_record(0, account(0))))],
+        transfers: vec![(TransferId(0), Some(deposit_record(0, account(0))))],
         ..Changes::default()
     };
     apply(&mut store, &changes).unwrap();
@@ -251,7 +265,7 @@ fn into_changes_lists_each_changed_row_once_with_its_value_after() {
     ov.set_tick(PoolId(0), 60, Some(tick_info(1)));
     ov.set_tick(PoolId(0), 60, Some(tick_info(3)));
     let id = ov.alloc_transfer_id().unwrap();
-    ov.set_transfer(id, Some(push_record(id.0, Owner::Protocol)));
+    ov.set_transfer(id, Some(withdrawal_record(id.0, Owner::Protocol)));
     let changes = ov.into_changes();
     assert_eq!(
         changes.balances,
@@ -260,7 +274,7 @@ fn into_changes_lists_each_changed_row_once_with_its_value_after() {
     assert_eq!(changes.ticks, vec![(PoolId(0), 60, Some(tick_info(3)))]);
     assert_eq!(
         changes.transfers,
-        vec![(TransferId(1), Some(push_record(1, Owner::Protocol)))]
+        vec![(TransferId(1), Some(withdrawal_record(1, Owner::Protocol)))]
     );
     assert_eq!(changes.counters.unwrap().next_transfer_id, TransferId(2));
     assert_eq!(changes.config, None);
@@ -524,7 +538,7 @@ fn apply_refuses_ids_never_allocated() {
         }
     );
     let transfer = Changes {
-        transfers: vec![(TransferId(1), Some(pull_record(1, account(0))))],
+        transfers: vec![(TransferId(1), Some(deposit_record(1, account(0))))],
         ..Changes::default()
     };
     assert_eq!(
@@ -810,7 +824,7 @@ fn apply_refuses_a_position_that_changes_identity() {
 fn apply_refuses_a_transfer_under_another_id_or_owner() {
     let mut store = base();
     let wrong_key = Changes {
-        transfers: vec![(TransferId(0), Some(pull_record(5, account(0))))],
+        transfers: vec![(TransferId(0), Some(deposit_record(5, account(0))))],
         ..Changes::default()
     };
     assert_eq!(
@@ -821,7 +835,7 @@ fn apply_refuses_a_transfer_under_another_id_or_owner() {
         }
     );
     let other_owner = Changes {
-        transfers: vec![(TransferId(0), Some(pull_record(0, account(1))))],
+        transfers: vec![(TransferId(0), Some(deposit_record(0, account(1))))],
         ..Changes::default()
     };
     assert_eq!(
@@ -835,10 +849,10 @@ fn apply_refuses_a_transfer_under_another_id_or_owner() {
     let batch = Changes {
         counters,
         transfers: vec![
-            (TransferId(1), Some(push_record(1, Owner::Protocol))),
+            (TransferId(1), Some(withdrawal_record(1, Owner::Protocol))),
             (
                 TransferId(1),
-                Some(push_record(1, Owner::Account(account(0)))),
+                Some(withdrawal_record(1, Owner::Account(account(0)))),
             ),
         ],
         ..Changes::default()
@@ -891,9 +905,9 @@ fn apply_refuses_a_closed_position_or_settled_transfer_coming_back() {
         assert_eq!(refused(&mut store, reopened), reused_position);
     }
     let records = [
-        pull_record(0, account(0)),
-        pull_record(0, account(1)),
-        push_record(0, Owner::Protocol),
+        deposit_record(0, account(0)),
+        deposit_record(0, account(1)),
+        withdrawal_record(0, Owner::Protocol),
     ];
     for record in records {
         let reopened = Changes {
@@ -916,7 +930,7 @@ fn apply_refuses_a_closed_position_or_settled_transfer_coming_back() {
     assert_eq!(refused(&mut store, moved), reused_position);
     let moved = Changes {
         counters,
-        transfers: vec![(TransferId(0), Some(pull_record(0, account(1))))],
+        transfers: vec![(TransferId(0), Some(deposit_record(0, account(1))))],
         ..Changes::default()
     };
     assert_eq!(refused(&mut store, moved), reused_transfer);
@@ -924,7 +938,7 @@ fn apply_refuses_a_closed_position_or_settled_transfer_coming_back() {
     let opened = Changes {
         counters,
         positions: vec![(PositionId(1), Some(position(account(1), PoolId(0))))],
-        transfers: vec![(TransferId(1), Some(pull_record(1, account(1))))],
+        transfers: vec![(TransferId(1), Some(deposit_record(1, account(1))))],
         ..Changes::default()
     };
     apply(&mut store, &opened).unwrap();
@@ -950,7 +964,7 @@ fn apply_refuses_a_closed_position_or_settled_transfer_coming_back() {
         }
     );
     let late = Changes {
-        transfers: vec![(TransferId(2), Some(pull_record(2, account(1))))],
+        transfers: vec![(TransferId(2), Some(deposit_record(2, account(1))))],
         ..Changes::default()
     };
     assert_eq!(
@@ -1006,7 +1020,7 @@ fn apply_refuses_rows_that_name_a_token_never_allocated() {
                 TransferId(1),
                 Some(TransferRecord {
                     token: unknown,
-                    ..pull_record(1, account(0))
+                    ..deposit_record(1, account(0))
                 }),
             )],
             ..Changes::default()
@@ -1067,10 +1081,10 @@ fn mem_store_moves_its_indexes_with_the_rows() {
         store.scan_position_index(),
         vec![(account(1), PositionId(3))]
     );
-    store.write_transfer(TransferId(4), Some(pull_record(4, account(0))));
-    store.write_transfer(TransferId(4), Some(push_record(4, Owner::Protocol)));
+    store.write_transfer(TransferId(4), Some(deposit_record(4, account(0))));
+    store.write_transfer(TransferId(4), Some(withdrawal_record(4, Owner::Protocol)));
     assert_eq!(store.scan_transfer_index(), Vec::new());
-    store.write_transfer(TransferId(4), Some(pull_record(4, account(2))));
+    store.write_transfer(TransferId(4), Some(deposit_record(4, account(2))));
     assert_eq!(
         store.scan_transfer_index(),
         vec![(account(2), TransferId(4))]
@@ -1105,7 +1119,7 @@ fn changes_round_trip_through_cbor() {
             owner: None,
             token: 0,
             amount: 9,
-            push: true,
+            withdrawal: true,
         },
         testing::Op::Pause { switch: 3 },
     ]);
@@ -1124,33 +1138,32 @@ fn commit_with(store: &mut MemStore, write: impl FnOnce(&mut Overlay<'_, MemStor
     apply(store, &changes).unwrap();
 }
 
-/// The old deposit wrote the balance it computed before its ledger call, erasing a payout
-/// restore credited to the same account meanwhile. Credits here add to the balance as it is
-/// when they commit.
+/// The old deposit wrote the balance it computed before its ledger call, erasing a refused
+/// withdrawal's restore credited to the same account meanwhile. Credits here add to the
+/// balance as it is when they commit.
 #[test]
 fn hardening_8_settled_deposit_keeps_a_credit_made_meanwhile() {
     let mut store = base();
     // Account 0 holds 100 of token 0 and deposits 50 more.
-    let deposit = pull_record(5, account(0));
+    let deposit = deposit_record(5, account(0));
     // While the deposit waits for its ledger, a refused withdrawal of the same account and
-    // token gives its gross of 40 back.
-    let amounts = PushAmounts { gross: 40, fee: 1 };
-    let refused = TransferRecord::push(
+    // token gives its amount and fee, 40, back.
+    let amounts = WithdrawalAmounts { amount: 39, fee: 1 };
+    let refused = TransferRecord::withdrawal(
         TransferId(6),
         TokenId(0),
         account(3),
         Owner::Account(account(0)),
         amounts,
-        Purpose::Withdraw,
-        NOW,
+        start(Purpose::Withdraw),
     )
     .unwrap();
-    let restore = refused.closing_credit(false).unwrap();
+    let restore = refused.closing_credit(false).unwrap().unwrap();
     commit_with(&mut store, |ov| {
         ov.add_balance(&account(0), restore.token, restore.amount)
             .unwrap()
     });
-    let credit = deposit.closing_credit(true).unwrap();
+    let credit = deposit.closing_credit(true).unwrap().unwrap();
     commit_with(&mut store, |ov| {
         ov.add_balance(&account(0), credit.token, credit.amount)
             .unwrap()
@@ -1314,7 +1327,7 @@ fn hardening_39_only_approved_ledgers_have_a_token_id() {
 }
 
 /// `base` plus a token with a 29-byte ledger, the largest balance of an account with a
-/// 29-byte principal and a protocol-owned push: rows of every kind, some at the edges.
+/// 29-byte principal and a protocol-owned withdrawal: rows of every kind, some at the edges.
 fn populated() -> MemStore {
     let mut store = base();
     commit_with(&mut store, |ov| {
@@ -1322,7 +1335,10 @@ fn populated() -> MemStore {
         ov.set_token(token, token_info(ledger(0)));
         ov.add_balance(&account(2), TokenId(1), u128::MAX).unwrap();
         let transfer = ov.alloc_transfer_id().unwrap();
-        ov.set_transfer(transfer, Some(push_record(transfer.0, Owner::Protocol)));
+        ov.set_transfer(
+            transfer,
+            Some(withdrawal_record(transfer.0, Owner::Protocol)),
+        );
     });
     store
 }
@@ -1413,7 +1429,7 @@ fn damaged_changes_are_refused() {
         balances: vec![(account(1), TokenId(0), 5)],
         protocol_fees: vec![(TokenId(1), 6)],
         transfers: vec![
-            (TransferId(0), Some(pull_record(0, account(2)))),
+            (TransferId(0), Some(deposit_record(0, account(2)))),
             (TransferId(1), None),
         ],
     };

@@ -27,7 +27,7 @@ pub const ROW_V1: u8 = 1;
 /// `PoolState` v1: version, token0, token1, fee, tick spacing, a 160-bit price, tick,
 /// liquidity, two fee growths, two reserves, the creating event.
 pub const POOL_V1_LEN: usize = 161;
-/// `TickInfo` v1: version, liquidity gross and net, two fee growths outside.
+/// `TickInfo` v1: version, `liquidity_gross`, `liquidity_net`, two fee growths outside.
 pub const TICK_V1_LEN: usize = 97;
 /// `PositionState` v1: version, owner, pool, range, liquidity, two fee growths inside, two
 /// owed amounts.

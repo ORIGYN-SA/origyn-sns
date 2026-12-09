@@ -542,10 +542,10 @@ proptest! {
     }
 
     #[test]
-    fn any_tick_round_trips(gross in any::<u128>(), net in any::<i128>(), a in any_u256(), b in any_u256()) {
+    fn any_tick_round_trips(liquidity_gross in any::<u128>(), liquidity_net in any::<i128>(), a in any_u256(), b in any_u256()) {
         let tick = TickInfo {
-            liquidity_gross: gross,
-            liquidity_net: net,
+            liquidity_gross,
+            liquidity_net,
             fee_growth_outside0_x128: a,
             fee_growth_outside1_x128: b,
         };

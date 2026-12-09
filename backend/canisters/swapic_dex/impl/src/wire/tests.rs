@@ -2,11 +2,13 @@ use alloy_primitives::U256;
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, EventKind, FeesCollected, FundingOf, HopRecord, LiquidityAdded, LiquidityRemoved,
-    Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
-use swapic_dex_core::journal::{ErrorText, FailCause, LedgerError, LedgerReply, RetryReason};
-use swapic_dex_core::route::SwapMode;
+use swapic_dex_core::journal::{
+    ErrorText, FailCause, LedgerError, LedgerReply, Purpose, RetryReason,
+};
+use swapic_dex_core::route::{RouteError, SwapMode};
 use swapic_dex_core::store::{MemStore, StoreMut};
 use swapic_dex_core::types::{
     Account, AccountError, BuildVersion, Config, EventId, Fee, FeeTier, LedgerKind, PauseState,
@@ -385,7 +387,7 @@ fn to_wallet(token: u32) -> Delivery {
         transfer: TransferId(8),
         to: account(2),
         token: TokenId(token),
-        gross: 110,
+        amount: 100,
         fee: 10,
     }
 }
@@ -403,7 +405,7 @@ fn wallet_record(token: Principal) -> api::DeliveryRecord {
         transfer: 8,
         to: wire(2),
         token,
-        gross: Nat::from(110u8),
+        amount: Nat::from(100u8),
         fee: Nat::from(10u8),
     }
 }
@@ -420,6 +422,7 @@ fn hop() -> HopRecord {
         tick_after: -6,
         liquidity_after: 7,
         steps: 8,
+        initialized_ticks_crossed: 9,
     }
 }
 
@@ -435,6 +438,28 @@ fn hop_record() -> api::HopRecord {
         tick_after: -6,
         liquidity_after: Nat::from(7u8),
         steps: 8,
+        initialized_ticks_crossed: 9,
+    }
+}
+
+/// The wallet deposit of 100 of token 0 (ledger 1) from account 3.
+fn receipt() -> DepositReceipt {
+    DepositReceipt {
+        token: TokenId(0),
+        from: account(3),
+        amount: 100,
+        memo: [5; 16],
+        block_index: 44,
+    }
+}
+
+fn receipt_record() -> api::DepositReceiptRecord {
+    api::DepositReceiptRecord {
+        token: ledger(1),
+        from: wire(3),
+        amount: Nat::from(100u8),
+        memo: vec![5; 16],
+        block_index: Nat::from(44u8),
     }
 }
 
@@ -451,6 +476,7 @@ fn swapped(mode: SwapMode, leftover: Option<Delivery>) -> Swapped {
         hops: vec![hop()],
         delivery: to_dex(1, 90),
         leftover,
+        deposit: Some(receipt()),
     }
 }
 
@@ -470,6 +496,7 @@ fn swapped_record(
         hops: vec![hop_record()],
         delivery: dex_record(ledger(2), 90),
         leftover,
+        deposit: Some(receipt_record()),
     }
 }
 
@@ -674,12 +701,24 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 token: TokenId(0),
                 from: account(1),
                 amount: u128::MAX,
+                purpose: Purpose::Swap,
+                memo: [7; 16],
+                created_at_time: 5,
+                reply: LedgerReply::Unknown {
+                    message: text("timeout"),
+                },
             },
             V::DepositStarted {
                 transfer: 1,
                 token: ledger(1),
                 from: wire(1),
                 amount: nat_from_u128(u128::MAX),
+                purpose: api::TransferPurpose::Swap,
+                memo: vec![7; 16],
+                created_at_time: 5,
+                reply: api::LedgerReplyRecord::Unknown {
+                    message: "timeout".to_string(),
+                },
             },
         ),
         (
@@ -688,7 +727,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 token: TokenId(1),
                 from: account(1),
                 to: account(2),
-                gross: 110,
+                amount: 100,
                 fee: 10,
             },
             V::WithdrawStarted {
@@ -696,52 +735,20 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 token: ledger(2),
                 from: wire(1),
                 to: wire(2),
-                gross: Nat::from(110u8),
+                amount: Nat::from(100u8),
                 fee: Nat::from(10u8),
             },
         ),
         (
-            EventKind::PullStarted {
-                transfers: vec![TransferId(3), TransferId(4)],
-                funding_of: FundingOf::Swap,
-            },
-            V::PullStarted {
-                transfers: vec![3, 4],
-                funding_of: api::FundingOf::Swap,
-            },
-        ),
-        (
-            EventKind::PullStarted {
-                transfers: vec![TransferId(3)],
-                funding_of: FundingOf::OpenPosition { pool: PoolId(0) },
-            },
-            V::PullStarted {
-                transfers: vec![3],
-                funding_of: api::FundingOf::OpenPosition { pool: wire_pool() },
-            },
-        ),
-        (
-            EventKind::PullStarted {
-                transfers: Vec::new(),
-                funding_of: FundingOf::AddLiquidity {
-                    position: PositionId(9),
-                },
-            },
-            V::PullStarted {
-                transfers: Vec::new(),
-                funding_of: api::FundingOf::AddLiquidity { position: 9 },
-            },
-        ),
-        (
             EventKind::Swapped(Box::new(swapped(SwapMode::ExactInput, None))),
-            V::Swapped(swapped_record(api::SwapMode::ExactInput, None)),
+            V::Swapped(Box::new(swapped_record(api::SwapMode::ExactInput, None))),
         ),
         (
             EventKind::Swapped(Box::new(swapped(SwapMode::ExactOutput, Some(to_wallet(0))))),
-            V::Swapped(swapped_record(
+            V::Swapped(Box::new(swapped_record(
                 api::SwapMode::ExactOutput,
                 Some(wallet_record(ledger(1))),
-            )),
+            ))),
         ),
         (
             EventKind::LiquidityAdded(Box::new(LiquidityAdded {
@@ -749,7 +756,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 opened: true,
                 owner: account(1),
                 from: account(2),
-                source: Source::DexBalance,
+                source: Source::Wallet,
                 pool: PoolId(0),
                 tick_lower: -60,
                 tick_upper: 60,
@@ -761,13 +768,14 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 fees_owed1: 15,
                 minimums: minimums(),
                 returned: vec![to_dex(0, 1), to_wallet(1)],
+                deposits: vec![receipt()],
             })),
             V::LiquidityAdded(api::LiquidityAddedRecord {
                 position: 9,
                 opened: true,
                 owner: wire(1),
                 from: wire(2),
-                source: api::SourceKind::DexBalance,
+                source: api::SourceKind::Wallet,
                 pool: wire_pool(),
                 tick_lower: -60,
                 tick_upper: 60,
@@ -779,6 +787,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 fees_owed1: Nat::from(15u8),
                 minimums: wire_minimums(),
                 returned: vec![dex_record(ledger(1), 1), wallet_record(ledger(2))],
+                deposits: vec![receipt_record()],
             }),
         ),
         (
@@ -852,12 +861,32 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
         (
             EventKind::TransferFailed {
                 transfer: TransferId(1),
-                cause: FailCause::FeeNotCovered { fee: 20 },
+                cause: FailCause::FeeChanged {
+                    old_fee: 10,
+                    new_fee: Some(20),
+                },
             },
             V::TransferFailed {
                 transfer: 1,
-                cause: api::FailCauseRecord::FeeNotCovered {
-                    fee: Nat::from(20u8),
+                cause: api::FailCauseRecord::FeeChanged {
+                    old_fee: Nat::from(10u8),
+                    new_fee: Some(Nat::from(20u8)),
+                },
+            },
+        ),
+        (
+            EventKind::TransferFailed {
+                transfer: TransferId(1),
+                cause: FailCause::FeeChanged {
+                    old_fee: u128::MAX,
+                    new_fee: None,
+                },
+            },
+            V::TransferFailed {
+                transfer: 1,
+                cause: api::FailCauseRecord::FeeChanged {
+                    old_fee: nat_from_u128(u128::MAX),
+                    new_fee: None,
                 },
             },
         ),
@@ -876,14 +905,14 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             },
         ),
         (
-            EventKind::TransferUnknown {
+            EventKind::TransferPending {
                 transfer: TransferId(1),
                 attempt: 3,
                 reply: LedgerReply::Unknown {
                     message: text("timeout"),
                 },
             },
-            V::TransferUnknown {
+            V::TransferPending {
                 transfer: 1,
                 attempt: 3,
                 reply: api::LedgerReplyRecord::Unknown {
@@ -892,31 +921,17 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             },
         ),
         (
-            EventKind::TransferUnknown {
+            EventKind::TransferPending {
                 transfer: TransferId(1),
                 attempt: 4,
                 reply: LedgerReply::Executed { block_index: 77 },
             },
-            V::TransferUnknown {
+            V::TransferPending {
                 transfer: 1,
                 attempt: 4,
                 reply: api::LedgerReplyRecord::Executed {
                     block_index: Nat::from(77u8),
                 },
-            },
-        ),
-        (
-            EventKind::TransferRetried {
-                transfer: TransferId(1),
-                reason: RetryReason::BadFee { new_fee: 30 },
-                created_at_time: 5,
-            },
-            V::TransferRetried {
-                transfer: 1,
-                reason: api::RetryReasonRecord::BadFee {
-                    new_fee: Nat::from(30u8),
-                },
-                created_at_time: 5,
             },
         ),
         (
@@ -995,12 +1010,14 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 amount: 50,
                 to: account(5),
                 transfer: TransferId(6),
+                fee: 10,
             },
             V::ProtocolFeesCollected {
                 token: ledger(1),
                 amount: Nat::from(50u8),
                 to: wire(5),
                 transfer: 6,
+                fee: Nat::from(10u8),
             },
         ),
         (
@@ -1028,53 +1045,125 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             },
         ),
         (
-            EventKind::FundingRefunded {
-                pull_event: EventId(12),
-                funding_of: FundingOf::Swap,
-                reason: RefundReason::FailedAfterPull {
+            EventKind::TokenPauseChanged {
+                token: TokenId(1),
+                paused: true,
+                by: TokenPauseBy::Dex {
+                    transfer: TransferId(5),
+                },
+            },
+            V::TokenPauseChanged {
+                token: ledger(2),
+                paused: true,
+                by: api::TokenPauseBy::Dex { transfer: 5 },
+            },
+        ),
+        (
+            EventKind::DepositRefunded {
+                purpose: Purpose::Swap,
+                reason: RefundReason::OperationFailed {
                     error: text("slippage"),
                 },
                 refunds: vec![to_wallet(0)],
+                deposits: vec![DepositReceipt {
+                    token: TokenId(1),
+                    from: account(3),
+                    amount: 1_000,
+                    memo: [7; 16],
+                    block_index: u128::MAX,
+                }],
             },
-            V::FundingRefunded {
-                pull_event: 12,
-                funding_of: api::FundingOf::Swap,
-                reason: api::RefundReasonRecord::FailedAfterPull {
+            V::DepositRefunded {
+                purpose: api::TransferPurpose::Swap,
+                reason: api::RefundReasonRecord::OperationFailed {
                     error: "slippage".to_string(),
                 },
                 refunds: vec![wallet_record(ledger(1))],
+                deposits: vec![api::DepositReceiptRecord {
+                    token: ledger(2),
+                    from: account_to_wire(&account(3)),
+                    amount: nat_from_u128(1_000),
+                    memo: vec![7; 16],
+                    block_index: nat_from_u128(u128::MAX),
+                }],
             },
         ),
         (
-            EventKind::FundingRefunded {
-                pull_event: EventId(12),
-                funding_of: FundingOf::Swap,
-                reason: RefundReason::CompanionPull {
-                    transfer: TransferId(3),
+            EventKind::DepositRefunded {
+                purpose: Purpose::AddLiquidity,
+                reason: RefundReason::OtherDepositFailed {
+                    token: TokenId(1),
+                    transfer: Some(TransferId(3)),
                 },
                 refunds: Vec::new(),
+                deposits: Vec::new(),
             },
-            V::FundingRefunded {
-                pull_event: 12,
-                funding_of: api::FundingOf::Swap,
-                reason: api::RefundReasonRecord::CompanionPull { transfer: 3 },
+            V::DepositRefunded {
+                purpose: api::TransferPurpose::AddLiquidity,
+                reason: api::RefundReasonRecord::OtherDepositFailed {
+                    token: ledger(2),
+                    transfer: Some(3),
+                },
                 refunds: Vec::new(),
+                deposits: Vec::new(),
             },
         ),
         (
-            EventKind::FundingRefunded {
-                pull_event: EventId(12),
-                funding_of: FundingOf::Swap,
+            EventKind::DepositRefunded {
+                purpose: Purpose::AddLiquidity,
+                reason: RefundReason::OtherDepositFailed {
+                    token: TokenId(0),
+                    transfer: None,
+                },
+                refunds: vec![to_wallet(1)],
+                deposits: Vec::new(),
+            },
+            V::DepositRefunded {
+                purpose: api::TransferPurpose::AddLiquidity,
+                reason: api::RefundReasonRecord::OtherDepositFailed {
+                    token: ledger(1),
+                    transfer: None,
+                },
+                refunds: vec![wallet_record(ledger(2))],
+                deposits: Vec::new(),
+            },
+        ),
+        (
+            EventKind::DepositRefunded {
+                purpose: Purpose::Swap,
                 reason: RefundReason::LateSettle {
                     transfer: TransferId(4),
+                    block_index: u128::MAX,
+                    duplicate: true,
                 },
                 refunds: vec![to_dex(1, 3)],
+                deposits: Vec::new(),
             },
-            V::FundingRefunded {
-                pull_event: 12,
-                funding_of: api::FundingOf::Swap,
-                reason: api::RefundReasonRecord::LateSettle { transfer: 4 },
+            V::DepositRefunded {
+                purpose: api::TransferPurpose::Swap,
+                reason: api::RefundReasonRecord::LateSettle {
+                    transfer: 4,
+                    block_index: nat_from_u128(u128::MAX),
+                    duplicate: true,
+                },
                 refunds: vec![dex_record(ledger(2), 3)],
+                deposits: Vec::new(),
+            },
+        ),
+        (
+            EventKind::Deposited {
+                token: TokenId(2),
+                from: account(3),
+                amount: 1_000,
+                memo: [9; 16],
+                block_index: 812_345,
+            },
+            V::Deposited {
+                token: ledger(3),
+                from: wire(3),
+                amount: Nat::from(1_000u16),
+                memo: vec![9; 16],
+                block_index: Nat::from(812_345u32),
             },
         ),
     ]
@@ -1144,7 +1233,47 @@ fn every_event_kind_shows_ledgers_pool_keys_and_nats() {
         numbers.insert(kind.number());
         assert_eq!(event_kind_view(&kind, &store), Some(view), "{kind:?}");
     }
-    assert_eq!(numbers.len(), 26, "every kind number is covered");
+    // Every kind number but the retired 11.
+    let expected: std::collections::BTreeSet<u8> = (0..=26).filter(|n| *n != 11).collect();
+    assert_eq!(numbers, expected, "every kind number is covered");
+}
+
+/// A hop's reply view names its pool's key and the tokens it moved, in its direction, and
+/// carries the ticks it crossed and its steps.
+#[test]
+fn hop_results_name_the_tokens_each_hop_moves() {
+    let store = named_store();
+    let back = HopRecord {
+        zero_for_one: false,
+        ..hop()
+    };
+    let results = hop_results(&[hop(), back], &store).unwrap();
+    let expected = |token_in, token_out| api::HopResult {
+        pool: wire_pool(),
+        token_in,
+        token_out,
+        amount_in: Nat::from(1u8),
+        amount_out: Nat::from(2u8),
+        lp_fee: Nat::from(3u8),
+        protocol_fee: Nat::from(4u8),
+        sqrt_price_x96_after: Nat::from(5u8),
+        tick_after: -6,
+        liquidity_after: Nat::from(7u8),
+        initialized_ticks_crossed: 9,
+        steps: 8,
+    };
+    assert_eq!(
+        results,
+        vec![
+            expected(ledger(1), ledger(2)),
+            expected(ledger(2), ledger(1))
+        ]
+    );
+    let missing = HopRecord {
+        pool: PoolId(5),
+        ..hop()
+    };
+    assert_eq!(hop_results(&[missing], &store), None);
 }
 
 #[test]
@@ -1174,6 +1303,10 @@ fn a_kind_naming_a_token_or_pool_without_a_row_has_no_view() {
             token: TokenId(9),
             from: account(1),
             amount: 1,
+            purpose: Purpose::Deposit,
+            memo: [0; 16],
+            created_at_time: 1,
+            reply: LedgerReply::Executed { block_index: 1 },
         },
         EventKind::PoolCreated {
             pool: PoolId(0),
@@ -1184,10 +1317,6 @@ fn a_kind_naming_a_token_or_pool_without_a_row_has_no_view() {
             sqrt_price_x96: U256::ONE,
             tick: 0,
         },
-        EventKind::PullStarted {
-            transfers: Vec::new(),
-            funding_of: FundingOf::OpenPosition { pool: PoolId(5) },
-        },
         EventKind::Swapped(Box::new(Swapped {
             hops: vec![HopRecord {
                 pool: PoolId(5),
@@ -1196,16 +1325,109 @@ fn a_kind_naming_a_token_or_pool_without_a_row_has_no_view() {
             ..swapped(SwapMode::ExactInput, None)
         })),
         EventKind::Swapped(Box::new(swapped(SwapMode::ExactInput, Some(to_dex(9, 1))))),
-        EventKind::FundingRefunded {
-            pull_event: EventId(1),
-            funding_of: FundingOf::Swap,
+        EventKind::DepositRefunded {
+            purpose: Purpose::Swap,
             reason: RefundReason::LateSettle {
                 transfer: TransferId(1),
+                block_index: 1,
+                duplicate: false,
             },
             refunds: vec![to_dex(0, 1), to_wallet(9)],
+            deposits: Vec::new(),
+        },
+        EventKind::DepositRefunded {
+            purpose: Purpose::AddLiquidity,
+            reason: RefundReason::OtherDepositFailed {
+                token: TokenId(9),
+                transfer: None,
+            },
+            refunds: Vec::new(),
+            deposits: Vec::new(),
+        },
+        EventKind::DepositRefunded {
+            purpose: Purpose::Swap,
+            reason: RefundReason::OperationFailed {
+                error: text("slippage"),
+            },
+            refunds: Vec::new(),
+            deposits: vec![DepositReceipt {
+                token: TokenId(9),
+                from: account(1),
+                amount: 1,
+                memo: [0; 16],
+                block_index: 1,
+            }],
+        },
+        EventKind::Deposited {
+            token: TokenId(9),
+            from: account(1),
+            amount: 1,
+            memo: [0; 16],
+            block_index: 1,
         },
     ];
     for kind in missing {
         assert_eq!(event_kind_view(&kind, &store), None, "{kind:?}");
+    }
+}
+
+#[test]
+fn every_purpose_keeps_its_name() {
+    let purposes = [
+        (Purpose::Deposit, api::TransferPurpose::Deposit),
+        (Purpose::Withdraw, api::TransferPurpose::Withdraw),
+        (Purpose::Swap, api::TransferPurpose::Swap),
+        (Purpose::AddLiquidity, api::TransferPurpose::AddLiquidity),
+        (
+            Purpose::RemoveLiquidity,
+            api::TransferPurpose::RemoveLiquidity,
+        ),
+        (Purpose::CollectFees, api::TransferPurpose::CollectFees),
+        (Purpose::Refund, api::TransferPurpose::Refund),
+        (Purpose::ProtocolFees, api::TransferPurpose::ProtocolFees),
+    ];
+    for (purpose, wire) in purposes {
+        assert_eq!(purpose_to_wire(purpose), wire);
+    }
+}
+
+#[test]
+fn every_route_refusal_has_its_public_name() {
+    let (a, b) = (ledger(1), ledger(2));
+    let cases = [
+        (RouteError::EmptyPath, api::SwapFailure::EmptyPath),
+        (
+            RouteError::TooManyHops { hops: 5 },
+            api::SwapFailure::PathTooLong { max: 4, len: 5 },
+        ),
+        (
+            RouteError::TokenNotApproved(a),
+            api::SwapFailure::TokenNotApproved { token: a },
+        ),
+        (
+            RouteError::RepeatedToken(b),
+            api::SwapFailure::RepeatedToken { token: b },
+        ),
+        (
+            RouteError::FeeTierNotFound { fee: 7 },
+            api::SwapFailure::FeeTierNotFound { fee: 7 },
+        ),
+        (
+            RouteError::PoolNotFound {
+                token0: a,
+                token1: b,
+                fee: 3_000,
+            },
+            api::SwapFailure::PoolNotInitialized {
+                pool: api::PoolKey {
+                    token0: a,
+                    token1: b,
+                    fee: 3_000,
+                },
+            },
+        ),
+    ];
+    for (error, failure) in cases {
+        assert_eq!(route_error(error), failure);
     }
 }

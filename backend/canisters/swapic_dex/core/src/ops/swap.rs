@@ -3,11 +3,11 @@
 use alloy_primitives::U256;
 
 use super::{
-    deadline_passed, paused, paused_token, send_back, token, withdraw_to_wallet, Commit,
+    credit, deadline_passed, paused, paused_token, send_back, token, withdraw_to_wallet, Commit,
     Destination, Unexpected,
 };
-use crate::events::{Delivery, HopRecord, Source, Swapped};
-use crate::journal::Purpose;
+use crate::events::{Delivery, DepositReceipt, HopRecord, Source, Swapped};
+use crate::journal::{Purpose, WithdrawalAmounts};
 use crate::math::MathError;
 use crate::pool::{self, HopOutcome, PoolError, StepBudget, SwapAmount};
 use crate::route::{Hop, SwapMode, ValidatedRoute};
@@ -28,6 +28,10 @@ pub struct SwapArgs {
     /// take; with a wallet source it is also what was deposited.
     pub limit: u128,
     pub deadline: Option<u64>,
+    /// The landed wallet deposit that pays for a wallet source, credited to `from` in this
+    /// commit: the route input (exact input) or the most the route may take (exact output),
+    /// from `from`, in the route's input token. `None` for a DEX balance source.
+    pub deposit: Option<DepositReceipt>,
 }
 
 /// A route as it ran: what entered it, what it produced, and each hop in swap order.
@@ -137,13 +141,13 @@ pub(super) fn hop_failure(error: PoolError, pool: PoolId) -> SwapFailure {
 /// Swaps along `route` (validated, so no token repeats) for the caller.
 ///
 /// Checks the deadline and the switches (swaps; deposits for a wallet source; withdrawals for
-/// a wallet destination) and that no route token is paused. Then it debits the route input
-/// from `from`'s DEX balance (a wallet source's deposit was credited there before), runs the
-/// hops on this overlay with a fresh budget of `max_swap_steps`, checks slippage on what
-/// lands, and delivers: a DEX balance credit, or a withdrawal to the wallet, owned by `from`,
-/// whose amount pays the output token's fee on top. An exact output with a wallet source
-/// sends the unused input back to the wallet when it is above the fee and nothing is paused;
-/// otherwise it stays in the DEX balance.
+/// a wallet destination) and that no route token is paused. A wallet source's landed deposit
+/// is credited to `from` first. Then it debits the route input from `from`'s DEX balance,
+/// runs the hops on this overlay with a fresh budget of `max_swap_steps`, checks slippage on
+/// what lands, and delivers: a DEX balance credit, or a withdrawal to the wallet, owned by
+/// `from`, that lands `amount_out` and pays the output token's fee on top. An exact output
+/// with a wallet source sends the unused input back to the wallet when it is above the fee
+/// and nothing is paused; otherwise it stays in the DEX balance.
 pub fn swap<S: Store>(
     ov: &mut Overlay<'_, S>,
     route: &ValidatedRoute,
@@ -165,6 +169,7 @@ pub fn swap<S: Store>(
     if args.amount == 0 {
         return Err(SwapFailure::AmountZero);
     }
+    credit_wallet_deposit(ov, route, args)?;
     let out_fee = token(ov, route.token_out())?.fee;
     let mut budget = StepBudget::new(config.limits.max_swap_steps);
     let divisor = config.protocol_fee_divisor;
@@ -186,10 +191,12 @@ pub fn swap<S: Store>(
             route.token_out(),
             to,
             args.from,
-            run.amount_out,
-            out_fee,
-            Purpose::Payout(commit.event),
-            commit.now,
+            WithdrawalAmounts {
+                amount: landed,
+                fee: out_fee,
+            },
+            Purpose::Swap,
+            commit,
         )?,
     };
     let leftover = leftover(ov, route, args, run.amount_in, commit)?;
@@ -205,7 +212,34 @@ pub fn swap<S: Store>(
         hops: run.hops,
         delivery,
         leftover,
+        deposit: args.deposit,
     })
+}
+
+/// Credits the landed deposit of a wallet source to `from`, after checking that it pays for
+/// exactly this swap. A DEX balance source takes none.
+fn credit_wallet_deposit<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    route: &ValidatedRoute,
+    args: &SwapArgs,
+) -> Result<(), SwapFailure> {
+    let deposited = match route.mode() {
+        SwapMode::ExactInput => args.amount,
+        SwapMode::ExactOutput => args.limit,
+    };
+    match (args.source, args.deposit) {
+        (Source::DexBalance, None) => Ok(()),
+        (Source::Wallet, Some(deposit))
+            if deposit.token == route.token_in()
+                && deposit.from == args.from
+                && deposit.amount == deposited =>
+        {
+            Ok(credit(ov, &deposit)?)
+        }
+        _ => Err(SwapFailure::Unexpected(Box::new(
+            Unexpected::DepositMismatch,
+        ))),
+    }
 }
 
 /// Exact input: debit the input, run the route, and check what lands against the minimum.
@@ -291,6 +325,7 @@ fn leftover<S: Store>(
         args.from,
         route.token_in(),
         unused,
+        Purpose::Swap,
         commit,
     )?))
 }

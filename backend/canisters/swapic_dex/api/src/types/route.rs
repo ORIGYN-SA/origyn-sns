@@ -1,7 +1,7 @@
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{PauseSwitch, PoolKey};
+use crate::{with_common_errors, PoolKey};
 
 /// One hop of a route. In an exact input route the token is the hop's output; in an exact
 /// output route it is the hop's input. Both paths are in swap order.
@@ -66,53 +66,61 @@ pub struct HopResult {
     pub sqrt_price_x96_after: Nat,
     pub tick_after: i32,
     pub liquidity_after: Nat,
+    /// The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them
+    /// (`initializedTicksCrossedList`).
+    pub initialized_ticks_crossed: u32,
     /// Swap loop passes.
     pub steps: u32,
 }
 
-/// Why a route is not valid.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum RouteError {
-    EmptyPath,
-    PathTooLong { max: u32, len: u64 },
-    RepeatedToken(Principal),
-    TokenNotApproved(Principal),
-    FeeTierNotFound(u32),
-    PoolNotFound(PoolKey),
-}
-
-/// Why a swap could not run.
-#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum SwapFailure {
-    SlippageExceeded {
-        amount_out: Nat,
-        amount_out_minimum: Nat,
-    },
-    InputAboveMaximum {
-        amount_in: Nat,
-        amount_in_maximum: Nat,
-    },
-    NotEnoughLiquidity {
-        pool: PoolKey,
-    },
-    ZeroOutput {
-        pool: PoolKey,
-    },
-    TooManySteps {
-        limit: u32,
-    },
-    InsufficientBalance {
-        token: Principal,
-        balance: Nat,
-        required: Nat,
-    },
-    PayoutBelowFee {
-        amount: Nat,
-        fee: Nat,
-    },
-    ReserveShortfall {
-        pool: PoolKey,
-    },
-    Paused(PauseSwitch),
-    DeadlinePassed,
+with_common_errors! {
+    /// Why a swap or a quote cannot run: every `CommonError` case, then the route's and the
+    /// engine's own. Nothing moved.
+    pub enum SwapFailure {
+        EmptyPath,
+        PathTooLong {
+            max: u32,
+            len: u64,
+        },
+        RepeatedToken {
+            token: Principal,
+        },
+        FeeTierNotFound {
+            fee: u32,
+        },
+        PoolNotInitialized {
+            pool: PoolKey,
+        },
+        /// The recipient would get less than `amount_out_minimum`.
+        TooLittleReceived {
+            amount_out: Nat,
+            amount_out_minimum: Nat,
+        },
+        /// The route would take more than `amount_in_maximum`.
+        TooMuchRequested {
+            amount_in: Nat,
+            amount_in_maximum: Nat,
+        },
+        /// Also the reply of the reserve check, which should never fire.
+        NotEnoughLiquidity {
+            pool: PoolKey,
+        },
+        ZeroOutput {
+            pool: PoolKey,
+        },
+        /// The trade crosses too many ticks; try a smaller amount.
+        TooManySteps {
+            limit: u32,
+        },
+        InsufficientDexBalance {
+            token: Principal,
+            balance: Nat,
+            required: Nat,
+        },
+        /// To a wallet: nothing would land after the ledger fee.
+        AmountOutBelowFee {
+            amount_out: Nat,
+            fee: Nat,
+        },
+    }
 }

@@ -8,19 +8,22 @@ use std::collections::BTreeMap;
 use alloy_primitives::U256;
 use candid::Principal;
 use swapic_dex_core::events::{
-    self, Event, EventKind, FeesCollected, FundingOf, LiquidityAdded, LiquidityRemoved,
+    self, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
     RefundReason, Source, Swapped, GENESIS_PARENT,
 };
 use swapic_dex_core::invariants;
-use swapic_dex_core::journal::{Owner, Purpose, PushAmounts, TransferRecord};
+use swapic_dex_core::journal::{
+    deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferRecord,
+    WithdrawalAmounts,
+};
 use swapic_dex_core::ops::{
     self, AddLiquidityArgs, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
-    Destination, FundingFailure, FundingRefund, LiquidityAmounts, LiquidityFailure,
-    OpenPositionArgs, Pulled, Quote, RemoveLiquidityArgs, SwapArgs, SwapFailure,
+    DepositFailure, DepositRefund, Destination, LiquidityAmounts, LiquidityFailure,
+    OpenPositionArgs, Quote, RemoveLiquidityArgs, SettledDeposit, SwapArgs, SwapFailure,
 };
 use swapic_dex_core::pool::StepBudget;
 use swapic_dex_core::replay;
-use swapic_dex_core::route::{self, PathKey, RouteRequest, ValidatedRoute};
+use swapic_dex_core::route::{self, PathKey, RouteRequest, SwapMode, ValidatedRoute};
 use swapic_dex_core::store::{apply, Changes, MemStore, Overlay, Store};
 use swapic_dex_core::types::{
     Account, Config, EventId, Fee, FeeTier, Limits, PoolId, PoolState, PositionId, TokenId,
@@ -43,6 +46,8 @@ pub struct Dex {
     /// Everything deposited, per token, less what withdrawals took out: the books must hold
     /// exactly this.
     deposited: BTreeMap<TokenId, u128>,
+    /// Deposits made so far: each one's memo and block index.
+    receipts: u64,
 }
 
 impl Dex {
@@ -54,6 +59,7 @@ impl Dex {
             events: Vec::new(),
             tip: GENESIS_PARENT,
             deposited: BTreeMap::new(),
+            receipts: 0,
         };
         let config = Config {
             fee_tiers: tiers
@@ -202,161 +208,175 @@ impl Dex {
         })
     }
 
-    /// A deposit: the transfer is recorded, then it settles and is credited.
+    /// A deposit that landed for a call, with a memo and a block index of its own: its
+    /// receipt. The call's operation credits it, or `refund_deposits` sends it back; either
+    /// counts it in what came in.
+    pub fn receipt(&mut self, from: Account, token: TokenId, amount: u128) -> DepositReceipt {
+        self.receipts += 1;
+        DepositReceipt {
+            token,
+            from,
+            amount,
+            memo: deposit_memo(self.receipts),
+            block_index: u128::from(self.receipts),
+        }
+    }
+
+    /// Counts landed deposits in what came in.
+    fn came_in<'a>(&mut self, deposits: impl IntoIterator<Item = &'a DepositReceipt>) {
+        for deposit in deposits {
+            *self.deposited.entry(deposit.token).or_default() += deposit.amount;
+        }
+    }
+
+    /// A `deposit` call that landed: credited to `account` in one commit.
     pub fn deposit(&mut self, account: Account, token: TokenId, amount: u128) {
-        let commit = self.next_commit();
-        let mut ov = Overlay::new(&self.live);
-        let transfer = ov.alloc_transfer_id().unwrap();
-        let record = TransferRecord::pull(
-            transfer,
-            token,
-            account,
-            amount,
-            Purpose::Deposit,
-            commit.now,
-        )
+        let receipt = self.receipt(account, token, amount);
+        self.call(account.owner, |ov, _| {
+            Ok::<_, DepositFailure>((ops::deposit(ov, &receipt)?, ()))
+        })
         .unwrap();
-        ov.set_transfer(transfer, Some(record));
-        let changes = ov.into_changes();
-        let kind = EventKind::DepositStarted {
-            transfer,
-            token,
-            from: account,
-            amount,
-        };
-        self.append(account.owner, kind, changes);
-        self.settle(transfer).unwrap();
-        *self.deposited.entry(token).or_default() += amount;
+        self.came_in([&receipt]);
     }
 
-    /// Deposits for one call: recorded together, then each settles. Returns the number of the
-    /// event that started them and what each one credited.
-    pub fn deposit_for_call(
+    /// The landed deposits that pay for the desired `amounts` of `pool`'s tokens from the
+    /// wallet of `from`: one per token above zero. None for a DEX balance source.
+    pub fn wallet_deposits(
         &mut self,
-        account: Account,
-        amounts: &[(TokenId, u128)],
-        call: FundingOf,
-    ) -> (EventId, Vec<Pulled>) {
-        let commit = self.next_commit();
-        let mut ov = Overlay::new(&self.live);
-        let mut transfers = Vec::new();
-        for (token, amount) in amounts {
-            let id = ov.alloc_transfer_id().unwrap();
-            let purpose = Purpose::Funding(commit.event);
-            let record =
-                TransferRecord::pull(id, *token, account, *amount, purpose, commit.now).unwrap();
-            ov.set_transfer(id, Some(record));
-            transfers.push(id);
+        from: Account,
+        pool: PoolId,
+        amounts: &LiquidityAmounts,
+        source: Source,
+    ) -> [Option<DepositReceipt>; 2] {
+        if source == Source::DexBalance {
+            return [None, None];
         }
-        let changes = ov.into_changes();
-        let kind = EventKind::PullStarted {
-            transfers: transfers.clone(),
-            funding_of: call,
-        };
-        self.append(account.owner, kind, changes);
-        let mut credited = Vec::new();
-        for (transfer, (token, amount)) in transfers.into_iter().zip(amounts) {
-            credited.push(self.settle(transfer).unwrap());
-            *self.deposited.entry(*token).or_default() += amount;
-        }
-        (commit.event, credited)
+        let state = self.pool(pool);
+        let pays = [
+            (state.token0, amounts.amount0_desired),
+            (state.token1, amounts.amount1_desired),
+        ];
+        pays.map(|(token, amount)| (amount > 0).then(|| self.receipt(from, token, amount)))
     }
 
-    /// Records a deposit for a call that ended before the deposit settled.
-    pub fn start_late_deposit(
+    /// A deposit for a call whose ledger answer was lost: saved as its journal record, which
+    /// the settle timer settles later (`settle`). Returns the record's id.
+    pub fn lose_deposit(
         &mut self,
         account: Account,
         token: TokenId,
         amount: u128,
-        call: FundingOf,
-    ) -> (EventId, TransferId) {
-        let commit = self.next_commit();
-        let mut ov = Overlay::new(&self.live);
-        let id = ov.alloc_transfer_id().unwrap();
-        let purpose = Purpose::Funding(commit.event);
-        let record = TransferRecord::pull(id, token, account, amount, purpose, commit.now).unwrap();
-        ov.set_transfer(id, Some(record));
-        let changes = ov.into_changes();
-        let kind = EventKind::PullStarted {
-            transfers: vec![id],
-            funding_of: call,
-        };
-        self.append(account.owner, kind, changes);
-        *self.deposited.entry(token).or_default() += amount;
-        (commit.event, id)
-    }
-
-    /// A settled deposit: credits it to the account it came from.
-    pub fn settle(&mut self, transfer: TransferId) -> Result<Pulled, FundingFailure> {
-        let block_index = u128::from(transfer.0) + 1_000;
-        self.call(dex_principal(), |ov, _| {
-            let credited = ops::credit(ov, transfer, block_index, false)?;
-            Ok((credited.kind(), credited.pulled))
+        purpose: Purpose,
+    ) -> TransferId {
+        self.receipts += 1;
+        let memo = deposit_memo(self.receipts);
+        self.call(account.owner, |ov, commit| {
+            let call = DepositCall {
+                token,
+                from: account,
+                amount,
+                purpose,
+                memo,
+                created_at_time: commit.now,
+            };
+            let id = ov.alloc_transfer_id().unwrap();
+            ov.set_transfer(id, Some(call.record(id, commit.event)));
+            let kind = EventKind::DepositStarted {
+                transfer: id,
+                token,
+                from: account,
+                amount,
+                purpose,
+                memo,
+                created_at_time: commit.now,
+                reply: LedgerReply::Unknown {
+                    message: ErrorText::new("lost"),
+                },
+            };
+            Ok::<_, DepositFailure>((kind, id))
         })
+        .unwrap()
     }
 
-    /// A withdrawal of `amount` from the DEX balance of `account` to its own wallet, which
-    /// gets `amount` less the fee: the balance is debited and the withdrawal recorded;
-    /// `settle_withdrawal` closes it.
-    pub fn withdraw(&mut self, account: Account, token: TokenId, amount: u128) -> TransferId {
-        let commit = self.next_commit();
+    /// The settle timer found the deposit `transfer` executed: it is closed by the core rule,
+    /// credited, or sent back when its call has ended.
+    pub fn settle(&mut self, transfer: TransferId) -> Result<SettledDeposit, DepositFailure> {
+        let record = self.live.transfer(transfer);
+        let block_index = u128::from(transfer.0) + 1_000;
+        let settled = self.call(dex_principal(), |ov, commit| {
+            let settled = ops::settle_deposit(ov, transfer, block_index, false, commit)?;
+            Ok::<_, DepositFailure>((settled.kind(), settled))
+        })?;
+        if let Some(record) = record {
+            *self.deposited.entry(record.token).or_default() += record.amount;
+        }
+        Ok(settled)
+    }
+
+    /// A withdrawal from the DEX balance of `account` to its own wallet that takes `total` from
+    /// the balance: the wallet gets `total` less the fee. `settle_withdrawal` closes it.
+    pub fn withdraw(&mut self, account: Account, token: TokenId, total: u128) -> TransferId {
         let fee = self.live.token(token).unwrap().fee;
-        let mut ov = Overlay::new(&self.live);
-        ov.sub_balance(&account, token, amount).unwrap();
-        let id = ov.alloc_transfer_id().unwrap();
-        let amounts = PushAmounts { gross: amount, fee };
-        let owner = Owner::Account(account);
-        let record = TransferRecord::push(
-            id,
-            token,
-            account,
-            owner,
-            amounts,
-            Purpose::Withdraw,
-            commit.now,
-        )
-        .unwrap();
-        ov.set_transfer(id, Some(record));
-        let changes = ov.into_changes();
-        let kind = EventKind::WithdrawStarted {
-            transfer: id,
-            token,
-            from: account,
-            to: account,
-            gross: amount,
+        let amounts = WithdrawalAmounts {
+            amount: total - fee,
             fee,
         };
-        self.append(account.owner, kind, changes);
-        id
+        self.call(account.owner, |ov, commit| {
+            ov.sub_balance(&account, token, total).unwrap();
+            let id = ov.alloc_transfer_id().unwrap();
+            let start = RecordStart {
+                purpose: Purpose::Withdraw,
+                event: commit.event,
+                now: commit.now,
+            };
+            let owner = Owner::Account(account);
+            let record =
+                TransferRecord::withdrawal(id, token, account, owner, amounts, start).unwrap();
+            ov.set_transfer(id, Some(record));
+            let kind = EventKind::WithdrawStarted {
+                transfer: id,
+                token,
+                from: account,
+                to: account,
+                amount: amounts.amount,
+                fee,
+            };
+            Ok::<_, DepositFailure>((kind, id))
+        })
+        .unwrap()
     }
 
     /// A withdrawal the ledger executed: its record closes and its whole amount, fee
     /// included, has left the DEX.
     pub fn settle_withdrawal(&mut self, transfer: TransferId) {
         let record = self.live.transfer(transfer).unwrap();
-        assert!(record.is_push());
+        assert!(record.is_withdrawal());
         let kind = EventKind::TransferSettled {
             transfer,
             block_index: u128::from(transfer.0) + 1_000,
             duplicate: false,
         };
         self.record(dex_principal(), kind, |ov| ov.set_transfer(transfer, None));
-        *self.deposited.get_mut(&record.token).unwrap() -= record.gross;
+        *self.deposited.get_mut(&record.token).unwrap() -= record.in_transit().unwrap();
     }
 
-    pub fn refund(
+    /// Sends back `deposits`, the landed deposits of a call for `purpose` that could not use
+    /// them.
+    pub fn refund_deposits(
         &mut self,
-        deposit_event: EventId,
-        call: FundingOf,
+        purpose: Purpose,
         reason: RefundReason,
-        credited: &[Pulled],
-    ) -> Result<FundingRefund, FundingFailure> {
-        self.call(dex_principal(), |ov, commit| {
-            let refund = ops::refund_funding(ov, deposit_event, call, reason, credited, commit)?;
-            Ok((refund.kind(), refund))
-        })
+        deposits: &[DepositReceipt],
+    ) -> Result<DepositRefund, DepositFailure> {
+        let refund = self.call(dex_principal(), |ov, commit| {
+            let refund = ops::refund_deposits(ov, purpose, reason, deposits, commit)?;
+            Ok::<_, DepositFailure>((refund.kind(), refund))
+        })?;
+        self.came_in(deposits);
+        Ok(refund)
     }
 
+    /// Opens a position. From the wallet, landed deposits of the desired amounts pay for it.
     pub fn open(
         &mut self,
         owner: Account,
@@ -364,6 +384,20 @@ impl Dex {
         range: (i32, i32),
         amounts: LiquidityAmounts,
         source: Source,
+    ) -> Result<LiquidityAdded, LiquidityFailure> {
+        let deposits = self.wallet_deposits(owner, pool, &amounts, source);
+        self.open_paid(owner, pool, range, amounts, source, deposits)
+    }
+
+    /// Opens a position paid by `deposits`: landed deposits for a wallet source.
+    pub fn open_paid(
+        &mut self,
+        owner: Account,
+        pool: PoolId,
+        range: (i32, i32),
+        amounts: LiquidityAmounts,
+        source: Source,
+        deposits: [Option<DepositReceipt>; 2],
     ) -> Result<LiquidityAdded, LiquidityFailure> {
         let args = OpenPositionArgs {
             owner,
@@ -373,11 +407,15 @@ impl Dex {
             tick_upper: range.1,
             amounts,
             deadline: None,
+            deposits,
         };
-        self.call(owner.owner, |ov, commit| {
+        let added = self.call(owner.owner, |ov, commit| {
             let added = ops::open_position(ov, &args, commit)?;
-            Ok((EventKind::LiquidityAdded(Box::new(added.clone())), added))
-        })
+            let kind = EventKind::LiquidityAdded(Box::new(added.clone()));
+            Ok::<_, LiquidityFailure>((kind, added))
+        })?;
+        self.came_in(deposits.iter().flatten());
+        Ok(added)
     }
 
     /// Opens a position with both desired amounts, no minimums, from the DEX balance.
@@ -399,6 +437,7 @@ impl Dex {
         .unwrap()
     }
 
+    /// Adds to a position. From the wallet, landed deposits of the desired amounts pay for it.
     pub fn add(
         &mut self,
         from: Account,
@@ -406,17 +445,37 @@ impl Dex {
         amounts: LiquidityAmounts,
         source: Source,
     ) -> Result<LiquidityAdded, LiquidityFailure> {
+        let deposits = match self.live.position(position) {
+            Some(held) => self.wallet_deposits(from, held.pool, &amounts, source),
+            None => [None, None],
+        };
+        self.add_paid(from, position, amounts, source, deposits)
+    }
+
+    /// Adds to a position, paid by `deposits`: landed deposits for a wallet source.
+    pub fn add_paid(
+        &mut self,
+        from: Account,
+        position: PositionId,
+        amounts: LiquidityAmounts,
+        source: Source,
+        deposits: [Option<DepositReceipt>; 2],
+    ) -> Result<LiquidityAdded, LiquidityFailure> {
         let args = AddLiquidityArgs {
             from,
             source,
             position,
             amounts,
             deadline: None,
+            deposits,
         };
-        self.call(from.owner, |ov, commit| {
+        let added = self.call(from.owner, |ov, commit| {
             let added = ops::add_liquidity(ov, &args, commit)?;
-            Ok((EventKind::LiquidityAdded(Box::new(added.clone())), added))
-        })
+            let kind = EventKind::LiquidityAdded(Box::new(added.clone()));
+            Ok::<_, LiquidityFailure>((kind, added))
+        })?;
+        self.came_in(deposits.iter().flatten());
+        Ok(added)
     }
 
     pub fn remove(
@@ -465,12 +524,31 @@ impl Dex {
         route::validate(request, &self.live).unwrap()
     }
 
+    /// A swap. From the wallet without a deposit given, a landed deposit pays for it: the
+    /// input (exact input) or the most the route may take (exact output).
     pub fn swap(&mut self, request: &RouteRequest, args: SwapArgs) -> Result<Swapped, SwapFailure> {
         let route = self.route(request);
-        self.call(args.from.owner, |ov, commit| {
+        let args = match (args.source, args.deposit) {
+            (Source::Wallet, None) => {
+                let deposited = match route.mode() {
+                    SwapMode::ExactInput => args.amount,
+                    SwapMode::ExactOutput => args.limit,
+                };
+                let deposit = self.receipt(args.from, route.token_in(), deposited);
+                SwapArgs {
+                    deposit: Some(deposit),
+                    ..args
+                }
+            }
+            _ => args,
+        };
+        let swapped = self.call(args.from.owner, |ov, commit| {
             let swapped = ops::swap(ov, &route, &args, commit)?;
-            Ok((EventKind::Swapped(Box::new(swapped.clone())), swapped))
-        })
+            let kind = EventKind::Swapped(Box::new(swapped.clone()));
+            Ok::<_, SwapFailure>((kind, swapped))
+        })?;
+        self.came_in(args.deposit.iter());
+        Ok(swapped)
     }
 
     pub fn quote(&self, request: &RouteRequest, amount: u128) -> Result<Quote, SwapFailure> {
@@ -558,6 +636,7 @@ pub fn balance_swap(account: Account, amount: u128, limit: u128) -> SwapArgs {
         amount,
         limit,
         deadline: None,
+        deposit: None,
     }
 }
 

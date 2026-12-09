@@ -11,9 +11,9 @@ pub enum PauseSwitch {
     AddLiquidity,
     /// Also covers `collect_fees`.
     RemoveLiquidity,
-    /// Every pull, including wallet-funded operations.
+    /// Every deposit, including those of swaps and liquidity calls paid from a wallet.
     Deposits,
-    /// Every push, including wallet deliveries, refunds and protocol fee collection.
+    /// Every withdrawal, including wallet deliveries, refunds and protocol fee collection.
     Withdrawals,
 }
 
@@ -99,5 +99,5 @@ pub enum PauseTarget {
 pub enum GuardianError {
     NotGuardian,
     EmptyRequest,
-    TokenNotApproved(Principal),
+    TokenNotApproved { token: Principal },
 }

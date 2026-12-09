@@ -4,8 +4,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::journal::{
-    on_reply, FailCause, LedgerError, LedgerReply, Owner, Purpose, PushAmounts, RetryReason,
-    Settlement, TransferRecord,
+    on_reply, FailCause, LedgerError, LedgerReply, Owner, Purpose, RecordStart, RetryReason,
+    Settlement, TransferRecord, WithdrawalAmounts,
 };
 use crate::route::SwapMode;
 use crate::store::testing::{self, fee, spacing, tick_info, token_info};
@@ -27,7 +27,7 @@ fn wallet(transfer: u64) -> Delivery {
         transfer: TransferId(transfer),
         to: bob(),
         token: TokenId(1),
-        gross: 1_000,
+        amount: 1_000,
         fee: 10,
     }
 }
@@ -119,7 +119,7 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
                 withdrawals: true,
                 ..PauseState::default()
             },
-            reason: Some(ErrorText::new("push refused: InsufficientFunds")),
+            reason: Some(ErrorText::new("withdrawal refused: InsufficientFunds")),
         },
         EventKind::GuardiansChanged {
             guardians: vec![Principal::anonymous(), Principal::management_canister()],
@@ -139,18 +139,20 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             token: TokenId(0),
             from: alice(),
             amount: 500,
+            purpose: Purpose::Swap,
+            memo: *b"SWAPICDX\0\0\0\0\0\0\0\x01",
+            created_at_time: 1_700_000_000_000_000_000,
+            reply: LedgerReply::Unknown {
+                message: ErrorText::new("SysUnknown"),
+            },
         },
         EventKind::WithdrawStarted {
             transfer: TransferId(2),
             token: TokenId(1),
             from: alice(),
             to: bob(),
-            gross: 1_000,
+            amount: 990,
             fee: 10,
-        },
-        EventKind::PullStarted {
-            transfers: vec![TransferId(3), TransferId(4)],
-            funding_of: FundingOf::OpenPosition { pool: PoolId(3) },
         },
         EventKind::Swapped(Box::new(Swapped {
             from: alice(),
@@ -164,13 +166,20 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             hops: vec![hop(0), hop(1)],
             delivery: wallet(5),
             leftover: Some(credit(1)),
+            deposit: Some(DepositReceipt {
+                token: TokenId(0),
+                from: alice(),
+                amount: 1_100_000,
+                memo: [0xEF; 16],
+                block_index: 77,
+            }),
         })),
         EventKind::LiquidityAdded(Box::new(LiquidityAdded {
             position: PositionId(41),
             opened: true,
             owner: alice(),
             from: Account::new(alice().owner, Some([1; 32])),
-            source: Source::DexBalance,
+            source: Source::Wallet,
             pool: PoolId(3),
             tick_lower: -600,
             tick_upper: 600,
@@ -185,6 +194,13 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
                 amount1: 99,
             },
             returned: vec![credit(2)],
+            deposits: vec![DepositReceipt {
+                token: TokenId(1),
+                from: Account::new(alice().owner, Some([1; 32])),
+                amount: 102,
+                memo: [0xEE; 16],
+                block_index: 78,
+            }],
         })),
         EventKind::LiquidityRemoved(Box::new(LiquidityRemoved {
             position: PositionId(42),
@@ -223,7 +239,7 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
                 balance: 0,
             })),
         },
-        EventKind::TransferUnknown {
+        EventKind::TransferPending {
             transfer: TransferId(7),
             attempt: 2,
             reply: LedgerReply::Unknown {
@@ -232,7 +248,7 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
         },
         EventKind::TransferRetried {
             transfer: TransferId(8),
-            reason: RetryReason::BadFee { new_fee: 20 },
+            reason: RetryReason::TooOld,
             created_at_time: 1_700_000_000_000_000_000,
         },
         EventKind::TransferStuck {
@@ -254,23 +270,44 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             amount: u128::MAX,
             to: bob(),
             transfer: TransferId(10),
+            fee: 10,
         },
         EventKind::TokenPauseChanged {
             token: TokenId(2),
             paused: true,
             by: TokenPauseBy::Guardian,
         },
-        EventKind::FundingRefunded {
-            pull_event: EventId(11),
-            funding_of: FundingOf::AddLiquidity {
-                position: PositionId(41),
+        EventKind::DepositRefunded {
+            purpose: Purpose::AddLiquidity,
+            reason: RefundReason::OtherDepositFailed {
+                token: TokenId(2),
+                transfer: Some(TransferId(4)),
             },
-            reason: RefundReason::CompanionPull {
-                transfer: TransferId(4),
-            },
-            refunds: vec![wallet(12)],
+            refunds: vec![wallet(12), credit(3)],
+            deposits: vec![DepositReceipt {
+                token: TokenId(1),
+                from: alice(),
+                amount: 3,
+                memo: [0xCD; 16],
+                block_index: u128::MAX,
+            }],
+        },
+        EventKind::Deposited {
+            token: TokenId(2),
+            from: bob(),
+            amount: u128::MAX,
+            memo: [0xAB; 16],
+            block_index: 812_345,
         },
     ]
+}
+
+/// The sample of kind `number`.
+fn sample_of(number: u8) -> EventKind {
+    sample_kinds()
+        .into_iter()
+        .find(|kind| kind.number() == number)
+        .unwrap()
 }
 
 /// An event of `kind` with a few changes, linked to `parent`.
@@ -307,117 +344,181 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// The stored bytes of one sample of every kind. These bytes are permanent: an event
 /// written today must decode the same way in every later version.
-const GOLDEN_KINDS: [&str; 26] = [
-    // 0
-    concat!(
-        "8200818a018301020366633066666565f44a0707070707070707070781581d08080808080808080808080808",
-        "0808080808080808080808080808080885f4f4f4f4f4008182190bb8183c8b19271000000000000000000000",
+const GOLDEN_KINDS: [(u8, &str); 26] = [
+    (
+        0,
+        concat!(
+            "8200818a018301020366633066666565f44a0707070707070707070781581d08080808080808080808080808",
+            "0808080808080808080808080808080885f4f4f4f4f4008182190bb8183c8b19271000000000000000000000",
+        ),
     ),
-    // 1
-    "8201828301020363616263",
-    // 2
-    concat!(
-        "820289004a00000000000000020101634943500819271082581d040404040404040404040404040404040404",
-        "040404040404040404040440820080814a000000000000000001015820ababababababababababababababab",
-        "ababababababababababababababababab",
+    (
+        1,
+        "8201828301020363616263",
     ),
-    // 3
-    "82038219271018c8",
-    // 4
-    "8204818b0000000000000000000000",
-    // 5
-    concat!(
-        "8205838202810985f4f4f4f4f5781f7075736820726566757365643a20496e73756666696369656e7446756e",
-        "6473",
+    (
+        2,
+        concat!(
+            "820289004a00000000000000020101634943500819271082581d040404040404040404040404040404040404",
+            "040404040404040404040440820080814a000000000000000001015820ababababababababababababababab",
+            "ababababababababababababababababab",
+        ),
     ),
-    // 6
-    "82068182410440",
-    // 7
-    "82078104",
-    // 8
-    "820887030001190bb8183cc24d0100000000000000000000000000",
-    // 9
-    "8209840100824a01010101010101010101401901f4",
-    // 10
-    concat!(
-        "820a860201824a010101010101010101014082581d0202020202020202020202020202020202020202020202",
-        "020202020202582003030303030303030303030303030303030303030303030303030303030303031903e80a",
+    (
+        3,
+        "82038219271018c8",
     ),
-    // 11
-    "820b8282030482018103",
-    // 12
-    concat!(
-        "820c818b824a010101010101010101014082018082018000021a000f42401a000dbba01a0010c8e0828b00f5",
-        "1a000f42401a000f1b301908ca1902eec24d010000000000000000000000003a000d89e7c250ffffffffffff",
-        "ffffffffffffffffffff03028b01f41a000f42401a000f1b301908ca1902eec24d0100000000000000000000",
-        "00003a000d89e7c250ffffffffffffffffffffffffffffffff03028201850582581d02020202020202020202",
-        "0202020202020202020202020202020202020258200303030303030303030303030303030303030303030303",
-        "030303030303030303011903e80a820083824a01010101010101010101400001",
+    (
+        4,
+        "8204818b0000000000000000000000",
     ),
-    // 13
-    concat!(
-        "820d81901829f5824a0101010101010101010140824a01010101010101010101582001010101010101010101",
-        "01010101010101010101010101010101010101010101820080033902571902581a075bcd151a075bcd150a18",
-        "6400008209186381820083824a01010101010101010101400002",
+    (
+        5,
+        concat!(
+            "8205838202810985f4f4f4f4f578257769746864726177616c20726566757365643a20496e73756666696369",
+            "656e7446756e6473",
+        ),
     ),
-    // 14
-    concat!(
-        "820e818e182a824a0101010101010101010140033902571902580500f501020304820000828201850682581d",
-        "0202020202020202020202020202020202020202020202020202020202582003030303030303030303030303",
-        "03030303030303030303030303030303030303011903e80a820083824a01010101010101010101400007",
+    (
+        6,
+        "82068182410440",
     ),
-    // 15
-    concat!(
-        "820f81881829824a0101010101010101010140033902571902580304818201850882581d0202020202020202",
-        "0202020202020202020202020202020202020202025820030303030303030303030303030303030303030303",
-        "0303030303030303030303011903e80a",
+    (
+        7,
+        "82078104",
     ),
-    // 16
-    "821083051a000c6539f5",
-    // 17
-    "8211820682008182018182028100",
-    // 18
-    "82128307028203816a537973556e6b6e6f776e",
-    // 19
-    "82138308820081141b17979cfe362a0000",
-    // 20
-    "82148109",
-    // 21
-    "82158409f5184d83010203",
-    // 22
-    "821683010a14",
-    // 23
-    concat!(
-        "82178401c250ffffffffffffffffffffffffffffffff82581d02020202020202020202020202020202020202",
-        "0202020202020202020258200303030303030303030303030303030303030303030303030303030303030303",
-        "0a",
+    (
+        8,
+        "820887030001190bb8183cc24d0100000000000000000000000000",
     ),
-    // 24
-    "8218188302f5820180",
-    // 25
-    concat!(
-        "821819840b820281182982018104818201850c82581d02020202020202020202020202020202020202020202",
-        "0202020202020258200303030303030303030303030303030303030303030303030303030303030303011903",
-        "e80a",
+    (
+        9,
+        concat!(
+            "8209880100824a01010101010101010101401901f482028050535741504943445800000000000000011b1797",
+            "9cfe362a00008203816a537973556e6b6e6f776e",
+        ),
+    ),
+    (
+        10,
+        concat!(
+            "820a860201824a010101010101010101014082581d0202020202020202020202020202020202020202020202",
+            "020202020202582003030303030303030303030303030303030303030303030303030303030303031903de0a",
+        ),
+    ),
+    (
+        12,
+        concat!(
+            "820c818c824a010101010101010101014082018082018000021a000f42401a000dbba01a0010c8e0828b00f5",
+            "1a000f42401a000f1b301908ca1902eec24d010000000000000000000000003a000d89e7c250ffffffffffff",
+            "ffffffffffffffffffff03028b01f41a000f42401a000f1b301908ca1902eec24d0100000000000000000000",
+            "00003a000d89e7c250ffffffffffffffffffffffffffffffff03028201850582581d02020202020202020202",
+            "0202020202020202020202020202020202020258200303030303030303030303030303030303030303030303",
+            "030303030303030303011903e80a820083824a010101010101010101014000018500824a0101010101010101",
+            "0101401a0010c8e050efefefefefefefefefefefefefefefef184d",
+        ),
+    ),
+    (
+        13,
+        concat!(
+            "820d81911829f5824a0101010101010101010140824a01010101010101010101582001010101010101010101",
+            "01010101010101010101010101010101010101010101820180033902571902581a075bcd151a075bcd150a18",
+            "6400008209186381820083824a01010101010101010101400002818501824a01010101010101010101582001",
+            "01010101010101010101010101010101010101010101010101010101010101186650eeeeeeeeeeeeeeeeeeee",
+            "eeeeeeeeeeee184e",
+        ),
+    ),
+    (
+        14,
+        concat!(
+            "820e818e182a824a0101010101010101010140033902571902580500f501020304820000828201850682581d",
+            "0202020202020202020202020202020202020202020202020202020202582003030303030303030303030303",
+            "03030303030303030303030303030303030303011903e80a820083824a01010101010101010101400007",
+        ),
+    ),
+    (
+        15,
+        concat!(
+            "820f81881829824a0101010101010101010140033902571902580304818201850882581d0202020202020202",
+            "0202020202020202020202020202020202020202025820030303030303030303030303030303030303030303",
+            "0303030303030303030303011903e80a",
+        ),
+    ),
+    (
+        16,
+        "821083051a000c6539f5",
+    ),
+    (
+        17,
+        "8211820682008182018182028100",
+    ),
+    (
+        18,
+        "82128307028203816a537973556e6b6e6f776e",
+    ),
+    (19, "821383088201801b17979cfe362a0000"),
+    (
+        20,
+        "82148109",
+    ),
+    (
+        21,
+        "82158409f5184d83010203",
+    ),
+    (
+        22,
+        "821683010a14",
+    ),
+    (
+        23,
+        concat!(
+            "82178501c250ffffffffffffffffffffffffffffffff82581d02020202020202020202020202020202020202",
+            "0202020202020202020258200303030303030303030303030303030303030303030303030303030303030303",
+            "0a0a",
+        ),
+    ),
+    (
+        24,
+        "8218188302f5820180",
+    ),
+    (
+        25,
+        concat!(
+            "821819848203808201820204828201850c82581d020202020202020202020202020202020202020202020202",
+            "020202020258200303030303030303030303030303030303030303030303030303030303030303011903e80a",
+            "820083824a01010101010101010101400003818501824a01010101010101010101400350cdcdcdcdcdcdcdcd",
+            "cdcdcdcdcdcdcdcdc250ffffffffffffffffffffffffffffffff",
+        ),
+    ),
+    (
+        26,
+        concat!(
+            "82181a850282581d020202020202020202020202020202020202020202020202020202020258200303030303",
+            "030303030303030303030303030303030303030303030303030303c250ffffffffffffffffffffffffffffff",
+            "ff50abababababababababababababababab1a000c6539",
+        ),
     ),
 ];
 
 #[test]
 fn kinds_carry_their_permanent_numbers() {
-    let kinds = sample_kinds();
-    assert_eq!(kinds.len(), 26);
-    for (kind, number) in kinds.iter().zip(0u8..) {
-        assert_eq!(kind.number(), number);
-        let bytes = minicbor::to_vec(kind).unwrap();
+    let numbers: Vec<u8> = sample_kinds().iter().map(EventKind::number).collect();
+    // Number 11 is retired and never reused.
+    let expected: Vec<u8> = (0..=26).filter(|number| *number != 11).collect();
+    assert_eq!(numbers, expected);
+    for kind in sample_kinds() {
+        let bytes = minicbor::to_vec(&kind).unwrap();
         // A two-element array, then the variant number.
         assert_eq!(bytes[0], 0x82);
-        assert_eq!(minicbor::decode::<u8>(&bytes[1..]).unwrap(), number);
+        assert_eq!(minicbor::decode::<u8>(&bytes[1..]).unwrap(), kind.number());
     }
+    // Bytes of the retired number decode as no kind at all.
+    assert!(minicbor::decode::<EventKind>(&[0x82, 0x0b, 0x80]).is_err());
 }
 
 #[test]
 fn golden_bytes_of_every_kind() {
-    for (kind, golden) in sample_kinds().iter().zip(GOLDEN_KINDS) {
+    for (kind, (number, golden)) in sample_kinds().iter().zip(GOLDEN_KINDS) {
+        assert_eq!(kind.number(), number);
         let bytes = minicbor::to_vec(kind).unwrap();
         assert_eq!(hex(&bytes), golden, "kind {}", kind.number());
         assert_eq!(
@@ -448,6 +549,28 @@ fn golden_bytes_of_an_event() {
     assert_eq!(decode(&unhex(GOLDEN_EVENT)).unwrap(), event);
 }
 
+/// Who paused a token, byte for byte: each is `[variant, [fields]]`, as stored events keep it.
+#[test]
+fn golden_bytes_of_who_paused_a_token() {
+    let cases = [
+        (TokenPauseBy::Sns, "820080"),
+        (TokenPauseBy::Guardian, "820180"),
+        (
+            TokenPauseBy::Dex {
+                transfer: TransferId(9),
+            },
+            "82028109",
+        ),
+    ];
+    for (by, golden) in cases {
+        assert_eq!(hex(&minicbor::to_vec(by).unwrap()), golden);
+        assert_eq!(
+            minicbor::decode::<TokenPauseBy>(&unhex(golden)).unwrap(),
+            by
+        );
+    }
+}
+
 #[test]
 fn damaged_events_are_refused() {
     use crate::store::testing::refuses_damaged_copies;
@@ -464,27 +587,27 @@ fn damaged_events_are_refused() {
     ] {
         refuses_damaged_copies(&by);
     }
-    for by in [TokenPauseBy::Sns, TokenPauseBy::Guardian] {
-        refuses_damaged_copies(&by);
-    }
-    for funding in [
-        FundingOf::Swap,
-        FundingOf::OpenPosition { pool: PoolId(1) },
-        FundingOf::AddLiquidity {
-            position: PositionId(2),
+    for by in [
+        TokenPauseBy::Sns,
+        TokenPauseBy::Guardian,
+        TokenPauseBy::Dex {
+            transfer: TransferId(1),
         },
     ] {
-        refuses_damaged_copies(&funding);
+        refuses_damaged_copies(&by);
     }
     for reason in [
-        RefundReason::FailedAfterPull {
+        RefundReason::OperationFailed {
             error: ErrorText::new("slippage"),
         },
-        RefundReason::CompanionPull {
-            transfer: TransferId(3),
+        RefundReason::OtherDepositFailed {
+            token: TokenId(1),
+            transfer: None,
         },
         RefundReason::LateSettle {
             transfer: TransferId(4),
+            block_index: u128::MAX,
+            duplicate: true,
         },
     ] {
         refuses_damaged_copies(&reason);
@@ -506,7 +629,7 @@ fn damaged_events_are_refused() {
 /// caller, and both decoders show it.
 #[test]
 fn hardening_31_every_event_names_its_caller() {
-    let kind = sample_kinds().swap_remove(8);
+    let kind = sample_of(8);
     assert!(matches!(kind, EventKind::PoolCreated { .. }));
     let creator = Principal::from_slice(&[0x42; 29]);
     let event = Event {
@@ -531,7 +654,7 @@ fn recorded(settlement: Settlement, transfer: TransferId, reply: &LedgerReply) -
             duplicate,
         },
         Settlement::Failed { cause, .. } => EventKind::TransferFailed { transfer, cause },
-        Settlement::Unknown => EventKind::TransferUnknown {
+        Settlement::Unknown => EventKind::TransferPending {
             transfer,
             attempt: 1,
             reply: reply.clone(),
@@ -542,30 +665,36 @@ fn recorded(settlement: Settlement, transfer: TransferId, reply: &LedgerReply) -
             reason,
             created_at_time: 2,
         },
-        Settlement::RefreshFee => EventKind::TransferRetried {
+        Settlement::RefreshFee => EventKind::TransferFailed {
             transfer,
-            reason: RetryReason::BadFee { new_fee: 15 },
-            created_at_time: 2,
+            cause: FailCause::FeeChanged {
+                old_fee: 10,
+                new_fee: Some(15),
+            },
         },
     }
 }
 
-/// The old swap event was written before the payout, and a payout that failed left no trace.
-/// Every way a payout can end, or wait, has an event that names it.
+/// The old swap event was written before its withdrawal, and a withdrawal that failed left no
+/// trace. Every way a withdrawal can end, or wait, has an event that names it.
 #[test]
 fn hardening_77_every_transfer_outcome_has_an_event() {
-    let amounts = PushAmounts {
-        gross: 1_000,
+    let amounts = WithdrawalAmounts {
+        amount: 990,
         fee: 10,
     };
-    let payout = TransferRecord::push(
+    let start = RecordStart {
+        purpose: Purpose::Swap,
+        event: EventId(3),
+        now: 1,
+    };
+    let withdrawal = TransferRecord::withdrawal(
         TransferId(4),
         TokenId(1),
         bob(),
         Owner::Account(alice()),
         amounts,
-        Purpose::Payout(EventId(3)),
-        1,
+        start,
     )
     .unwrap();
     let lost = LedgerReply::Unknown {
@@ -573,28 +702,28 @@ fn hardening_77_every_transfer_outcome_has_an_event() {
     };
     let replies = [
         (
-            payout.clone(),
+            withdrawal.clone(),
             LedgerKind::Dfinity,
             LedgerReply::Executed { block_index: 9 },
         ),
         (
-            payout.clone(),
+            withdrawal.clone(),
             LedgerKind::Dfinity,
             LedgerReply::Refused(LedgerError::InsufficientFunds { balance: 0 }),
         ),
-        (payout.clone(), LedgerKind::Dfinity, lost.clone()),
+        (withdrawal.clone(), LedgerKind::Dfinity, lost.clone()),
         (
-            payout.after_unknown(&lost, 1),
+            withdrawal.after_unknown(&lost, 1),
             LedgerKind::Other,
             lost.clone(),
         ),
         (
-            payout.clone(),
+            withdrawal.clone(),
             LedgerKind::Dfinity,
             LedgerReply::Refused(LedgerError::TooOld),
         ),
         (
-            payout.clone(),
+            withdrawal.clone(),
             LedgerKind::Dfinity,
             LedgerReply::Refused(LedgerError::BadFee { expected_fee: 15 }),
         ),
@@ -602,13 +731,13 @@ fn hardening_77_every_transfer_outcome_has_an_event() {
     let mut numbers = Vec::new();
     for (record, ledger, reply) in replies {
         let kind = recorded(on_reply(&record, ledger, &reply, 2), record.id, &reply);
-        numbers.push(kind.number());
+        numbers.extend([kind.number()]);
         assert_eq!(
             minicbor::decode::<EventKind>(&minicbor::to_vec(&kind).unwrap()).unwrap(),
             kind
         );
     }
-    assert_eq!(numbers, vec![16, 17, 18, 20, 19, 19]);
+    assert_eq!(numbers, vec![16, 17, 18, 20, 19, 17]);
 }
 
 #[test]
@@ -645,7 +774,7 @@ fn trailing_bytes_are_refused() {
     ))
     .unwrap();
     let end = bytes.len();
-    bytes.push(0x00);
+    bytes.extend([0x00]);
     assert_eq!(decode(&bytes), Err(DecodeError::TrailingBytes { at: end }));
 }
 
@@ -674,11 +803,11 @@ fn malformed_events_are_refused() {
 fn hardening_46_unknown_kind_shows_as_none_without_a_panic() {
     let event = sample_event(EventKind::ProtocolFeeSet { divisor: 4 }, GENESIS_PARENT);
     let bytes = encode(&event).unwrap();
-    // The kind starts with 82 07 (array of two, kind 7). Make it kind 26, one this code
+    // The kind starts with 82 07 (array of two, kind 7). Make it kind 27, one this code
     // does not know.
     let at = bytes.windows(2).position(|w| w == [0x82, 0x07]).unwrap();
     let mut newer = bytes.clone();
-    newer.splice(at + 1..at + 2, [0x18, 26]);
+    newer.splice(at + 1..at + 2, [0x18, 27]);
     assert!(matches!(decode(&newer), Err(DecodeError::Malformed { .. })));
     let unknown = EventSummary {
         time: event.time,
@@ -735,7 +864,7 @@ fn newer_events_with_extra_fields_still_decode() {
     let mut bytes = encode(&event).unwrap();
     assert_eq!(bytes[0], 0x85);
     bytes[0] = 0x86;
-    bytes.push(0xf6);
+    bytes.extend([0xf6]);
     assert_eq!(decode(&bytes).unwrap(), event);
 }
 
@@ -744,7 +873,7 @@ fn newer_events_with_extra_fields_still_decode() {
 /// delivery there still decodes here, without its leftover.
 #[test]
 fn a_later_delivery_in_leftover_reads_as_none() {
-    let kind = sample_kinds().swap_remove(12);
+    let kind = sample_of(12);
     let EventKind::Swapped(swapped) = &kind else {
         panic!("expected a swap");
     };
@@ -784,7 +913,7 @@ fn malformed_reason_is_short() {
 }
 
 fn any_event_bytes() -> impl Strategy<Value = Vec<u8>> {
-    (0..26usize).prop_map(|n| {
+    (0..sample_kinds().len()).prop_map(|n| {
         let kind = sample_kinds().swap_remove(n);
         encode(&sample_event(kind, GENESIS_PARENT)).unwrap()
     })

@@ -12,18 +12,22 @@
 
 use candid::Principal;
 
-use crate::events::Delivery;
-use crate::journal::{JournalError, Owner, Purpose, PushAmounts, TransferRecord};
+use crate::events::{Delivery, DepositReceipt};
+use crate::journal::{
+    refund_amounts, JournalError, Owner, Purpose, RecordStart, TransferRecord, WithdrawalAmounts,
+};
 use crate::pool::PoolError;
 use crate::store::{Overlay, OverlayError, Store};
 use crate::types::{Account, Config, EventId, PauseSwitch, TokenId, TokenInfo};
 
-mod funding;
+mod deposits;
 mod liquidity;
 mod pools;
 mod swap;
 
-pub use funding::{credit, refund_funding, Credited, FundingFailure, FundingRefund, Pulled};
+pub use deposits::{
+    deposit, refund_deposits, settle_deposit, DepositFailure, DepositRefund, SettledDeposit,
+};
 pub use liquidity::{
     add_liquidity, collect_fees, open_position, remove_liquidity, AddLiquidityArgs,
     CollectFeesArgs, LiquidityAmounts, LiquidityFailure, OpenPositionArgs, RemoveLiquidityArgs,
@@ -60,6 +64,10 @@ pub enum Unexpected {
     Journal(JournalError),
     /// A row names a token that is not in the store.
     TokenMissing(TokenId),
+    /// The wallet deposits given do not pay for exactly this call: a wallet source needs one
+    /// landed deposit per token it pays, from the paying account, of exactly the amount the
+    /// call takes from the wallet; a DEX balance source takes none.
+    DepositMismatch,
 }
 
 /// Refuses a call whose deadline is before `now`.
@@ -94,66 +102,85 @@ fn paused_token<S: Store>(store: &S, tokens: &[TokenId]) -> Result<Option<TokenI
     Ok(None)
 }
 
-/// A withdrawal of `amount` to the wallet `to`, recorded in the journal: the books pay
-/// `amount`, the recipient gets `amount - fee`, and `owner` gets `amount` back if the ledger
-/// refuses it for sure. The tokens must already be off the books (out of a reserve or
+/// Credits a landed wallet deposit to the DEX balance of the account that paid it. Every
+/// credit of a landed deposit goes through here, in the commit of the call it paid for or of
+/// its refund. Pauses never stop it: the tokens arrived.
+fn credit<S: Store>(ov: &mut Overlay<'_, S>, deposit: &DepositReceipt) -> Result<(), Unexpected> {
+    token(ov, deposit.token)?;
+    ov.add_balance(&deposit.from, deposit.token, deposit.amount)
+        .map_err(Unexpected::Overlay)
+}
+
+/// A withdrawal to the wallet `to`, recorded in the journal by the commit `commit`: `to`
+/// receives `amounts.amount` and the books pay `amount + fee`, which `owner` gets back if the
+/// ledger refuses it for sure. The tokens must already be off the books (out of a reserve or
 /// debited from a balance).
-#[allow(clippy::too_many_arguments)]
 fn withdraw_to_wallet<S: Store>(
     ov: &mut Overlay<'_, S>,
     token: TokenId,
     to: Account,
     owner: Account,
-    amount: u128,
-    fee: u128,
+    amounts: WithdrawalAmounts,
     purpose: Purpose,
-    now: u64,
+    commit: Commit,
 ) -> Result<Delivery, Unexpected> {
     let id = ov.alloc_transfer_id().map_err(Unexpected::Overlay)?;
-    let amounts = PushAmounts { gross: amount, fee };
-    let record = TransferRecord::push(id, token, to, Owner::Account(owner), amounts, purpose, now)
+    let start = RecordStart {
+        purpose,
+        event: commit.event,
+        now: commit.now,
+    };
+    let record = TransferRecord::withdrawal(id, token, to, Owner::Account(owner), amounts, start)
         .map_err(Unexpected::Journal)?;
     ov.set_transfer(id, Some(record));
     Ok(Delivery::Wallet {
         transfer: id,
         to,
         token,
-        gross: amount,
-        fee,
+        amount: amounts.amount,
+        fee: amounts.fee,
     })
 }
 
-/// Sends `amount` that sits in the DEX balance of `account` back to its wallet when it is
-/// above the token's fee and neither withdrawals nor the token are paused; otherwise it stays
-/// in the DEX balance. The wallet gets `amount - fee`.
+/// How `amount` of `token_id` goes back to a wallet, by the refund rule (`refund_amounts`):
+/// the wallet receives `amount` less the token's fee, so the books pay exactly `amount`.
+/// `None` at or below the fee, or while withdrawals or the token are paused: it stays in the
+/// DEX balance.
+fn back_to_wallet<S: Store>(
+    ov: &Overlay<'_, S>,
+    token_id: TokenId,
+    amount: u128,
+) -> Result<Option<WithdrawalAmounts>, Unexpected> {
+    let info = token(ov, token_id)?;
+    let withdrawals_paused = ov.config().paused.withdrawals;
+    Ok(refund_amounts(
+        amount,
+        info.fee,
+        withdrawals_paused,
+        info.paused,
+    ))
+}
+
+/// Sends `amount` that sits in the DEX balance of `account` back to its wallet, for
+/// `purpose`, by the refund rule (`back_to_wallet`); otherwise it stays in the DEX balance.
 fn send_back<S: Store>(
     ov: &mut Overlay<'_, S>,
     account: Account,
     token_id: TokenId,
     amount: u128,
+    purpose: Purpose,
     commit: Commit,
 ) -> Result<Delivery, Unexpected> {
-    let info = token(ov, token_id)?;
-    let withdrawals_paused = ov.config().paused.withdrawals;
-    if amount <= info.fee || withdrawals_paused || info.paused {
+    let Some(amounts) = back_to_wallet(ov, token_id, amount)? else {
         return Ok(Delivery::DexBalance {
             account,
             token: token_id,
             amount,
         });
-    }
+    };
     ov.sub_balance(&account, token_id, amount)
         .map_err(Unexpected::Overlay)?;
-    withdraw_to_wallet(
-        ov,
-        token_id,
-        account,
-        account,
-        amount,
-        info.fee,
-        Purpose::Refund(commit.event),
-        commit.now,
-    )
+    withdraw_to_wallet(ov, token_id, account, account, amounts, purpose, commit)
 }
 
 /// The owner's principal for ownership checks.

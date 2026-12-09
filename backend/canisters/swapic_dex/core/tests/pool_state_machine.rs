@@ -18,8 +18,8 @@ use alloy_primitives::U256;
 use pool_support::dex::{balance_swap, desired, exact_input, exact_output, Dex, TOKEN_FEE};
 use pool_support::{account, encode_price_sqrt, ledger};
 use proptest::prelude::*;
-use swapic_dex_core::events::{Delivery, FundingOf, LiquidityRemoved, RefundReason, Source};
-use swapic_dex_core::journal::ErrorText;
+use swapic_dex_core::events::{Delivery, DepositReceipt, LiquidityRemoved, RefundReason, Source};
+use swapic_dex_core::journal::{ErrorText, Purpose};
 use swapic_dex_core::math::tick_math::{MAX_SQRT_PRICE, MAX_TICK, MIN_SQRT_PRICE, MIN_TICK};
 use swapic_dex_core::ops::{
     self, CollectFeesArgs, CreatePoolFailure, Destination, LiquidityFailure, Quote,
@@ -255,19 +255,14 @@ fn pick<T: Copy>(items: &[T], index: usize) -> Option<T> {
     items.get(index.checked_rem(items.len())?).copied()
 }
 
-/// What lands of `wanted` from an operation's deliveries: a credit in full, a withdrawal
-/// minus its fee.
+/// What lands of `wanted` from an operation's deliveries: a credit in full, a withdrawal's
+/// amount (its fee is paid on top).
 fn landed(deliveries: &[Delivery], wanted: TokenId) -> u128 {
     deliveries
         .iter()
         .map(|delivery| match *delivery {
             Delivery::DexBalance { token, amount, .. } if token == wanted => amount,
-            Delivery::Wallet {
-                token,
-                gross: amount,
-                fee,
-                ..
-            } if token == wanted => amount - fee,
+            Delivery::Wallet { token, amount, .. } if token == wanted => amount,
             _ => 0,
         })
         .sum()
@@ -326,7 +321,7 @@ fn refused_swap(failure: SwapFailure) {
 }
 
 fn failed_after_deposit() -> RefundReason {
-    RefundReason::FailedAfterPull {
+    RefundReason::OperationFailed {
         error: ErrorText::new("refused"),
     }
 }
@@ -493,7 +488,7 @@ impl Machine {
             .live
             .scan_transfers()
             .into_iter()
-            .filter(|(_, record)| record.is_push())
+            .filter(|(_, record)| record.is_withdrawal())
             .map(|(id, _)| id)
             .collect();
         if let Some(transfer) = pick(&withdrawals, index) {
@@ -535,23 +530,26 @@ impl Machine {
         (lower < upper).then_some((lower, upper))
     }
 
-    /// Deposits `amounts` of the pool's tokens from the wallet of `owner`, runs `op` on them
-    /// and sends them back if it refuses, as the canister's wallet flows do.
+    /// Deposits `amounts` of the pool's tokens from the wallet of `owner` and runs `op` with
+    /// the landed deposits, which it credits in its own commit; if it refuses, they are sent
+    /// back, as the canister's wallet flows do.
     fn paid_from_wallet<T>(
         &mut self,
         owner: Account,
         pool: PoolId,
         amounts: (u128, u128),
-        call: FundingOf,
-        op: impl FnOnce(&mut Dex) -> Result<T, LiquidityFailure>,
+        op: impl FnOnce(&mut Dex, [Option<DepositReceipt>; 2]) -> Result<T, LiquidityFailure>,
     ) -> Result<T, LiquidityFailure> {
-        let state = self.dex.pool(pool);
-        let deposits = [(state.token0, amounts.0), (state.token1, amounts.1)];
-        let (event, credited) = self.dex.deposit_for_call(owner, &deposits, call);
-        let result = op(&mut self.dex);
-        if result.is_err() {
+        let wanted = desired(amounts.0, amounts.1);
+        let deposits = self
+            .dex
+            .wallet_deposits(owner, pool, &wanted, Source::Wallet);
+        let result = op(&mut self.dex, deposits);
+        let landed: Vec<DepositReceipt> = deposits.into_iter().flatten().collect();
+        if result.is_err() && !landed.is_empty() {
             let reason = failed_after_deposit();
-            self.dex.refund(event, call, reason, &credited).unwrap();
+            let purpose = Purpose::AddLiquidity;
+            self.dex.refund_deposits(purpose, reason, &landed).unwrap();
         }
         result
     }
@@ -566,9 +564,8 @@ impl Machine {
     ) {
         let desired = desired(amounts.0, amounts.1);
         let result = if wallet {
-            let call = FundingOf::OpenPosition { pool };
-            self.paid_from_wallet(owner, pool, amounts, call, |dex| {
-                dex.open(owner, pool, range, desired, Source::Wallet)
+            self.paid_from_wallet(owner, pool, amounts, |dex, deposits| {
+                dex.open_paid(owner, pool, range, desired, Source::Wallet, deposits)
             })
         } else {
             self.dex
@@ -593,9 +590,8 @@ impl Machine {
         };
         let desired = desired(amounts.0, amounts.1);
         let result = if wallet {
-            let call = FundingOf::AddLiquidity { position };
-            self.paid_from_wallet(held.owner, held.pool, amounts, call, |dex| {
-                dex.add(held.owner, position, desired, Source::Wallet)
+            self.paid_from_wallet(held.owner, held.pool, amounts, |dex, deposits| {
+                dex.add_paid(held.owner, position, desired, Source::Wallet, deposits)
             })
         } else {
             self.dex
@@ -766,21 +762,21 @@ impl Machine {
             amount,
             limit,
             deadline: None,
+            deposit: None,
         };
         let result = if from_wallet {
             let deposited = if exact_in { amount } else { limit };
-            let (event, credited) =
-                self.dex
-                    .deposit_for_call(trader, &[(token_in, deposited)], FundingOf::Swap);
+            let deposit = self.dex.receipt(trader, token_in, deposited);
             let wallet = SwapArgs {
                 source: Source::Wallet,
+                deposit: Some(deposit),
                 ..args
             };
             let result = self.dex.swap(&request, wallet);
             if result.is_err() {
                 let reason = failed_after_deposit();
                 self.dex
-                    .refund(event, FundingOf::Swap, reason, &credited)
+                    .refund_deposits(Purpose::Swap, reason, &[deposit])
                     .unwrap();
             }
             result

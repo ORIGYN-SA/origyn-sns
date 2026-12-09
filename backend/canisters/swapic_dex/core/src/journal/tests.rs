@@ -20,31 +20,37 @@ fn dex() -> Principal {
     Principal::from_slice(&[9; 10])
 }
 
-fn pull() -> TransferRecord {
-    TransferRecord::pull(
+fn start(purpose: Purpose) -> RecordStart {
+    RecordStart {
+        purpose,
+        event: EventId(8),
+        now: NOW,
+    }
+}
+
+fn deposit() -> TransferRecord {
+    TransferRecord::deposit(
         TransferId(41),
         TokenId(3),
         alice(),
         1_000,
-        Purpose::Funding(EventId(8)),
-        NOW,
+        start(Purpose::Swap),
     )
     .unwrap()
 }
 
-fn push() -> TransferRecord {
-    let amounts = PushAmounts {
-        gross: 1_000,
+fn withdrawal() -> TransferRecord {
+    let amounts = WithdrawalAmounts {
+        amount: 990,
         fee: 10,
     };
-    TransferRecord::push(
+    TransferRecord::withdrawal(
         TransferId(42),
         TokenId(3),
         bob(),
         Owner::Account(alice()),
         amounts,
-        Purpose::Withdraw,
-        NOW,
+        start(Purpose::Withdraw),
     )
     .unwrap()
 }
@@ -81,7 +87,7 @@ fn other(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
 fn failed(reply: &LedgerReply) -> Settlement {
     Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: false,
+        pause_token: false,
     }
 }
 
@@ -117,14 +123,62 @@ fn memo_is_the_prefix_then_the_big_endian_id() {
 }
 
 #[test]
-fn pull_records_hold_the_amount_without_a_fee() {
-    let record = pull();
-    assert_eq!(record.kind, TransferKind::Pull { from: alice() });
-    assert_eq!(record.owner, Owner::Account(alice()));
+fn deposit_memo_is_its_own_prefix_then_the_big_endian_attempt() {
     assert_eq!(
-        (record.gross, record.amount, record.fee),
-        (1_000, 1_000, None)
+        &deposit_memo(0x0102_0304_0506_0708),
+        b"SWAPICDP\x01\x02\x03\x04\x05\x06\x07\x08"
     );
+    assert_eq!(&deposit_memo(u64::MAX)[8..], &[0xFF; 8]);
+    assert_ne!(deposit_memo(1), deposit_memo(2));
+    // A deposit memo never equals a withdrawal memo, whatever the numbers.
+    assert_ne!(deposit_memo(5), memo(TransferId(5)));
+}
+
+fn deposit_call() -> DepositCall {
+    DepositCall {
+        token: TokenId(3),
+        from: alice(),
+        amount: 1_000,
+        purpose: Purpose::AddLiquidity,
+        memo: deposit_memo(77),
+        created_at_time: NOW - 3,
+    }
+}
+
+#[test]
+fn a_deposit_call_becomes_a_record_with_its_own_memo_and_time() {
+    let record = deposit_call().record(TransferId(41), EventId(8));
+    assert_eq!(record.memo, deposit_memo(77));
+    assert_eq!(record.created_at_time, NOW - 3);
+    assert_eq!(record.state, TransferState::InFlight { since: NOW - 3 });
+    assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
+    assert_eq!(record.owner, Owner::Account(alice()));
+    assert_eq!((record.id, record.token), (TransferId(41), TokenId(3)));
+    assert_eq!((record.amount, record.fee), (1_000, None));
+    assert_eq!(
+        (record.purpose, record.event),
+        (Purpose::AddLiquidity, EventId(8))
+    );
+    assert_eq!(record.in_transit(), None);
+}
+
+#[test]
+fn a_deposit_call_survives_its_encoding() {
+    let call = DepositCall {
+        amount: u128::MAX,
+        ..deposit_call()
+    };
+    assert_eq!(round_trip(&call), call);
+}
+
+#[test]
+fn deposit_records_hold_the_amount_without_a_fee() {
+    let record = deposit();
+    assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
+    assert_eq!(record.owner, Owner::Account(alice()));
+    assert_eq!((record.amount, record.fee), (1_000, None));
+    assert_eq!(record.in_transit(), None);
+    assert_eq!((record.purpose, record.event), (Purpose::Swap, EventId(8)));
     assert_eq!(record.memo, memo(TransferId(41)));
     assert_eq!(record.created_at_time, NOW);
     assert_eq!(record.state, TransferState::InFlight { since: NOW });
@@ -136,44 +190,55 @@ fn pull_records_hold_the_amount_without_a_fee() {
         ),
         (0, false, None)
     );
-    assert!(!record.is_push());
+    assert!(!record.is_withdrawal());
     assert_eq!(
-        TransferRecord::pull(TransferId(1), TokenId(3), alice(), 0, Purpose::Deposit, NOW),
+        TransferRecord::deposit(
+            TransferId(1),
+            TokenId(3),
+            alice(),
+            0,
+            start(Purpose::Deposit)
+        ),
         Err(JournalError::ZeroAmount)
     );
 }
 
 #[test]
-fn push_records_pay_the_fee_out_of_gross() {
-    let record = push();
-    assert_eq!(record.kind, TransferKind::Push { to: bob() });
-    assert_eq!(
-        (record.gross, record.amount, record.fee),
-        (1_000, 990, Some(10))
-    );
-    assert!(record.is_push());
-    let build = |gross, fee| {
-        let amounts = PushAmounts { gross, fee };
-        TransferRecord::push(
+fn withdrawal_records_hold_the_amount_and_the_fee_on_top() {
+    let record = withdrawal();
+    assert_eq!(record.kind, TransferKind::Withdrawal { to: bob() });
+    assert_eq!((record.amount, record.fee), (990, Some(10)));
+    assert_eq!(record.in_transit(), Some(1_000));
+    assert!(record.is_withdrawal());
+    let build = |amount, fee| {
+        let amounts = WithdrawalAmounts { amount, fee };
+        TransferRecord::withdrawal(
             TransferId(1),
             TokenId(3),
             bob(),
             Owner::Protocol,
             amounts,
-            Purpose::ProtocolFees,
-            NOW,
+            start(Purpose::ProtocolFees),
         )
     };
-    assert_eq!(build(11, 10).unwrap().amount, 1);
+    assert_eq!(build(1, 10).unwrap().in_transit(), Some(11));
+    assert_eq!(build(0, 10), Err(JournalError::ZeroAmount));
     assert_eq!(
-        build(10, 10),
-        Err(JournalError::GrossNotAboveFee { gross: 10, fee: 10 })
+        build(u128::MAX, 1),
+        Err(JournalError::AmountTooLarge {
+            amount: u128::MAX,
+            fee: 1
+        })
     );
+    assert_eq!(build(u128::MAX, 0).unwrap().in_transit(), Some(u128::MAX));
     assert_eq!(
-        build(9, 10),
-        Err(JournalError::GrossNotAboveFee { gross: 9, fee: 10 })
+        WithdrawalAmounts {
+            amount: u128::MAX - 5,
+            fee: 5
+        }
+        .total(),
+        Some(u128::MAX)
     );
-    assert_eq!(build(u128::MAX, 0).unwrap().amount, u128::MAX);
 }
 
 // The settlement table, first column: every earlier attempt had a definite answer.
@@ -187,8 +252,8 @@ fn table_ok_settles_before_a_lost_reply() {
         block_index: 812_345,
         duplicate: false,
     };
-    assert_eq!(dfinity(&pull(), &reply), settled);
-    assert_eq!(dfinity(&push(), &reply), settled);
+    assert_eq!(dfinity(&deposit(), &reply), settled);
+    assert_eq!(dfinity(&withdrawal(), &reply), settled);
 }
 
 #[test]
@@ -198,61 +263,30 @@ fn table_duplicate_settles_before_a_lost_reply() {
         block_index: 77,
         duplicate: true,
     };
-    assert_eq!(dfinity(&pull(), &reply), settled);
-    assert_eq!(dfinity(&push(), &reply), settled);
+    assert_eq!(dfinity(&deposit(), &reply), settled);
+    assert_eq!(dfinity(&withdrawal(), &reply), settled);
 }
 
 #[test]
-fn table_badfee_push_rebuilds_with_the_new_fee_once() {
+fn table_badfee_withdrawal_refreshes_the_fee_and_fails() {
     let reply = refused(LedgerError::BadFee { expected_fee: 20 });
-    assert_eq!(dfinity(&push(), &reply), Settlement::RefreshFee);
-    let rebuilt = push().rebuilt_with_fee(&reply, 20, LATER).unwrap();
-    assert_eq!(
-        (rebuilt.amount, rebuilt.fee, rebuilt.gross),
-        (980, Some(20), 1_000)
-    );
-    assert_eq!(rebuilt.created_at_time, LATER);
-    assert_eq!(rebuilt.state, TransferState::InFlight { since: LATER });
-    assert_eq!(rebuilt.memo, push().memo);
-    assert_eq!(rebuilt.attempts, 1);
-    // A second BadFee in the same call fails the push for sure.
-    assert_eq!(dfinity(&rebuilt, &reply), failed(&reply));
+    assert_eq!(dfinity(&withdrawal(), &reply), Settlement::RefreshFee);
+    // Never resent with another fee: after a rebuild for the time, BadFee still fails it.
+    let rebuilt = withdrawal().rebuilt(&refused(LedgerError::TooOld), LATER);
+    assert_eq!(dfinity(&rebuilt, &reply), Settlement::RefreshFee);
 }
 
 #[test]
-fn table_badfee_push_fails_when_the_new_fee_eats_the_gross() {
-    let reply = refused(LedgerError::BadFee {
-        expected_fee: 1_000,
-    });
-    assert_eq!(
-        push().rebuilt_with_fee(&reply, 1_000, LATER),
-        Err(FailCause::FeeNotCovered { fee: 1_000 })
-    );
-    assert_eq!(
-        push().rebuilt_with_fee(&reply, u128::MAX, LATER),
-        Err(FailCause::FeeNotCovered { fee: u128::MAX })
-    );
-    assert_eq!(
-        push().rebuilt_with_fee(&reply, 999, LATER).unwrap().amount,
-        1
-    );
-}
-
-#[test]
-fn table_badfee_on_a_pull_fails() {
-    // A pull sets no fee, so the ledger cannot refuse its fee; if it does, nothing moved.
+fn table_badfee_on_a_deposit_fails() {
+    // A deposit sets no fee, so the ledger cannot refuse its fee; if it does, nothing moved.
     let reply = refused(LedgerError::BadFee { expected_fee: 20 });
-    assert_eq!(dfinity(&pull(), &reply), failed(&reply));
-    assert_eq!(
-        pull().rebuilt_with_fee(&reply, 20, LATER),
-        Err(FailCause::Reply(reply))
-    );
+    assert_eq!(dfinity(&deposit(), &reply), failed(&reply));
 }
 
 #[test]
 fn table_too_old_retries_once_then_fails() {
     let reply = refused(LedgerError::TooOld);
-    for record in [pull(), push()] {
+    for record in [deposit(), withdrawal()] {
         let retry = Settlement::Retry {
             reason: RetryReason::TooOld,
         };
@@ -273,7 +307,7 @@ fn table_created_in_future_retries_once_then_fails() {
     let reply = refused(LedgerError::CreatedInFuture {
         ledger_time: NOW - 1,
     });
-    for record in [pull(), push()] {
+    for record in [deposit(), withdrawal()] {
         let retry = Settlement::Retry {
             reason: RetryReason::CreatedInFuture,
         };
@@ -284,42 +318,42 @@ fn table_created_in_future_retries_once_then_fails() {
 }
 
 #[test]
-fn table_pull_insufficient_funds_or_allowance_fails() {
+fn table_deposit_insufficient_funds_or_allowance_fails() {
     for reply in [
         refused(LedgerError::InsufficientFunds { balance: 3 }),
         refused(LedgerError::InsufficientAllowance { allowance: 3 }),
     ] {
-        assert_eq!(dfinity(&pull(), &reply), failed(&reply));
+        assert_eq!(dfinity(&deposit(), &reply), failed(&reply));
     }
 }
 
 #[test]
-fn table_push_insufficient_funds_fails_and_pauses_withdrawals() {
+fn table_withdrawal_insufficient_funds_fails_and_pauses_the_token() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
     let expected = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
-    assert_eq!(dfinity(&push(), &reply), expected);
+    assert_eq!(dfinity(&withdrawal(), &reply), expected);
 }
 
 #[test]
 fn table_other_errors_fail_before_a_lost_reply() {
     let mut replies = other_errors();
-    // A push cannot be refused for allowance; if a ledger says so, it is just another error.
-    replies.push(refused(LedgerError::InsufficientAllowance { allowance: 0 }));
+    // A withdrawal cannot be refused for allowance; if a ledger says so, it is just another error.
+    replies.extend([refused(LedgerError::InsufficientAllowance { allowance: 0 })]);
     for reply in replies {
-        assert_eq!(dfinity(&push(), &reply), failed(&reply), "{reply:?}");
+        assert_eq!(dfinity(&withdrawal(), &reply), failed(&reply), "{reply:?}");
     }
     for reply in other_errors() {
-        assert_eq!(dfinity(&pull(), &reply), failed(&reply), "{reply:?}");
+        assert_eq!(dfinity(&deposit(), &reply), failed(&reply), "{reply:?}");
     }
 }
 
 #[test]
 fn table_unknown_stays_unknown_before_a_lost_reply() {
-    assert_eq!(dfinity(&pull(), &lost()), Settlement::Unknown);
-    assert_eq!(dfinity(&push(), &lost()), Settlement::Unknown);
+    assert_eq!(dfinity(&deposit(), &lost()), Settlement::Unknown);
+    assert_eq!(dfinity(&withdrawal(), &lost()), Settlement::Unknown);
 }
 
 // The settlement table, second column: some earlier attempt had no definite answer.
@@ -331,8 +365,8 @@ fn table_ok_settles_after_a_lost_reply() {
         block_index: 9,
         duplicate: false,
     };
-    assert_eq!(dfinity(&after_lost(pull()), &reply), settled);
-    assert_eq!(dfinity(&after_lost(push()), &reply), settled);
+    assert_eq!(dfinity(&after_lost(deposit()), &reply), settled);
+    assert_eq!(dfinity(&after_lost(withdrawal()), &reply), settled);
 }
 
 #[test]
@@ -344,73 +378,88 @@ fn table_duplicate_settles_after_a_lost_reply() {
         block_index: 812_345,
         duplicate: true,
     };
-    assert_eq!(dfinity(&after_lost(pull()), &reply), settled);
-    assert_eq!(dfinity(&after_lost(push()), &reply), settled);
+    assert_eq!(dfinity(&after_lost(deposit()), &reply), settled);
+    assert_eq!(dfinity(&after_lost(withdrawal()), &reply), settled);
 }
 
 #[test]
-fn table_badfee_push_stays_unknown_after_a_lost_reply() {
+fn table_badfee_withdrawal_stays_unknown_after_a_lost_reply() {
     let reply = refused(LedgerError::BadFee { expected_fee: 20 });
-    assert_eq!(dfinity(&after_lost(push()), &reply), Settlement::Unknown);
+    assert_eq!(
+        dfinity(&after_lost(withdrawal()), &reply),
+        Settlement::Unknown
+    );
 }
 
 #[test]
 fn table_too_old_after_a_lost_reply_is_stuck() {
     let reply = refused(LedgerError::TooOld);
-    assert_eq!(dfinity(&after_lost(pull()), &reply), Settlement::Stuck);
-    assert_eq!(dfinity(&after_lost(push()), &reply), Settlement::Stuck);
+    assert_eq!(dfinity(&after_lost(deposit()), &reply), Settlement::Stuck);
+    assert_eq!(
+        dfinity(&after_lost(withdrawal()), &reply),
+        Settlement::Stuck
+    );
 }
 
 #[test]
 fn table_created_in_future_stays_unknown_after_a_lost_reply() {
     let reply = refused(LedgerError::CreatedInFuture { ledger_time: 0 });
-    assert_eq!(dfinity(&after_lost(pull()), &reply), Settlement::Unknown);
-    assert_eq!(dfinity(&after_lost(push()), &reply), Settlement::Unknown);
+    assert_eq!(dfinity(&after_lost(deposit()), &reply), Settlement::Unknown);
+    assert_eq!(
+        dfinity(&after_lost(withdrawal()), &reply),
+        Settlement::Unknown
+    );
 }
 
 #[test]
-fn table_pull_insufficient_funds_or_allowance_fails_after_a_lost_reply() {
+fn table_deposit_insufficient_funds_or_allowance_fails_after_a_lost_reply() {
     for reply in [
         refused(LedgerError::InsufficientFunds { balance: 0 }),
         refused(LedgerError::InsufficientAllowance { allowance: 0 }),
     ] {
-        assert_eq!(dfinity(&after_lost(pull()), &reply), failed(&reply));
+        assert_eq!(dfinity(&after_lost(deposit()), &reply), failed(&reply));
     }
 }
 
 #[test]
-fn table_push_insufficient_funds_fails_and_pauses_after_a_lost_reply() {
+fn table_withdrawal_insufficient_funds_fails_and_pauses_after_a_lost_reply() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
     let expected = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
-    assert_eq!(dfinity(&after_lost(push()), &reply), expected);
+    assert_eq!(dfinity(&after_lost(withdrawal()), &reply), expected);
 }
 
 #[test]
 fn table_other_errors_stay_unknown_after_a_lost_reply() {
-    for record in [after_lost(pull()), after_lost(push())] {
+    for record in [after_lost(deposit()), after_lost(withdrawal())] {
         for reply in other_errors() {
             assert_eq!(dfinity(&record, &reply), Settlement::Unknown, "{reply:?}");
         }
     }
     let allowance = refused(LedgerError::InsufficientAllowance { allowance: 0 });
     assert_eq!(
-        dfinity(&after_lost(push()), &allowance),
+        dfinity(&after_lost(withdrawal()), &allowance),
         Settlement::Unknown
     );
 }
 
 #[test]
 fn table_unknown_stays_unknown_after_a_lost_reply() {
-    assert_eq!(dfinity(&after_lost(pull()), &lost()), Settlement::Unknown);
-    assert_eq!(dfinity(&after_lost(push()), &lost()), Settlement::Unknown);
+    assert_eq!(
+        dfinity(&after_lost(deposit()), &lost()),
+        Settlement::Unknown
+    );
+    assert_eq!(
+        dfinity(&after_lost(withdrawal()), &lost()),
+        Settlement::Unknown
+    );
 }
 
 #[test]
 fn dfinity_lost_reply_after_the_24_hour_window_is_stuck() {
-    let record = after_lost(push());
+    let record = after_lost(withdrawal());
     let end = record.created_at_time + DEDUP_WINDOW_NANOS;
     assert_eq!(
         on_reply(&record, LedgerKind::Dfinity, &lost(), end - 1),
@@ -444,25 +493,25 @@ fn dfinity_lost_reply_after_the_24_hour_window_is_stuck() {
 
 #[test]
 fn other_ledger_lost_reply_goes_straight_to_stuck() {
-    assert_eq!(other(&pull(), &lost()), Settlement::Stuck);
-    assert_eq!(other(&push(), &lost()), Settlement::Stuck);
+    assert_eq!(other(&deposit(), &lost()), Settlement::Stuck);
+    assert_eq!(other(&withdrawal(), &lost()), Settlement::Stuck);
 }
 
 #[test]
 fn other_ledger_uses_the_first_column_before_a_lost_reply() {
     let ok = LedgerReply::Executed { block_index: 1 };
-    assert_eq!(dfinity(&push(), &ok), other(&push(), &ok));
+    assert_eq!(dfinity(&withdrawal(), &ok), other(&withdrawal(), &ok));
     let funds = refused(LedgerError::InsufficientFunds { balance: 0 });
-    assert_eq!(other(&push(), &funds), dfinity(&push(), &funds));
+    assert_eq!(other(&withdrawal(), &funds), dfinity(&withdrawal(), &funds));
     let too_old = refused(LedgerError::TooOld);
-    assert_eq!(other(&pull(), &too_old), dfinity(&pull(), &too_old));
+    assert_eq!(other(&deposit(), &too_old), dfinity(&deposit(), &too_old));
     let bad_fee = refused(LedgerError::BadFee { expected_fee: 1 });
-    assert_eq!(other(&push(), &bad_fee), Settlement::RefreshFee);
+    assert_eq!(other(&withdrawal(), &bad_fee), Settlement::RefreshFee);
     for reply in other_errors() {
-        assert_eq!(other(&pull(), &reply), failed(&reply));
+        assert_eq!(other(&deposit(), &reply), failed(&reply));
     }
     // After a rebuild without any lost reply, a lost reply is still Stuck.
-    let rebuilt = pull().rebuilt(&too_old, LATER);
+    let rebuilt = deposit().rebuilt(&too_old, LATER);
     assert_eq!(other(&rebuilt, &lost()), Settlement::Stuck);
 }
 
@@ -477,7 +526,7 @@ fn other_ledger_after_a_lost_reply_is_stuck_unless_it_executed() {
         refused(LedgerError::TooOld),
         lost(),
     ]);
-    for record in [after_lost(pull()), after_lost(push())] {
+    for record in [after_lost(deposit()), after_lost(withdrawal())] {
         // Proof of execution settles even here: the record must not wait for an upgrade.
         assert_eq!(
             other(&record, &executed),
@@ -502,14 +551,14 @@ fn other_ledger_after_a_lost_reply_is_stuck_unless_it_executed() {
 #[test]
 fn finding_c3_unknown_keeps_debit() {
     // Alice withdraws; the reply is lost. The record stays, her debit stays, nothing returns.
-    let record = push();
+    let record = withdrawal();
     assert_eq!(dfinity(&record, &lost()), Settlement::Unknown);
     let waiting = record.after_unknown(&lost(), NOW);
     assert_eq!(waiting.state, TransferState::Unknown { since: NOW });
     assert!(waiting.any_unknown);
     assert_eq!(
-        (waiting.gross, waiting.amount, waiting.memo),
-        (record.gross, record.amount, record.memo)
+        (waiting.in_transit(), waiting.amount, waiting.memo),
+        (record.in_transit(), record.amount, record.memo)
     );
     // The retry is the identical call: same memo, same created_at_time, same amounts.
     let TimerStep::Resend(resent) = timer_step(&waiting, LedgerKind::Dfinity, LATER, 0) else {
@@ -531,7 +580,7 @@ fn finding_c3_unknown_keeps_debit() {
             ..
         }
     ));
-    assert_eq!(resent.closing_credit(true), None);
+    assert_eq!(resent.closing_credit(true), Ok(None));
 }
 
 /// What one cell of the reply table settles to.
@@ -550,9 +599,9 @@ enum Cell {
 
 impl Cell {
     fn settlement(self, reply: &LedgerReply) -> Settlement {
-        let failed = |pause_withdrawals| Settlement::Failed {
+        let failed = |pause_token| Settlement::Failed {
             cause: FailCause::Reply(reply.clone()),
-            pause_withdrawals,
+            pause_token,
         };
         match self {
             Cell::Settled => Settlement::Settled {
@@ -599,14 +648,14 @@ fn every_reply() -> [LedgerReply; 12] {
     ]
 }
 
-/// The whole reply table at once: every reply, before and after a lost reply, for a push and
-/// a pull, on a DFINITY ledger and on another one. A lost reply must never give tokens back
-/// unless a reply proves that no attempt executed.
+/// The whole reply table at once: every reply, before and after a lost reply, for a
+/// withdrawal and a deposit, on a DFINITY ledger and on another one. A lost reply must never
+/// give tokens back unless a reply proves that no attempt executed.
 #[test]
 fn finding_c3_on_reply_table() {
     use Cell::*;
-    // Each row is one reply of `every_reply`; its cells are, in order: DFINITY push,
-    // DFINITY pull, other push, other pull.
+    // Each row is one reply of `every_reply`; its cells are, in order: DFINITY withdrawal,
+    // DFINITY deposit, other withdrawal, other deposit.
     let first_reply = [
         [Settled, Settled, Settled, Settled],
         [Duplicate, Duplicate, Duplicate, Duplicate],
@@ -627,7 +676,7 @@ fn finding_c3_on_reply_table() {
         [Duplicate, Duplicate, Duplicate, Duplicate],
         [FailedAndPause, Failed, FailedAndPause, Failed], // InsufficientFunds
         [Failed, Failed, Failed, Failed],                 // InsufficientAllowance
-        [Failed, Failed, Failed, Failed],                 // BadFee
+        [RefreshFee, Failed, RefreshFee, Failed],         // BadFee
         [Failed, Failed, Failed, Failed],                 // TooOld
         [Failed, Failed, Failed, Failed],                 // CreatedInFuture
         [Failed, Failed, Failed, Failed],                 // BadBurn
@@ -669,36 +718,36 @@ fn finding_c3_on_reply_table() {
     let too_old = refused(LedgerError::TooOld);
     let window_end = NOW + DEDUP_WINDOW_NANOS;
     let columns = [
-        ("first reply", push(), pull(), LATER, first_reply),
+        ("first reply", withdrawal(), deposit(), LATER, first_reply),
         (
             "after a rebuild",
-            push().rebuilt(&too_old, NOW),
-            pull().rebuilt(&too_old, NOW),
+            withdrawal().rebuilt(&too_old, NOW),
+            deposit().rebuilt(&too_old, NOW),
             LATER,
             after_a_rebuild,
         ),
         (
             "after a lost reply",
-            after_lost(push()),
-            after_lost(pull()),
+            after_lost(withdrawal()),
+            after_lost(deposit()),
             LATER,
             after_a_lost_reply,
         ),
         (
             "after the window",
-            after_lost(push()),
-            after_lost(pull()),
+            after_lost(withdrawal()),
+            after_lost(deposit()),
             window_end,
             after_the_window,
         ),
     ];
-    for (column, push_record, pull_record, now, table) in columns {
+    for (column, withdrawal_record, deposit_record, now, table) in columns {
         for (reply, row) in every_reply().iter().zip(table) {
             let cells = [
-                (LedgerKind::Dfinity, &push_record, "push"),
-                (LedgerKind::Dfinity, &pull_record, "pull"),
-                (LedgerKind::Other, &push_record, "push"),
-                (LedgerKind::Other, &pull_record, "pull"),
+                (LedgerKind::Dfinity, &withdrawal_record, "withdrawal"),
+                (LedgerKind::Dfinity, &deposit_record, "deposit"),
+                (LedgerKind::Other, &withdrawal_record, "withdrawal"),
+                (LedgerKind::Other, &deposit_record, "deposit"),
             ];
             for ((ledger, record, kind), cell) in cells.into_iter().zip(row) {
                 assert_eq!(
@@ -714,13 +763,22 @@ fn finding_c3_on_reply_table() {
 #[test]
 fn finding_10_badfee_rereads_fee() {
     // A ledger may report any fee in BadFee, 0 included. The settlement carries no fee at
-    // all, so the canister has to read icrc1_fee itself, and the rebuilt push uses that value
-    // whatever the error said.
+    // all, so the canister has to read icrc1_fee itself. The withdrawal is never resent with
+    // another fee: it fails, its amount plus fee goes back to its owner, and the cause carries
+    // the old fee and the fee read back, never the one in the error.
     for expected_fee in [0, 1, 15, u128::MAX] {
         let reply = refused(LedgerError::BadFee { expected_fee });
-        assert_eq!(dfinity(&push(), &reply), Settlement::RefreshFee);
-        let rebuilt = push().rebuilt_with_fee(&reply, 15, LATER).unwrap();
-        assert_eq!((rebuilt.fee, rebuilt.amount), (Some(15), 985));
+        assert_eq!(dfinity(&withdrawal(), &reply), Settlement::RefreshFee);
+        assert_eq!(other(&withdrawal(), &reply), Settlement::RefreshFee);
+    }
+    let back = withdrawal().closing_credit(false).unwrap().unwrap();
+    assert_eq!((back.owner, back.amount), (Owner::Account(alice()), 1_000));
+    for new_fee in [Some(15), None] {
+        let cause = FailCause::FeeChanged {
+            old_fee: 10,
+            new_fee,
+        };
+        assert_eq!(round_trip(&cause), cause);
     }
 }
 
@@ -784,7 +842,7 @@ fn finding_d2_error_text_truncated() {
 
 #[test]
 fn unknown_keeps_its_first_since_and_counts_attempts() {
-    let first = push().after_unknown(&lost(), NOW);
+    let first = withdrawal().after_unknown(&lost(), NOW);
     let second = first.after_unknown(&lost(), LATER);
     assert_eq!(second.state, TransferState::Unknown { since: NOW });
     assert_eq!(second.attempts, 2);
@@ -794,11 +852,11 @@ fn unknown_keeps_its_first_since_and_counts_attempts() {
 #[test]
 fn stuck_records_keep_their_tokens_in_place() {
     let reply = refused(LedgerError::TooOld);
-    let stuck = after_lost(push()).after_stuck(Some(&reply), LATER);
+    let stuck = after_lost(withdrawal()).after_stuck(Some(&reply), LATER);
     assert_eq!(stuck.state, TransferState::Stuck { since: LATER });
     assert_eq!(stuck.attempts, 2);
     assert_eq!(stuck.last_error, Some(reply.describe()));
-    let marked = push().after_stuck(None, LATER);
+    let marked = withdrawal().after_stuck(None, LATER);
     assert_eq!(marked.state, TransferState::Stuck { since: LATER });
     assert!(marked.any_unknown);
     assert_eq!((marked.attempts, marked.last_error), (0, None));
@@ -807,23 +865,30 @@ fn stuck_records_keep_their_tokens_in_place() {
 #[test]
 fn closing_credit_follows_the_books() {
     let credit = |amount| {
-        Some(Credit {
+        Ok(Some(Credit {
             owner: Owner::Account(alice()),
             token: TokenId(3),
             amount,
-        })
+        }))
     };
-    // A pull that executed credits its amount; one that did not moves nothing.
-    assert_eq!(pull().closing_credit(true), credit(1_000));
-    assert_eq!(pull().closing_credit(false), None);
-    // A push that failed gives the whole gross back; one that executed is already paid.
-    assert_eq!(push().closing_credit(false), credit(1_000));
-    assert_eq!(push().closing_credit(true), None);
+    // A deposit that executed credits its amount; one that did not moves nothing.
+    assert_eq!(deposit().closing_credit(true), credit(1_000));
+    assert_eq!(deposit().closing_credit(false), Ok(None));
+    // A withdrawal that failed gives amount plus fee back; one that executed is already paid.
+    assert_eq!(withdrawal().closing_credit(false), credit(1_000));
+    assert_eq!(withdrawal().closing_credit(true), Ok(None));
+    // A sum that does not fit is refused, never cut.
+    let huge = TransferRecord {
+        amount: u128::MAX,
+        ..withdrawal()
+    };
+    assert_eq!(huge.in_transit(), None);
+    assert_eq!(huge.closing_credit(false), Err(CreditOverflow));
 }
 
 #[test]
 fn timer_waits_for_young_and_stuck_records() {
-    let record = push();
+    let record = withdrawal();
     assert_eq!(
         timer_step(&record, LedgerKind::Dfinity, NOW + 100, 100),
         TimerStep::Wait
@@ -845,14 +910,14 @@ fn timer_waits_for_young_and_stuck_records() {
 
 #[test]
 fn timer_resends_old_in_flight_and_unknown_records_on_dfinity_ledgers() {
-    let record = push();
+    let record = withdrawal();
     let expected = TimerStep::Resend(Box::new(record.presumed_unknown()));
     assert_eq!(
         timer_step(&record, LedgerKind::Dfinity, NOW + 101, 100),
         expected
     );
     assert!(record.presumed_unknown().any_unknown);
-    let waiting = after_lost(push());
+    let waiting = after_lost(withdrawal());
     assert_eq!(
         timer_step(&waiting, LedgerKind::Dfinity, NOW, u64::MAX),
         TimerStep::Resend(Box::new(waiting.clone()))
@@ -862,71 +927,73 @@ fn timer_resends_old_in_flight_and_unknown_records_on_dfinity_ledgers() {
 #[test]
 fn timer_marks_other_ledger_records_stuck() {
     assert_eq!(
-        timer_step(&push(), LedgerKind::Other, NOW + 101, 100),
+        timer_step(&withdrawal(), LedgerKind::Other, NOW + 101, 100),
         TimerStep::MarkStuck
     );
     assert_eq!(
-        timer_step(&after_lost(pull()), LedgerKind::Other, NOW, 100),
+        timer_step(&after_lost(deposit()), LedgerKind::Other, NOW, 100),
         TimerStep::MarkStuck
     );
 }
 
 #[test]
-fn late_funding_goes_back_to_the_wallet() {
-    let record = pull();
-    assert_eq!(
-        late_funding(&record, 10, false, false),
-        LateFunding::Refund {
-            to: alice(),
-            gross: 1_000,
-        }
-    );
-    assert_eq!(
-        late_funding(&record, 999, false, false),
-        LateFunding::Refund {
-            to: alice(),
-            gross: 1_000
-        }
-    );
+fn only_swap_and_liquidity_deposits_go_back_when_late() {
+    let sent_back = [Purpose::Swap, Purpose::AddLiquidity];
+    for purpose in [
+        Purpose::Deposit,
+        Purpose::Withdraw,
+        Purpose::Swap,
+        Purpose::AddLiquidity,
+        Purpose::RemoveLiquidity,
+        Purpose::CollectFees,
+        Purpose::Refund,
+        Purpose::ProtocolFees,
+    ] {
+        assert_eq!(
+            purpose.refunds_late_deposit(),
+            sent_back.contains(&purpose),
+            "{purpose:?}"
+        );
+    }
 }
 
 #[test]
-fn late_funding_stays_credited_when_it_cannot_go_back() {
-    let record = pull();
-    // Dust at or below the fee, a paused withdrawal switch or a paused token.
-    assert_eq!(
-        late_funding(&record, 1_000, false, false),
-        LateFunding::Keep
-    );
-    assert_eq!(late_funding(&record, 10, true, false), LateFunding::Keep);
-    assert_eq!(late_funding(&record, 10, false, true), LateFunding::Keep);
-    // A deposit is meant to stay; a push is not a funding pull.
-    let deposit = TransferRecord {
-        purpose: Purpose::Deposit,
-        ..pull()
-    };
-    assert_eq!(late_funding(&deposit, 10, false, false), LateFunding::Keep);
-    assert_eq!(late_funding(&push(), 10, false, false), LateFunding::Keep);
+fn a_refund_lands_the_deposit_less_one_fee_or_nothing() {
+    let amounts = |amount, fee| Some(WithdrawalAmounts { amount, fee });
+    assert_eq!(refund_amounts(1_000, 10, false, false), amounts(990, 10));
+    assert_eq!(refund_amounts(1_000, 999, false, false), amounts(1, 999));
+    assert_eq!(refund_amounts(1_000, 0, false, false), amounts(1_000, 0));
+    // What leaves the books is exactly the deposit.
+    let total = refund_amounts(u128::MAX, 7, false, false).and_then(|a| a.total());
+    assert_eq!(total, Some(u128::MAX));
+    // Dust at or below the fee, a paused withdrawal switch or a paused token: nothing goes back.
+    for fee in [1_000, 1_001, u128::MAX] {
+        assert_eq!(refund_amounts(1_000, fee, false, false), None);
+    }
+    assert_eq!(refund_amounts(1_000, 10, true, false), None);
+    assert_eq!(refund_amounts(1_000, 10, false, true), None);
 }
 
 #[test]
 fn records_and_replies_round_trip() {
-    let stuck = after_lost(push()).after_stuck(Some(&lost()), LATER);
-    for record in [pull(), push(), stuck] {
+    let stuck = after_lost(withdrawal()).after_stuck(Some(&lost()), LATER);
+    for record in [deposit(), withdrawal(), stuck] {
         assert_eq!(round_trip(&record), record);
     }
     let protocol = TransferRecord {
         owner: Owner::Protocol,
         purpose: Purpose::ProtocolFees,
-        ..push()
+        ..withdrawal()
     };
     assert_eq!(round_trip(&protocol), protocol);
     for purpose in [
         Purpose::Deposit,
-        Purpose::Funding(EventId(1)),
         Purpose::Withdraw,
-        Purpose::Payout(EventId(2)),
-        Purpose::Refund(EventId(u64::MAX)),
+        Purpose::Swap,
+        Purpose::AddLiquidity,
+        Purpose::RemoveLiquidity,
+        Purpose::CollectFees,
+        Purpose::Refund,
         Purpose::ProtocolFees,
     ] {
         assert_eq!(round_trip(&purpose), purpose);
@@ -949,13 +1016,12 @@ fn records_and_replies_round_trip() {
         let cause = FailCause::Reply(reply);
         assert_eq!(round_trip(&cause), cause);
     }
-    let cause = FailCause::FeeNotCovered { fee: 9 };
+    let cause = FailCause::FeeChanged {
+        old_fee: 9,
+        new_fee: Some(u128::MAX),
+    };
     assert_eq!(round_trip(&cause), cause);
-    for reason in [
-        RetryReason::BadFee { new_fee: 1 },
-        RetryReason::TooOld,
-        RetryReason::CreatedInFuture,
-    ] {
+    for reason in [RetryReason::TooOld, RetryReason::CreatedInFuture] {
         assert_eq!(round_trip(&reason), reason);
     }
 }
@@ -964,28 +1030,14 @@ fn records_and_replies_round_trip() {
 /// the transfer; the journal record behind it says what the transfer is for.
 #[test]
 fn hardening_3_memo_points_at_the_journal_record() {
-    let deposit = TransferRecord::pull(
-        TransferId(7),
-        TokenId(3),
-        alice(),
-        10,
-        Purpose::Deposit,
-        NOW,
-    )
-    .unwrap();
-    let funding = TransferRecord::pull(
-        TransferId(7),
-        TokenId(3),
-        alice(),
-        10,
-        Purpose::Funding(EventId(2)),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(deposit.memo, funding.memo);
-    assert_eq!(deposit.memo, memo(TransferId(7)));
-    assert_eq!(deposit.memo[..8], MEMO_PREFIX);
-    assert_eq!(deposit.memo[8..], 7u64.to_be_bytes());
+    let build = |purpose| {
+        TransferRecord::deposit(TransferId(7), TokenId(3), alice(), 10, start(purpose)).unwrap()
+    };
+    let (plain, swap) = (build(Purpose::Deposit), build(Purpose::Swap));
+    assert_eq!(plain.memo, swap.memo);
+    assert_eq!(plain.memo, memo(TransferId(7)));
+    assert_eq!(plain.memo[..8], MEMO_PREFIX);
+    assert_eq!(plain.memo[8..], 7u64.to_be_bytes());
     assert_ne!(memo(TransferId(7)), memo(TransferId(8)));
 }
 
@@ -996,13 +1048,12 @@ fn hardening_6_memo_is_always_16_bytes() {
         assert_eq!(memo(TransferId(id)).len(), 16);
     }
     for amount in [1, u128::from(u64::MAX), u128::MAX] {
-        let record = TransferRecord::pull(
+        let record = TransferRecord::deposit(
             TransferId(u64::MAX),
             TokenId(0),
             alice(),
             amount,
-            Purpose::Deposit,
-            NOW,
+            start(Purpose::Deposit),
         )
         .unwrap();
         // Stored as a 16-byte string: header 50, then the memo.
@@ -1020,18 +1071,14 @@ fn hardening_40_memo_holds_no_amount() {
     let memos: Vec<_> = [1, 1_000, u128::from(u64::MAX) + 1, u128::MAX]
         .into_iter()
         .map(|amount| {
-            let amounts = PushAmounts {
-                gross: amount,
-                fee: 0,
-            };
-            TransferRecord::push(
+            let amounts = WithdrawalAmounts { amount, fee: 0 };
+            TransferRecord::withdrawal(
                 TransferId(3),
                 TokenId(1),
                 bob(),
                 Owner::Protocol,
                 amounts,
-                Purpose::ProtocolFees,
-                NOW,
+                start(Purpose::ProtocolFees),
             )
             .unwrap()
             .memo
@@ -1045,92 +1092,92 @@ fn hardening_40_memo_holds_no_amount() {
 #[test]
 fn hardening_93_memo_fits_a_32_byte_limit_for_any_amount() {
     const REFERENCE_LIMIT: usize = 32;
-    let largest = TransferRecord::pull(
+    let largest = TransferRecord::deposit(
         TransferId(u64::MAX),
         TokenId(0),
         alice(),
         u128::MAX,
-        Purpose::Deposit,
-        NOW,
+        start(Purpose::Deposit),
     )
     .unwrap();
     assert!(largest.memo.len() <= REFERENCE_LIMIT);
 }
 
 /// The old ledger client panicked on InsufficientFunds after the debit was committed. Here
-/// every reply is an answer, and this one fails the push for sure, in both columns.
+/// every reply is an answer, and this one fails the withdrawal for sure, in both columns.
 #[test]
 fn hardening_9_insufficient_funds_is_an_answer_not_a_panic() {
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
     let failed = Settlement::Failed {
         cause: FailCause::Reply(reply.clone()),
-        pause_withdrawals: true,
+        pause_token: true,
     };
-    assert_eq!(dfinity(&push(), &reply), failed);
-    assert_eq!(dfinity(&after_lost(push()), &reply), failed);
-    assert_eq!(other(&push(), &reply), failed);
+    assert_eq!(dfinity(&withdrawal(), &reply), failed);
+    assert_eq!(dfinity(&after_lost(withdrawal()), &reply), failed);
+    assert_eq!(other(&withdrawal(), &reply), failed);
 }
 
-/// A short DEX account must not cost the withdrawer the claim: the refused push gives the
-/// whole gross back to its owner, and withdrawals pause so the next withdrawer is not sent
+/// A short DEX account must not cost the withdrawer the claim: the refused withdrawal gives
+/// amount plus fee back to its owner, and the token pauses so the next withdrawer is not sent
 /// to the same short account.
 #[test]
-fn hardening_35_a_refused_push_gives_the_gross_back() {
-    let record = push();
+fn hardening_35_a_refused_withdrawal_gives_amount_and_fee_back() {
+    let record = withdrawal();
     let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
-    let Settlement::Failed {
-        pause_withdrawals, ..
-    } = dfinity(&record, &reply)
-    else {
-        panic!("expected a failed push");
+    let Settlement::Failed { pause_token, .. } = dfinity(&record, &reply) else {
+        panic!("expected a failed withdrawal");
     };
-    assert!(pause_withdrawals);
+    assert!(pause_token);
     let back = Credit {
         owner: Owner::Account(alice()),
         token: record.token,
-        amount: record.gross,
+        amount: 1_000,
     };
-    assert_eq!(record.closing_credit(false), Some(back));
+    assert_eq!(record.closing_credit(false), Ok(Some(back)));
 }
 
-/// BadBurn panicked in the old client too. Before a lost reply it fails the push for sure,
-/// on both kinds of ledger, and the gross goes back.
+/// BadBurn panicked in the old client too. Before a lost reply it fails the withdrawal for
+/// sure, on both kinds of ledger, and amount plus fee goes back.
 #[test]
-fn hardening_76_bad_burn_fails_the_push_and_gives_the_gross_back() {
+fn hardening_76_bad_burn_fails_the_withdrawal_and_gives_amount_and_fee_back() {
     for error in [
         LedgerError::BadBurn { min_burn_amount: 5 },
         LedgerError::InsufficientFunds { balance: 0 },
     ] {
         let reply = refused(error);
         assert!(matches!(
-            dfinity(&push(), &reply),
+            dfinity(&withdrawal(), &reply),
             Settlement::Failed { .. }
         ));
-        assert!(matches!(other(&push(), &reply), Settlement::Failed { .. }));
+        assert!(matches!(
+            other(&withdrawal(), &reply),
+            Settlement::Failed { .. }
+        ));
     }
     assert_eq!(
-        push().closing_credit(false).map(|credit| credit.amount),
-        Some(1_000)
+        withdrawal()
+            .closing_credit(false)
+            .map(|credit| credit.map(|credit| credit.amount)),
+        Ok(Some(1_000))
     );
 }
 
 /// The old rescue transfer had no created_at_time, so the ledger could not catch a second
-/// send. The closest payout here, a protocol fee collection, is a journaled push like any
+/// send. The closest withdrawal here, a protocol fee collection, is journaled like any
 /// other: it has a created_at_time and a memo, and a resend keeps both.
 #[test]
-fn hardening_15_protocol_fee_payouts_carry_created_at_time() {
-    let amounts = PushAmounts {
-        gross: 500,
+fn hardening_15_protocol_fee_withdrawals_carry_created_at_time() {
+    let amounts = WithdrawalAmounts {
+        amount: 490,
         fee: 10,
     };
-    let record = TransferRecord::push(
+    let record = TransferRecord::withdrawal(
         TransferId(9),
         TokenId(1),
         bob(),
         Owner::Protocol,
         amounts,
-        Purpose::ProtocolFees,
-        NOW,
+        start(Purpose::ProtocolFees),
     )
     .unwrap();
     assert_eq!(
@@ -1152,80 +1199,48 @@ fn hardening_15_protocol_fee_payouts_carry_created_at_time() {
 /// a new time.
 #[test]
 fn hardening_36_every_transfer_carries_created_at_time() {
-    assert_eq!((pull().created_at_time, push().created_at_time), (NOW, NOW));
-    let waiting = after_lost(push());
+    assert_eq!(
+        (deposit().created_at_time, withdrawal().created_at_time),
+        (NOW, NOW)
+    );
+    let waiting = after_lost(withdrawal());
     let TimerStep::Resend(resent) = timer_step(&waiting, LedgerKind::Dfinity, LATER, 0) else {
         panic!("expected a resend");
     };
     assert_eq!(resent.created_at_time, NOW);
-    let retried = push().rebuilt(&refused(LedgerError::TooOld), LATER);
+    let retried = withdrawal().rebuilt(&refused(LedgerError::TooOld), LATER);
     assert_eq!(retried.created_at_time, LATER);
 }
 
 /// The old BadFee handling rewrote the fee in every pool inside the reply handler. Here the
-/// answer rebuilds only the record it belongs to, with the fee the canister read again.
+/// answer names no pool and no fee: it settles only the record in hand, whose amount plus
+/// fee goes back to its own owner.
 #[test]
-fn hardening_38_badfee_changes_only_the_record_in_hand() {
-    let record = push();
+fn hardening_38_badfee_settles_only_the_record_in_hand() {
+    let record = withdrawal();
     let reply = refused(LedgerError::BadFee { expected_fee: 20 });
     assert_eq!(dfinity(&record, &reply), Settlement::RefreshFee);
-    let rebuilt = record.rebuilt_with_fee(&reply, 20, LATER).unwrap();
     assert_eq!(
-        (
-            rebuilt.id,
-            rebuilt.token,
-            rebuilt.kind,
-            rebuilt.owner,
-            rebuilt.gross,
-            rebuilt.purpose
-        ),
-        (
-            record.id,
-            record.token,
-            record.kind,
-            record.owner,
-            record.gross,
-            record.purpose
-        )
+        record.closing_credit(false),
+        Ok(Some(Credit {
+            owner: record.owner,
+            token: record.token,
+            amount: 1_000,
+        }))
     );
-    assert_eq!((rebuilt.fee, rebuilt.amount), (Some(20), 980));
-}
-
-/// The old swap refund went to the caller's default account, not to the subaccount that
-/// paid. A late funding refund goes to the exact account the pull came from.
-#[test]
-fn hardening_72_refund_goes_back_to_the_source_account() {
-    let source = Account::new(alice().owner, Some([7; 32]));
-    let record = TransferRecord::pull(
-        TransferId(5),
-        TokenId(3),
-        source,
-        1_000,
-        Purpose::Funding(EventId(8)),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        late_funding(&record, 10, false, false),
-        LateFunding::Refund {
-            to: source,
-            gross: 1_000,
-        }
-    );
-    assert_ne!(source, Account::new(alice().owner, None));
 }
 
 #[test]
 fn damaged_records_and_replies_are_refused() {
     use crate::store::testing::refuses_damaged_copies;
-    let unknown = after_lost(pull());
-    let stuck = after_lost(push()).after_stuck(Some(&lost()), LATER);
+    let unknown = after_lost(deposit());
+    let stuck = after_lost(withdrawal()).after_stuck(Some(&lost()), LATER);
     let protocol = TransferRecord {
         owner: Owner::Protocol,
         purpose: Purpose::ProtocolFees,
-        ..push()
+        ..withdrawal()
     };
-    for record in [pull(), push(), unknown, stuck, protocol] {
+    for record in [deposit(), withdrawal(), unknown, stuck, protocol] {
         refuses_damaged_copies(&record);
         refuses_damaged_copies(&record.kind);
         refuses_damaged_copies(&record.owner);
@@ -1233,10 +1248,12 @@ fn damaged_records_and_replies_are_refused() {
     }
     for purpose in [
         Purpose::Deposit,
-        Purpose::Funding(EventId(1)),
         Purpose::Withdraw,
-        Purpose::Payout(EventId(2)),
-        Purpose::Refund(EventId(3)),
+        Purpose::Swap,
+        Purpose::AddLiquidity,
+        Purpose::RemoveLiquidity,
+        Purpose::CollectFees,
+        Purpose::Refund,
         Purpose::ProtocolFees,
     ] {
         refuses_damaged_copies(&purpose);
@@ -1259,19 +1276,18 @@ fn damaged_records_and_replies_are_refused() {
         }
         refuses_damaged_copies(&FailCause::Reply(reply));
     }
-    refuses_damaged_copies(&FailCause::FeeNotCovered { fee: 9 });
-    for reason in [
-        RetryReason::BadFee { new_fee: 1 },
-        RetryReason::TooOld,
-        RetryReason::CreatedInFuture,
-    ] {
+    refuses_damaged_copies(&FailCause::FeeChanged {
+        old_fee: 9,
+        new_fee: None,
+    });
+    for reason in [RetryReason::TooOld, RetryReason::CreatedInFuture] {
         refuses_damaged_copies(&reason);
     }
 }
 
 #[test]
 fn record_with_a_short_memo_is_refused() {
-    let mut bytes = minicbor::to_vec(pull()).unwrap();
+    let mut bytes = minicbor::to_vec(deposit()).unwrap();
     // The memo is a 16-byte string: header 0x50. Claim 15 bytes instead.
     let at = bytes.iter().position(|b| *b == 0x50).unwrap();
     bytes[at] = 0x4f;

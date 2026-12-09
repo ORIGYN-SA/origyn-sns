@@ -54,6 +54,7 @@ fn metrics_show_the_runtime_the_version_and_the_counts() {
             pool_count: 1,
             positions_opened: 1,
             open_transfers: 0,
+            damaged_waiting_deposits: 0,
             guardians: 3,
             paused_swaps: true,
             paused_add_liquidity: false,

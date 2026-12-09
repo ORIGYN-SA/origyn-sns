@@ -16,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use alloy_primitives::U256;
 
 use super::Violation;
-use crate::journal::TransferKind;
 use crate::math::constants::Q128;
 use crate::math::full_math::mul_div;
 use crate::math::safe_cast::to_u160;
@@ -216,8 +215,15 @@ pub fn holdings<S: StoreScan>(store: &S) -> Result<BTreeMap<TokenId, u128>, Viol
     let withdrawals = store
         .scan_transfers()
         .into_iter()
-        .filter(|(_, record)| matches!(record.kind, TransferKind::Push { .. }))
-        .map(|(_, record)| (record.token, record.gross));
+        .filter(|(_, record)| record.is_withdrawal())
+        .map(|(_, record)| {
+            let token = record.token;
+            let in_transit = record.in_transit();
+            in_transit
+                .map(|amount| (token, amount))
+                .ok_or(Violation::HoldingsOverflow { token })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut totals: BTreeMap<TokenId, u128> = BTreeMap::new();
     for (token, amount) in pools.chain(balances).chain(fees).chain(withdrawals) {
         let total = totals.entry(token).or_default();

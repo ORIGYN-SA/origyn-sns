@@ -23,3 +23,6 @@ pub use position::*;
 pub use route::*;
 pub use token::*;
 pub use transfer::*;
+
+#[cfg(test)]
+mod tests;

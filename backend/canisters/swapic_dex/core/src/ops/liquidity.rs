@@ -4,11 +4,13 @@ use alloy_primitives::U256;
 use candid::Principal;
 
 use super::{
-    deadline_passed, owns, paused, paused_token, send_back, token, withdraw_to_wallet, Commit,
-    Destination, Unexpected,
+    credit, deadline_passed, owns, paused, paused_token, send_back, token, withdraw_to_wallet,
+    Commit, Destination, Unexpected,
 };
-use crate::events::{Delivery, FeesCollected, LiquidityAdded, LiquidityRemoved, Minimums, Source};
-use crate::journal::Purpose;
+use crate::events::{
+    Delivery, DepositReceipt, FeesCollected, LiquidityAdded, LiquidityRemoved, Minimums, Source,
+};
+use crate::journal::{Purpose, WithdrawalAmounts};
 use crate::math::liquidity_amounts::get_liquidity_for_amounts;
 use crate::math::safe_cast::to_u160;
 use crate::math::tick_math::get_sqrt_price_at_tick;
@@ -38,6 +40,10 @@ pub struct OpenPositionArgs {
     pub tick_upper: i32,
     pub amounts: LiquidityAmounts,
     pub deadline: Option<u64>,
+    /// The landed wallet deposits that pay for a wallet source, credited in this commit:
+    /// per pool token (token0, token1), the desired amount from the paying account, or `None`
+    /// when that amount is zero. Both `None` for a DEX balance source.
+    pub deposits: [Option<DepositReceipt>; 2],
 }
 
 /// More liquidity for a position, paid by `from`, an account of the owner's principal.
@@ -48,6 +54,8 @@ pub struct AddLiquidityArgs {
     pub position: PositionId,
     pub amounts: LiquidityAmounts,
     pub deadline: Option<u64>,
+    /// As `OpenPositionArgs::deposits`.
+    pub deposits: [Option<DepositReceipt>; 2],
 }
 
 /// Takes `liquidity` (all of it when `None`) out of a position and pays the principal and
@@ -213,9 +221,10 @@ impl From<MathError> for LiquidityFailure {
 
 /// Opens a position: the largest liquidity both desired amounts pay for at the current price,
 /// paid from the owner's DEX balance. The position gets the next number, never reused.
-/// With a wallet source the desired amounts were deposited into that DEX balance before; the
-/// unused part goes back to the wallet when it is above the fee and nothing is paused, and
-/// stays in the DEX balance otherwise. Fees the position earns stay on it until collected.
+/// With a wallet source the landed deposits of the desired amounts are credited to that DEX
+/// balance first; the unused part goes back to the wallet when it is above the fee and nothing
+/// is paused, and stays in the DEX balance otherwise. Fees the position earns stay on it until
+/// collected.
 pub fn open_position<S: Store>(
     ov: &mut Overlay<'_, S>,
     args: &OpenPositionArgs,
@@ -267,9 +276,21 @@ fn add<S: Store>(
     liquidity: Option<u128>,
     commit: Commit,
 ) -> Result<LiquidityAdded, LiquidityFailure> {
-    let (from, source, amounts, deadline) = match request {
-        AddRequest::Open(args) => (args.owner, args.source, args.amounts, args.deadline),
-        AddRequest::Add(args) => (args.from, args.source, args.amounts, args.deadline),
+    let (from, source, amounts, deadline, receipts) = match request {
+        AddRequest::Open(args) => (
+            args.owner,
+            args.source,
+            args.amounts,
+            args.deadline,
+            args.deposits,
+        ),
+        AddRequest::Add(args) => (
+            args.from,
+            args.source,
+            args.amounts,
+            args.deadline,
+            args.deposits,
+        ),
     };
     if let Some((deadline, now)) = deadline_passed(deadline, commit.now) {
         return Err(LiquidityFailure::DeadlinePassed { deadline, now });
@@ -319,6 +340,7 @@ fn add<S: Store>(
             amount1_min: amounts.amount1_min,
         });
     }
+    credit_wallet_deposits(ov, &state, from, source, &amounts, receipts)?;
     ov.sub_balance(&from, state.token0, amount0)?;
     ov.sub_balance(&from, state.token1, amount1)?;
     let mut returned = Vec::new();
@@ -330,7 +352,8 @@ fn add<S: Store>(
         for (token, desired, used) in unused {
             let unused = desired.checked_sub(used).ok_or(MathError::Overflow)?;
             if unused > 0 {
-                returned.push(send_back(ov, from, token, unused, commit)?);
+                let purpose = Purpose::AddLiquidity;
+                returned.push(send_back(ov, from, token, unused, purpose, commit)?);
             }
         }
     }
@@ -357,7 +380,41 @@ fn add<S: Store>(
             amount1: amounts.amount1_min,
         },
         returned,
+        deposits: receipts.into_iter().flatten().collect(),
     })
+}
+
+/// Credits the landed deposits of a wallet source to `from`, after checking that they pay
+/// for exactly this add: per pool token, the desired amount from `from`, none for a zero
+/// amount. A DEX balance source takes none.
+fn credit_wallet_deposits<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    state: &PoolState,
+    from: Account,
+    source: Source,
+    amounts: &LiquidityAmounts,
+    deposits: [Option<DepositReceipt>; 2],
+) -> Result<(), LiquidityFailure> {
+    let desired = [
+        (state.token0, amounts.amount0_desired),
+        (state.token1, amounts.amount1_desired),
+    ];
+    for ((token, desired), deposit) in desired.into_iter().zip(deposits) {
+        match (source, deposit) {
+            (Source::DexBalance, None) => {}
+            (Source::Wallet, None) if desired == 0 => {}
+            (Source::Wallet, Some(deposit))
+                if deposit.token == token && deposit.from == from && deposit.amount == desired =>
+            {
+                credit(ov, &deposit)?;
+            }
+            _ => {
+                let mismatch = Box::new(Unexpected::DepositMismatch);
+                return Err(LiquidityFailure::Unexpected(mismatch));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The position the liquidity goes to: a new one, or an existing one the caller owns.
@@ -482,7 +539,8 @@ pub fn remove_liquidity<S: Store>(
             amount1_min: args.amount1_min,
         });
     }
-    let deliveries = deliver(ov, &state, plans, held.owner, commit)?;
+    let purpose = Purpose::RemoveLiquidity;
+    let deliveries = deliver(ov, &state, plans, held.owner, purpose, commit)?;
     Ok(LiquidityRemoved {
         position: args.position,
         owner: held.owner,
@@ -514,7 +572,8 @@ pub fn collect_fees<S: Store>(
     pool::modify_liquidity(ov, args.position, 0)?;
     let (fees0, fees1) = pool::take_owed(ov, args.position)?;
     let plans = plan(ov, &state, args.to, held.owner, [fees0, fees1])?;
-    let deliveries = deliver(ov, &state, plans, held.owner, commit)?;
+    let purpose = Purpose::CollectFees;
+    let deliveries = deliver(ov, &state, plans, held.owner, purpose, commit)?;
     Ok(FeesCollected {
         position: args.position,
         owner: held.owner,
@@ -566,21 +625,21 @@ enum Landing {
         account: Account,
         amount: u128,
     },
-    /// A withdrawal of `amount` to the wallet `to`, which gets `amount - fee`.
+    /// A withdrawal to the wallet `to`: it receives `amounts.amount`, and the books pay
+    /// `amount + fee`.
     Wallet {
         to: Account,
-        amount: u128,
-        fee: u128,
+        amounts: WithdrawalAmounts,
     },
 }
 
 impl Landing {
-    /// What arrives: a credit in full, a withdrawal minus the fee.
+    /// What arrives: a credit in full, a withdrawal's amount.
     fn landed(&self) -> u128 {
         match self {
             Self::Nothing => 0,
             Self::Credit { amount, .. } => *amount,
-            Self::Wallet { amount, fee, .. } => amount.saturating_sub(*fee),
+            Self::Wallet { amounts, .. } => amounts.amount,
         }
     }
 }
@@ -606,8 +665,10 @@ fn plan<S: Store>(
         },
         Destination::Wallet(wallet) if total > fee => Landing::Wallet {
             to: wallet,
-            amount: total,
-            fee,
+            amounts: WithdrawalAmounts {
+                amount: total.saturating_sub(fee),
+                fee,
+            },
         },
         Destination::Wallet(_) => Landing::Credit {
             account: owner,
@@ -617,12 +678,14 @@ fn plan<S: Store>(
     Ok([landing(totals[0], fees[0]), landing(totals[1], fees[1])])
 }
 
-/// Writes the planned landings; a withdrawal's owner is the position's owner.
+/// Writes the planned landings; a withdrawal's owner is the position's owner, and its
+/// purpose is the call's.
 fn deliver<S: Store>(
     ov: &mut Overlay<'_, S>,
     state: &PoolState,
     plans: [Landing; 2],
     owner: Account,
+    purpose: Purpose,
     commit: Commit,
 ) -> Result<Vec<Delivery>, LiquidityFailure> {
     let mut deliveries = Vec::new();
@@ -637,10 +700,8 @@ fn deliver<S: Store>(
                     amount,
                 });
             }
-            Landing::Wallet { to, amount, fee } => {
-                let purpose = Purpose::Payout(commit.event);
-                let delivery =
-                    withdraw_to_wallet(ov, token, to, owner, amount, fee, purpose, commit.now)?;
+            Landing::Wallet { to, amounts } => {
+                let delivery = withdraw_to_wallet(ov, token, to, owner, amounts, purpose, commit)?;
                 deliveries.push(delivery);
             }
         }

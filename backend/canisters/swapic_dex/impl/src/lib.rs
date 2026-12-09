@@ -30,6 +30,7 @@ pub mod wire;
 use inttest::*;
 use lifecycle::*;
 use queries::*;
+use updates::*;
 
 ic_cdk::export_candid!();
 

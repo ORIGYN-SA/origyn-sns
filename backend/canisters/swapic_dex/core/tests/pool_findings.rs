@@ -12,8 +12,8 @@ use pool_support::dex::{balance_swap, desired, exact_input, exact_output, Dex};
 use pool_support::engine::Engine;
 use pool_support::{encode_price_sqrt, expand, max_tick, min_tick, other, wallet, E18};
 use proptest::prelude::*;
-use swapic_dex_core::events::{Event, EventKind, FundingOf, RefundReason, Source};
-use swapic_dex_core::journal::ErrorText;
+use swapic_dex_core::events::{Event, EventKind, RefundReason, Source};
+use swapic_dex_core::journal::{ErrorText, Purpose};
 use swapic_dex_core::math::tick_math::{get_sqrt_price_at_tick, MAX_SQRT_PRICE, MIN_SQRT_PRICE};
 use swapic_dex_core::ops::{
     CollectFeesArgs, CreatePoolFailure, Destination, LiquidityAmounts, LiquidityFailure,
@@ -130,21 +130,16 @@ proptest! {
 }
 
 /// A log with every operation of the engine: pools, deposits, opens from the DEX balance and
-/// from the wallet, adds, swaps both ways and to a wallet, collects, removes and a refund.
+/// from the wallet, adds, swaps both ways and to a wallet, collects, removes, a refund, and
+/// two deposits whose answers were lost: one credited, one sent back late.
 fn every_operation() -> Dex {
     let (mut dex, trader) = market();
-    let (token1, token2) = (dex.token(1), dex.token(2));
+    let token1 = dex.token(1);
     let pool = dex.create_pool(1, 2, LOW, encode_price_sqrt(1, 1));
     assert!(matches!(
         pool,
         Err(CreatePoolFailure::PoolAlreadyInitialized { .. })
     ));
-    let (_, credited) = dex.deposit_for_call(
-        trader,
-        &[(token1, expand(2)), (token2, expand(2))],
-        FundingOf::OpenPosition { pool: PoolId(0) },
-    );
-    assert_eq!(credited.len(), 2);
     let pool = PoolId(0);
     let opened = dex
         .open(
@@ -155,6 +150,7 @@ fn every_operation() -> Dex {
             Source::Wallet,
         )
         .unwrap();
+    assert_eq!(opened.deposits.len(), 2);
     dex.add(
         trader,
         opened.position,
@@ -179,13 +175,16 @@ fn every_operation() -> Dex {
     .unwrap();
     dex.remove_to_balance(trader, opened.position, Some(E18 / 4));
     dex.remove_to_balance(trader, opened.position, None);
-    let (deposit_event, credited) =
-        dex.deposit_for_call(trader, &[(token1, expand(1))], FundingOf::Swap);
-    let reason = RefundReason::FailedAfterPull {
+    let deposits = [dex.receipt(trader, token1, expand(1))];
+    let reason = RefundReason::OperationFailed {
         error: ErrorText::new("slippage"),
     };
-    dex.refund(deposit_event, FundingOf::Swap, reason, &credited)
+    dex.refund_deposits(Purpose::Swap, reason, &deposits)
         .unwrap();
+    let credited = dex.lose_deposit(trader, token1, expand(1), Purpose::Deposit);
+    dex.settle(credited).unwrap();
+    let late = dex.lose_deposit(trader, token1, expand(1), Purpose::Swap);
+    dex.settle(late).unwrap();
     dex.check();
     dex
 }
@@ -199,8 +198,9 @@ fn is_engine_event(event: &Event) -> bool {
             | EventKind::LiquidityAdded(_)
             | EventKind::LiquidityRemoved(_)
             | EventKind::FeesCollected(_)
+            | EventKind::Deposited { .. }
             | EventKind::TransferSettled { .. }
-            | EventKind::FundingRefunded { .. }
+            | EventKind::DepositRefunded { .. }
     )
 }
 
@@ -304,7 +304,7 @@ fn finding_c8_every_op_emits_changes() {
             checked += 1;
         }
     }
-    assert_eq!(kinds.len(), 7, "every engine event kind is in the log");
+    assert_eq!(kinds.len(), 8, "every engine event kind is in the log");
     assert!(checked > 50);
 }
 
