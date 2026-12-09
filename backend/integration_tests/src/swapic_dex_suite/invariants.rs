@@ -3,19 +3,27 @@
 //!   event to the tip hash, and the IC certificate of the reply, signed for this PocketIC
 //!   instance, holds that tip hash as the DEX's certified data;
 //! - the state rebuilt from the events is the canister's state (`debug_state_dump`), row for row;
-//! - that state keeps every invariant of `swapic_dex_core::invariants`.
+//! - that state keeps every invariant of `swapic_dex_core::invariants`;
+//! - every approved token is solvent: see `check_solvency`.
 
 use std::time::Duration;
 
+use candid::Principal;
 use ic_agent::hash_tree::LookupResult;
 use ic_agent::Certificate;
 use ic_cbor::CertificateToCbor;
 use ic_certificate_verification::VerifyCertificate;
+use icrc_ledger_types::icrc1::account::Account;
 use swapic_dex_core::events::{self, GENESIS_PARENT};
 use swapic_dex_core::invariants;
+use swapic_dex_core::journal::{TransferKind, TransferRecord};
 use swapic_dex_core::replay;
 use swapic_dex_core::store::Snapshot;
+use swapic_dex_core::types::TokenId;
 
+use crate::client::icrc1_icrc2_token::icrc1_balance_of;
+use crate::client::pocket::execute_query;
+use crate::swapic_dex_suite::setup::custody::DebugCustody;
 use crate::swapic_dex_suite::setup::DexEnv;
 
 /// Every stored event, with the tip hash and the certificate the last page came with.
@@ -52,6 +60,127 @@ pub fn check(env: &DexEnv) {
         "the state differs from the one the events build: {diff:?}"
     );
     assert_eq!(invariants::check(&state), vec![]);
+    check_solvency(env, &state);
+}
+
+/// One token's tokens, in raw units: what the DEX holds on the ledger and what its books and
+/// open transfers say it should hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Solvency {
+    pub ledger: Principal,
+    /// The DEX's balance on the ledger.
+    pub held: u128,
+    /// DEX balances, pool reserves and protocol fees.
+    pub books: u128,
+    /// `amount + fee` of the open withdrawals: debited from the books, maybe not sent yet.
+    pub withdrawing: u128,
+    /// The amounts of the open deposits, saved or waiting: maybe received, not credited yet.
+    pub depositing: u128,
+    /// Whether any transfer of the token is open.
+    pub open: bool,
+}
+
+/// Every approved token is solvent: with no transfer open, the DEX holds exactly what its
+/// books say (`held = books`); with transfers open, `books <= held <= books + withdrawing +
+/// depositing`. Tokens in `DexEnv::unchecked` are skipped.
+pub fn check_solvency(env: &DexEnv, state: &Snapshot) {
+    let unchecked = env.unchecked.borrow().clone();
+    for token in solvency(env, state) {
+        if unchecked.contains(&token.ledger) {
+            continue;
+        }
+        if token.open {
+            assert!(
+                token.books <= token.held
+                    && token.held <= token.books + token.withdrawing + token.depositing,
+                "a token is not solvent: {token:?}"
+            );
+        } else {
+            assert_eq!(token.held, token.books, "a token is not solvent: {token:?}");
+        }
+    }
+}
+
+/// The solvency numbers of every approved token.
+pub fn solvency(env: &DexEnv, state: &Snapshot) -> Vec<Solvency> {
+    let custody: DebugCustody = execute_query(
+        &env.pic.borrow(),
+        Principal::anonymous(),
+        env.dex,
+        "debug_custody",
+        &(),
+    );
+    state
+        .tokens
+        .iter()
+        .map(|(id, info)| {
+            let records: Vec<&TransferRecord> = state
+                .transfers
+                .iter()
+                .map(|(_, record)| record)
+                .filter(|record| record.token == *id)
+                .collect();
+            let waiting: Vec<u128> = custody
+                .waiting
+                .iter()
+                .filter(|entry| entry.token == info.ledger)
+                .map(|entry| u128::try_from(entry.amount.0.clone()).unwrap())
+                .collect();
+            Solvency {
+                ledger: info.ledger,
+                held: held(env, info.ledger),
+                books: books(state, *id),
+                withdrawing: records
+                    .iter()
+                    .filter(|record| matches!(record.kind, TransferKind::Withdrawal { .. }))
+                    .map(|record| record.amount + record.fee.unwrap_or(0))
+                    .sum(),
+                depositing: records
+                    .iter()
+                    .filter(|record| matches!(record.kind, TransferKind::Deposit { .. }))
+                    .map(|record| record.amount)
+                    .sum::<u128>()
+                    + waiting.iter().sum::<u128>(),
+                open: !records.is_empty() || !waiting.is_empty(),
+            }
+        })
+        .collect()
+}
+
+/// The DEX's balance on `ledger`.
+fn held(env: &DexEnv, ledger: Principal) -> u128 {
+    let dex = Account {
+        owner: env.dex,
+        subaccount: None,
+    };
+    let balance = icrc1_balance_of(&env.pic.borrow(), Principal::anonymous(), ledger, &dex);
+    u128::try_from(balance.0).expect("the DEX's balance fits 128 bits")
+}
+
+/// DEX balances, pool reserves and protocol fees of token `id`.
+fn books(state: &Snapshot, id: TokenId) -> u128 {
+    let balances: u128 = state
+        .balances
+        .iter()
+        .filter(|(_, token, _)| *token == id)
+        .map(|(_, _, amount)| amount)
+        .sum();
+    let reserves: u128 = state
+        .pools
+        .iter()
+        .map(|(_, pool)| {
+            let reserve0 = if pool.token0 == id { pool.reserve0 } else { 0 };
+            let reserve1 = if pool.token1 == id { pool.reserve1 } else { 0 };
+            reserve0 + reserve1
+        })
+        .sum();
+    let fees: u128 = state
+        .protocol_fees
+        .iter()
+        .filter(|(token, _)| *token == id)
+        .map(|(_, amount)| amount)
+        .sum();
+    balances + reserves + fees
 }
 
 /// Downloads every event, page by page.

@@ -3,6 +3,10 @@
 //! leaves root as the only controller, and an UpgradeSnsControlledCanister proposal in mode
 //! `install` puts the code in.
 
+pub mod custody;
+pub mod fake_ledger;
+pub mod ledgers;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -56,6 +60,9 @@ pub struct DexEnv {
     /// Owns the only neuron, which holds all the voting power: its proposals pass at once.
     pub neuron_owner: Principal,
     pub neuron: NeuronId,
+    /// Ledgers the solvency check skips: their ledger lied, and the test checks their numbers
+    /// itself.
+    pub unchecked: RefCell<Vec<Principal>>,
 }
 
 /// Runs `test` on a DEX the SNS controls but has not installed yet, then the checks every
@@ -148,6 +155,7 @@ impl DexEnv {
             developer,
             neuron_owner,
             neuron: neuron_id_from_number(0),
+            unchecked: RefCell::new(Vec::new()),
         };
         let registration = env.propose(
             "Register Swapic DEX",

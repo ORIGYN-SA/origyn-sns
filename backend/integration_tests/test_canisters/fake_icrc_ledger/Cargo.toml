@@ -1,0 +1,24 @@
+[package]
+name = "fake_icrc_ledger"
+version = "0.1.0"
+description = "An ICRC-1 and ICRC-2 ledger for the Swapic DEX integration tests, with controls that make it misbehave. Never deployed."
+edition = "2021"
+publish = false
+
+# A workspace of its own, so the main workspace's manifest and lock file stay as they are.
+# Cargo.lock here is the main lock file cut down to what this crate uses: the same versions.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+candid = "0.10"
+ic-cdk = "0.20"
+icrc-ledger-types = "0.1.6"
+serde = { version = "1.0.196", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+panic = "abort"

@@ -17,7 +17,7 @@ integration tests trigger:
         - "backend/canisters/**/*.{rs,toml,lock,md,did,wasm,gz}"
         - "backend/integration_tests/**/*.{rs,toml,lock,md,did,wasm,gz}"
         - "Cargo.{lock,toml}"
-        - "scripts/{build-canister,generate-did,canister-prebuilds}.sh"
+        - "scripts/{build-canister,build-fake-ledger,generate-did,canister-prebuilds}.sh"
         - "scripts/ci-cd/.integration_tests.yml"
       when: manual
   script:
@@ -57,12 +57,15 @@ integration-test build:
         scripts/build-canister.sh -it "$canister" || exit 1
         scripts/generate-did.sh "$canister" || exit 1
       done
+    # The fake ICRC ledger of the swapic_dex suite, a test canister
+    - scripts/build-fake-ledger.sh
   artifacts:
     name: "${CI_COMMIT_SHORT_SHA}-wasm-INT_TEST_BUILD"
     paths:
       - backend/canisters/*/target/wasm32-unknown-unknown/release/*_canister.wasm
       - backend/canisters/*/target/wasm32-unknown-unknown/release/*_canister.wasm.gz
       - backend/canisters/*/api/can.did
+      - backend/integration_tests/test_canisters/fake_icrc_ledger/target/wasm32-unknown-unknown/release/fake_icrc_ledger.wasm
     expire_in: 1 day
 
 integration tests:
