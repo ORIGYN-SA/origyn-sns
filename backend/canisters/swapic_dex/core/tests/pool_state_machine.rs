@@ -8,24 +8,30 @@
 //! After every step: every invariant (ticks and bitmap, pool collateral, active liquidity,
 //! books never negative and holding exactly what came in), and no refusal a sound state
 //! cannot give. Probe steps check the swap properties on the state reached: a round trip
-//! makes no money, more in never gives less out, exact input and exact output agree (when a
-//! pool cannot give what the hops after it ask for, Uniswap's quoters refuse the way back, so
-//! the check starts after that pool), and a multi-hop route equals its hops one by one. After
-//! every sequence: the log rebuilds the live state and re-runs with no divergence.
+//! makes no money, more in never gives less out, exact input and exact output agree, and a
+//! multi-hop route equals its hops one by one. When a pool cannot give what the hops after it
+//! ask for, Uniswap's quoters refuse the way back; the probe accepts that only on proof from
+//! independent measures, and checks the hops on both sides of that pool (`way_back_start`).
+//! After every sequence: the log rebuilds the live state and re-runs with no divergence.
 
 mod pool_support;
 
-use alloy_primitives::U256;
-use pool_support::dex::{balance_swap, desired, exact_input, exact_output, Dex, TOKEN_FEE};
+use alloy_primitives::{U160, U256, U512};
+use pool_support::dex::{balance_swap, desired, exact_input, exact_output, Dex, STEPS, TOKEN_FEE};
 use pool_support::{account, encode_price_sqrt, ledger};
 use proptest::prelude::*;
-use swapic_dex_core::events::{Delivery, DepositReceipt, LiquidityRemoved, RefundReason, Source};
+use swapic_dex_core::events::{
+    Delivery, DepositReceipt, HopRecord, LiquidityRemoved, RefundReason, Source,
+};
 use swapic_dex_core::journal::{ErrorText, Purpose};
-use swapic_dex_core::math::tick_math::{MAX_SQRT_PRICE, MAX_TICK, MIN_SQRT_PRICE, MIN_TICK};
+use swapic_dex_core::math::tick_math::{
+    get_sqrt_price_at_tick, MAX_SQRT_PRICE, MAX_TICK, MIN_SQRT_PRICE, MIN_TICK,
+};
 use swapic_dex_core::ops::{
     self, CollectFeesArgs, CreatePoolFailure, Destination, LiquidityFailure, Quote,
     RemoveLiquidityArgs, SwapArgs, SwapFailure,
 };
+use swapic_dex_core::pool::{self, HopOutcome, PoolError, StepBudget, SwapAmount};
 use swapic_dex_core::route::RouteRequest;
 use swapic_dex_core::store::{Overlay, Store, StoreScan};
 use swapic_dex_core::types::{Account, PoolId, PositionId, PositionState, TokenId, TransferId};
@@ -327,11 +333,56 @@ fn failed_after_deposit() -> RefundReason {
     }
 }
 
+/// Where the way back of a forward quote can start.
+#[derive(Debug, PartialEq, Eq)]
+enum WayBack {
+    /// The whole route gives the output back.
+    Whole,
+    /// The pool before hop `from` cannot give what the hops from `from` on ask for: those hops
+    /// give the output back, and the hops before them give back what that pool gave.
+    From(usize),
+    /// The route needs more loop passes than one quote may take.
+    TooManySteps,
+}
+
+/// A fault planted over the probe's quotes in a test of the probe's own rules: it gets each
+/// quote's request, amount and real result, and returns what the probe sees.
+type Plant =
+    Box<dyn Fn(&RouteRequest, u128, Result<Quote, SwapFailure>) -> Result<Quote, SwapFailure>>;
+
+/// The price limit a swap runs to by default, as in Uniswap's quoters.
+fn price_limit(zero_for_one: bool) -> U160 {
+    if zero_for_one {
+        MIN_SQRT_PRICE + U160::from(1u8)
+    } else {
+        MAX_SQRT_PRICE - U160::from(1u8)
+    }
+}
+
+/// Whether less than one unit of output lies between the square root prices `from` and `to`
+/// at `liquidity`: token1 when the price falls, token0 when it rises. Exact, no rounding.
+fn less_than_one_unit(falling: bool, from: U256, to: U256, liquidity: u128) -> bool {
+    let (from, to, liquidity) = (U512::from(from), U512::from(to), U512::from(liquidity));
+    let q96 = U512::from(1u8) << 96;
+    if falling {
+        // L (from - to) / 2^96
+        liquidity * (from - to) < q96
+    } else {
+        // L 2^96 (to - from) / (from to)
+        liquidity * q96 * (to - from) < from * to
+    }
+}
+
 struct Machine {
     dex: Dex,
     pools: Vec<PoolId>,
     /// Every position opened, closed ones included.
     positions: Vec<PositionId>,
+    /// Loop passes one probe quote may take: the DEX's own budget, unless a test of the
+    /// probe's rules lowers it.
+    quote_steps: u32,
+    /// A fault planted over the probe's quotes; only the tests of the probe's rules plant one.
+    plant: Option<Plant>,
 }
 
 impl Machine {
@@ -340,6 +391,8 @@ impl Machine {
             dex: Dex::new(&TIERS, TOKENS),
             pools: Vec::new(),
             positions: Vec::new(),
+            quote_steps: STEPS,
+            plant: None,
         };
         for index in 0..ACCOUNTS {
             for token in 1..=TOKENS {
@@ -801,69 +854,302 @@ impl Machine {
         }
     }
 
+    /// A quote as the probe sees it: the DEX's own, with this machine's step budget, through
+    /// the fault a test of the probe's rules plants over it.
+    fn quote(&self, request: &RouteRequest, amount: u128) -> Result<Quote, SwapFailure> {
+        let route = self.dex.route(request);
+        let mut budget = StepBudget::new(self.quote_steps);
+        let quoted = ops::quote(&self.dex.live, &route, amount, &mut budget);
+        match &self.plant {
+            Some(plant) => plant(request, amount, quoted),
+            None => quoted,
+        }
+    }
+
     /// The swap properties on the state reached, nothing written.
     fn probe(&self, trader: Account, tokens: &[u8], fees: &[u32], (amount, more): (u128, u128)) {
         let forward = input_route(tokens, fees);
-        let Ok(quoted) = self.dex.quote(&forward, amount) else {
+        let Ok(quoted) = self.quote(&forward, amount) else {
             return;
         };
         assert_eq!(quoted.amount_in, amount);
         self.input_hop_by_hop(tokens, fees, &quoted);
-        if let Ok(bigger) = self.dex.quote(&forward, amount + more) {
+        if let Ok(bigger) = self.quote(&forward, amount + more) {
             assert!(
                 bigger.amount_out >= quoted.amount_out,
                 "more in gave less out"
             );
         }
-        let from = self.way_back_start(tokens, fees, &quoted);
-        self.exact_output_agrees(&tokens[from..], &fees[from..], quoted.amount_out, more);
+        self.way_back(tokens, fees, &quoted.hops, more);
         self.round_trip(trader, tokens, fees, amount);
     }
 
-    /// The first hop the exact output of what `quoted` gave can be asked from: the route's
-    /// first, unless a hop's pool cannot give what the hops after it ask for.
+    /// Exact output of what the forward hops `hops` gave agrees with exact input, from where
+    /// its way back can start. Before that, the hops up to the pool that refused give back what
+    /// that pool gave, checked the same way (rule 3).
+    fn way_back(&self, tokens: &[u8], fees: &[u32], hops: &[HopRecord], more: u128) {
+        let amount_out = hops[hops.len() - 1].amount_out;
+        match self.way_back_start(tokens, fees, hops, more) {
+            WayBack::Whole => self.exact_output_agrees(tokens, fees, amount_out, more),
+            WayBack::From(from) => {
+                self.way_back(&tokens[..=from], &fees[..from], &hops[..from], more);
+                self.exact_output_agrees(&tokens[from..], &fees[from..], amount_out, more);
+            }
+            WayBack::TooManySteps => {}
+        }
+    }
+
+    /// Where the way back of the forward hops `hops` can start.
     ///
     /// Exact output of what an exact input gives may cost more than that input: when the
-    /// output's rounding equals a whole step's, the output side takes the whole step, and at an
-    /// extreme price that step can cost far more. The hops after a pool may then ask it for
+    /// output's rounding equals a whole step's, the output side takes the whole step, and at
+    /// an extreme price that step can cost far more. The hops after a pool may then ask it for
     /// more than it can give. Uniswap's quoters refuse that way back, and so does the engine:
-    /// with `NotEnoughLiquidity` for that pool, or with `AmountTooLarge` when the input passes
-    /// `u128` on the way to the pool's price limit (v4 reverts with `SafeCastOverflow` there).
-    /// The way back then starts after that pool.
-    fn way_back_start(&self, tokens: &[u8], fees: &[u32], quoted: &Quote) -> usize {
+    /// with `NotEnoughLiquidity` for that pool, or with `AmountTooLarge` when the input needed
+    /// passes the most the pool takes (v4 reverts with `SafeCastOverflow` there). The way back
+    /// then starts after that pool, once independent measures prove the refusal: the pool
+    /// cannot give what it is asked for (rules 1 and 4), the extra comes from one later hop's
+    /// whole-step rounding (rule 2), and more out is refused too (rule 5). A route quote shares
+    /// one step budget, so `TooManySteps` stands only when the hops alone add up past it (rule
+    /// 6). Anything else panics.
+    fn way_back_start(
+        &self,
+        tokens: &[u8],
+        fees: &[u32],
+        hops: &[HopRecord],
+        more: u128,
+    ) -> WayBack {
+        let amount_out = hops[hops.len() - 1].amount_out;
         let backward = output_route(tokens, fees);
-        let Err(refused) = self.dex.quote(&backward, quoted.amount_out) else {
-            return 0;
+        let refused = match self.quote(&backward, amount_out) {
+            Ok(_) => return WayBack::Whole,
+            Err(SwapFailure::TooManySteps { limit }) => {
+                self.too_many_steps(hops, limit);
+                return WayBack::TooManySteps;
+            }
+            Err(refused) => refused,
         };
-        // The refusing hop: from the last hop back, the first that cannot give what the hops
-        // after it ask for.
-        let mut asked = quoted.amount_out;
-        for (hop, given) in quoted.hops.iter().enumerate().rev() {
+        // From the last hop back: what each hop is asked for and its exact output alone, up to
+        // the hop that refuses.
+        let mut asks = vec![0; hops.len()];
+        let mut backs = vec![None; hops.len()];
+        let mut asked = amount_out;
+        for (hop, given) in hops.iter().enumerate().rev() {
+            asks[hop] = asked;
             let single = exact_output(&[(tokens[hop], fees[hop])], tokens[hop + 1]);
-            let failure = match self.dex.quote(&single, asked) {
-                Ok(quote) => {
-                    asked = quote.amount_in;
+            let failure = match self.quote(&single, asked) {
+                Ok(alone) => {
+                    assert_eq!(alone.amount_out, asked);
+                    backs[hop] = Some(alone.hops[0]);
+                    asked = alone.amount_in;
                     continue;
                 }
                 Err(failure) => failure,
             };
-            assert_eq!(failure, refused);
-            let accepted = [
-                SwapFailure::NotEnoughLiquidity { pool: given.pool },
-                SwapFailure::AmountTooLarge,
-            ];
-            assert!(
-                accepted.contains(&failure),
-                "the way back refused for {failure:?}"
+            assert_eq!(
+                failure, refused,
+                "pool {:?} alone refuses otherwise",
+                given.pool
             );
-            // The hops after it ask for more than it gave (the last hop is asked for its own
-            // output), and its pool can give what it gave.
-            assert!(asked > given.amount_out, "a pool refused less than it gave");
-            let again = self.dex.quote(&single, given.amount_out).unwrap();
+            self.cannot_give(given, asked, &failure);
+            self.whole_step(hop, hops, &asks, &backs);
+            // Its pool can give what it gave.
+            let again = self.quote(&single, given.amount_out).unwrap();
             assert_eq!(again.amount_out, given.amount_out);
-            return hop + 1;
+            // Rule 5: asked for more, the route and the pool refuse too.
+            assert!(
+                self.quote(&backward, amount_out.saturating_add(more))
+                    .is_err(),
+                "the route refused {amount_out}, but gives more"
+            );
+            assert_eq!(
+                self.quote(&single, asked.saturating_add(more)),
+                Err(failure),
+                "pool {:?} refused {asked}, but not more",
+                given.pool
+            );
+            return WayBack::From(hop + 1);
         }
         panic!("the way back refused for {refused:?}, but each hop gives what it is asked for");
+    }
+
+    /// Rules 1 and 4: the pool of `hop` cannot give `asked`, measured alone. Swapping the
+    /// largest input it takes (its reserve of the input token may not pass `u128`) gives less
+    /// than `asked`. When that swap reaches the price limit, what it gives is the most the
+    /// pool has, and the refusal must be `NotEnoughLiquidity`. When it stops before, the input
+    /// `asked` needs passes the largest, and the refusal must be `AmountTooLarge`.
+    fn cannot_give(&self, hop: &HopRecord, asked: u128, failure: &SwapFailure) {
+        let state = self.dex.pool(hop.pool);
+        let held = if hop.zero_for_one {
+            state.reserve0
+        } else {
+            state.reserve1
+        };
+        let largest = SwapAmount::ExactIn(u128::MAX - held);
+        let most = self
+            .pool_swap(hop, largest, None, STEPS)
+            .unwrap_or_else(|error| {
+                panic!("pool {:?} refused its largest input: {error:?}", hop.pool)
+            });
+        assert!(
+            most.amount_out < asked,
+            "pool {:?} refused {asked}, but gives {} for the largest input it takes",
+            hop.pool,
+            most.amount_out
+        );
+        let reaches = most.sqrt_price_after == price_limit(hop.zero_for_one);
+        let expected = if reaches {
+            SwapFailure::NotEnoughLiquidity { pool: hop.pool }
+        } else {
+            SwapFailure::AmountTooLarge
+        };
+        let how = if reaches { "reaches" } else { "stops before" };
+        assert_eq!(
+            *failure, expected,
+            "the largest input {how} the price limit"
+        );
+    }
+
+    /// Rule 2: the hops after pool `k` ask it for more than it gave only through one later
+    /// hop's whole-step rounding. That hop, `j`, is the first after `k` that is asked no more
+    /// than it gave, and it must be asked exactly what it gave. Its forward exact input stopped
+    /// less than one unit of output short of its step's end, its exact output ends exactly at
+    /// that end, and swapping it to that end costs exactly what the exact output asks and gives
+    /// exactly what it gave. So the extra is exactly the rest of that one step, carried back
+    /// hop by hop.
+    fn whole_step(&self, k: usize, hops: &[HopRecord], asks: &[u128], backs: &[Option<HopRecord>]) {
+        assert!(
+            asks[k] > hops[k].amount_out,
+            "the hops after pool {:?} ask for no more than it gave",
+            hops[k].pool
+        );
+        // The last hop is asked for its own output.
+        let j = (k + 1..hops.len())
+            .find(|&j| asks[j] <= hops[j].amount_out)
+            .unwrap();
+        let (forward, back) = (hops[j], backs[j].unwrap());
+        let not = format!("the extra from hop {j} is not the whole-step rounding");
+        assert_eq!(
+            asks[j], forward.amount_out,
+            "{not}: asked less than it gave"
+        );
+        let end = self.step_end(&forward);
+        let stopped = forward.sqrt_price_after;
+        let short = if forward.zero_for_one {
+            stopped > end
+        } else {
+            stopped < end
+        };
+        assert!(
+            short,
+            "{not}: its exact input did not stop short of its step's end"
+        );
+        assert!(
+            less_than_one_unit(forward.zero_for_one, stopped, end, forward.liquidity_after),
+            "{not}: its exact input stopped a unit or more short of its step's end"
+        );
+        assert_eq!(
+            back.sqrt_price_after, end,
+            "{not}: its exact output ends elsewhere"
+        );
+        let to_end = SwapAmount::ExactIn(u128::MAX);
+        let to_end = self
+            .pool_swap(&forward, to_end, Some(U160::from(end)), STEPS)
+            .unwrap();
+        assert_eq!(U256::from(to_end.sqrt_price_after), end);
+        assert_eq!(
+            (to_end.amount_in, to_end.amount_out),
+            (back.amount_in, forward.amount_out),
+            "{not}: its exact output costs other than the swap to its step's end"
+        );
+    }
+
+    /// Where the step a hop's swap stopped in ends, worked out from the pool's tick records as
+    /// the swap loop picks a step's target: the next initialized tick from where it stopped, in
+    /// its direction and within one bitmap word of 256 spacings (else that word's edge), or
+    /// its price limit, whichever comes first.
+    fn step_end(&self, hop: &HopRecord) -> U256 {
+        let spacing = self.dex.pool(hop.pool).tick_spacing.get();
+        let falling = hop.zero_for_one;
+        let compressed = hop.tick_after.div_euclid(spacing) + i32::from(!falling);
+        let word = compressed.div_euclid(256) * 256;
+        let initialized = |at: i32| {
+            self.dex
+                .live
+                .tick(hop.pool, at * spacing)
+                .is_some_and(|info| info.liquidity_gross > 0)
+        };
+        let next = if falling {
+            (word..=compressed)
+                .rev()
+                .find(|&at| initialized(at))
+                .unwrap_or(word)
+        } else {
+            (compressed..word + 256)
+                .find(|&at| initialized(at))
+                .unwrap_or(word + 255)
+        };
+        let tick = (next * spacing).clamp(MIN_TICK, MAX_TICK);
+        let end = U256::from(get_sqrt_price_at_tick(tick).unwrap());
+        let limit = U256::from(price_limit(falling));
+        if falling {
+            end.max(limit)
+        } else {
+            end.min(limit)
+        }
+    }
+
+    /// Rule 6: a route quote shares one step budget, so a way back refused with
+    /// `TooManySteps` must need more loop passes than one quote may take. Measured alone from
+    /// the last hop back, each hop swapped for what the hops after it ask, the passes add up
+    /// past the budget before any pool stops short of what it is asked for.
+    fn too_many_steps(&self, hops: &[HopRecord], limit: u32) {
+        assert_eq!(limit, self.quote_steps, "TooManySteps names another budget");
+        let mut asked = hops[hops.len() - 1].amount_out;
+        let mut steps = 0u32;
+        for hop in hops.iter().rev() {
+            let alone = match self.pool_swap(hop, SwapAmount::ExactOut(asked), None, limit) {
+                Ok(alone) => alone,
+                // That hop alone needs more passes than the budget.
+                Err(PoolError::TooManySteps { .. }) => return,
+                Err(error) => panic!("TooManySteps, but pool {:?} refuses: {error:?}", hop.pool),
+            };
+            steps = steps.saturating_add(alone.steps);
+            if steps > limit {
+                return;
+            }
+            assert!(
+                alone.filled,
+                "TooManySteps, but pool {:?} stops short first",
+                hop.pool
+            );
+            asked = alone.amount_in;
+        }
+        panic!("TooManySteps, but the hops take only {steps} of {limit} loop passes");
+    }
+
+    /// The pool of `hop` swapped alone on a scratch copy of the live state, with a budget of
+    /// `budget` loop passes: an independent measure for the probe's rules. No route runs
+    /// around it, so a swap its price limit stops is not refused.
+    fn pool_swap(
+        &self,
+        hop: &HopRecord,
+        amount: SwapAmount,
+        limit: Option<U160>,
+        budget: u32,
+    ) -> Result<HopOutcome, PoolError> {
+        let mut scratch = Overlay::new(&self.dex.live);
+        let divisor = self.dex.live.config().protocol_fee_divisor;
+        let mut budget = StepBudget::new(budget);
+        pool::swap(
+            &mut scratch,
+            hop.pool,
+            hop.zero_for_one,
+            amount,
+            limit,
+            divisor,
+            &mut budget,
+        )
     }
 
     /// Exact output of `amount_out` through `tokens`: it gives exactly that, equals its hops
@@ -871,16 +1157,16 @@ impl Machine {
     /// never needs less in.
     fn exact_output_agrees(&self, tokens: &[u8], fees: &[u32], amount_out: u128, more: u128) {
         let backward = output_route(tokens, fees);
-        let needed = self.dex.quote(&backward, amount_out).unwrap();
+        let needed = self.quote(&backward, amount_out).unwrap();
         assert_eq!(needed.amount_out, amount_out);
         self.output_hop_by_hop(tokens, fees, &needed);
         let forward = input_route(tokens, fees);
-        let again = self.dex.quote(&forward, needed.amount_in).unwrap();
+        let again = self.quote(&forward, needed.amount_in).unwrap();
         assert!(
             again.amount_out >= amount_out,
             "exact in and exact out disagree"
         );
-        if let Ok(larger) = self.dex.quote(&backward, amount_out + more) {
+        if let Ok(larger) = self.quote(&backward, amount_out + more) {
             assert!(
                 larger.amount_in >= needed.amount_in,
                 "more out needed less in"
@@ -895,7 +1181,7 @@ impl Machine {
         let mut carried = whole.amount_in;
         for ((pair, fee), record) in tokens.windows(2).zip(fees).zip(&whole.hops) {
             let single = exact_input(pair[0], &[(pair[1], *fee)]);
-            let hop = self.dex.quote(&single, carried).unwrap();
+            let hop = self.quote(&single, carried).unwrap();
             assert_eq!(hop.hops, vec![*record]);
             carried = hop.amount_out;
         }
@@ -909,7 +1195,7 @@ impl Machine {
         let mut carried = whole.amount_out;
         for ((pair, fee), record) in tokens.windows(2).zip(fees).zip(&whole.hops).rev() {
             let single = exact_output(&[(pair[0], *fee)], pair[1]);
-            let hop = self.dex.quote(&single, carried).unwrap();
+            let hop = self.quote(&single, carried).unwrap();
             assert_eq!(hop.hops, vec![*record]);
             carried = hop.amount_in;
         }
@@ -951,18 +1237,13 @@ proptest! {
     }
 }
 
-/// A sequence the random cases found, shrunk. Pool 1 (tokens 1 and 2, liquidity 195,867,000)
-/// gives 10,577 of token 1 for the probe's 4,206,880,294,637,639,013 of token 2: all it can
-/// give, even at the price limit. Pool 0 (tokens 1 and 3, liquidity 722) turns them into
-/// 721,899 of token 3 and stops 0.7 of a unit of token 3 short of its last step's end. Rounded
-/// down, the whole step gives the same 721,899, so the exact output of 721,899 takes the whole
-/// step and costs 10,728 of token 1. The probe's way back then asks pool 1 for 10,728, which it
-/// refuses with `NotEnoughLiquidity`, as Uniswap's quoters do: v4's Pool library gives the same
-/// amounts on these pools, and v4's `V4Quoter` and v3's `QuoterV2` revert when a pool gives
-/// less than the exact output asked.
-#[test]
-fn a_drained_pool_refuses_the_costlier_way_back() {
-    let first_pools = [
+/// The extra output the tests of the probe's rules ask for, beyond what was given.
+const MORE: u128 = 1_000;
+
+/// The first sequence the random cases found, shrunk. Its sixth step probes the route
+/// `DRAINED` with `DRAINED_IN` of token 2.
+fn drained_pool_case() -> (Vec<FirstPool>, Vec<Step>) {
+    let first_pools = vec![
         FirstPool {
             tokens: (1, 3),
             tier: 0,
@@ -982,7 +1263,7 @@ fn a_drained_pool_refuses_the_costlier_way_back() {
             seed: (74_375_710, 910_881),
         },
     ];
-    let steps = [
+    let steps = vec![
         Step::Swap {
             trader: 0,
             walk: (1, vec![17203320366143255124, 17559437699383901467]),
@@ -1080,53 +1361,17 @@ fn a_drained_pool_refuses_the_costlier_way_back() {
             to_wallet: false,
         },
     ];
-    let mut machine = Machine::new(&first_pools);
-    let (before_probe, from_probe) = steps.split_at(5);
-    for step in before_probe {
-        machine.run(step);
-    }
-    // The probe's route: token 2 to 1 in pool 1, 1 to 3 in pool 0, 3 to 4 in pool 2.
-    let (tokens, fees) = ([2, 1, 3, 4], [500, 500, 3_000]);
-    let forward = input_route(&tokens, &fees);
-    let quoted = machine
-        .dex
-        .quote(&forward, 4_206_880_294_637_639_013)
-        .unwrap();
-    let gave: Vec<u128> = quoted.hops.iter().map(|hop| hop.amount_out).collect();
-    assert_eq!(gave, [10_577, 721_899, 94_946]);
-    let rest = output_route(&tokens[1..], &fees[1..]);
-    assert_eq!(machine.dex.quote(&rest, 94_946).unwrap().amount_in, 10_728);
-    let pool1 = exact_output(&[(2, 500)], 1);
-    assert_eq!(
-        machine.dex.quote(&pool1, 10_577).unwrap().amount_out,
-        10_577
-    );
-    let refused = SwapFailure::NotEnoughLiquidity { pool: PoolId(1) };
-    assert_eq!(machine.dex.quote(&pool1, 10_728), Err(refused.clone()));
-    assert_eq!(
-        machine.dex.quote(&output_route(&tokens, &fees), 94_946),
-        Err(refused)
-    );
-    // The probe checks the way back from pool 0 on.
-    assert_eq!(machine.way_back_start(&tokens, &fees, &quoted), 1);
-    for step in from_probe {
-        machine.run(step);
-    }
-    machine.dex.check();
+    (first_pools, steps)
 }
 
-/// A second sequence the random cases found, shrunk. Pool 3 (tokens 2 and 4) gives
-/// 580,614,933,675,101,682,323 of token 2 for the probe's 10,419,364,762,924,900,310,609 of
-/// token 4, of the 614,896,961,934,670,288,755 it holds. Pool 2 (tokens 1 and 2, liquidity
-/// 20,802,133,907) turns them into 20,802,129 of token 1 and stops 0.59 of a unit of token 1
-/// short of its last step's end at tick 511,800, so the exact output of 20,802,129 takes the
-/// whole step and costs 2,725,918,323,077,056,057,350 of token 2. Pool 3 cannot give that, and
-/// on the way to its price limit its input passes `u128`: the way back is refused with
-/// `AmountTooLarge`. v4's Pool library gives the same amounts and reverts that last swap with
-/// `SafeCastOverflow`.
-#[test]
-fn a_drained_pool_refuses_a_way_back_past_u128() {
-    let first_pools = [
+/// Token 2 to 1 in pool 1, 1 to 3 in pool 0, 3 to 4 in pool 2.
+const DRAINED: ([u8; 4], [u32; 3]) = ([2, 1, 3, 4], [500, 500, 3_000]);
+const DRAINED_IN: u128 = 4_206_880_294_637_639_013;
+
+/// The second sequence the random cases found, shrunk. Its tenth step probes the route
+/// `PAST_U128` with `PAST_U128_IN` of token 4.
+fn past_u128_case() -> (Vec<FirstPool>, Vec<Step>) {
+    let first_pools = vec![
         FirstPool {
             tokens: (1, 2),
             tier: 0,
@@ -1158,7 +1403,7 @@ fn a_drained_pool_refuses_a_way_back_past_u128() {
             ),
         },
     ];
-    let steps = [
+    let steps = vec![
         Step::Open {
             owner: 0,
             pool: 7773899316089557822,
@@ -1241,18 +1486,90 @@ fn a_drained_pool_refuses_a_way_back_past_u128() {
             more: (29, 471),
         },
     ];
-    let mut machine = Machine::new(&first_pools);
-    let (before_probe, probe) = steps.split_at(9);
-    for step in before_probe {
+    (first_pools, steps)
+}
+
+/// Token 4 to 2 in pool 3, 2 to 1 in pool 2.
+const PAST_U128: ([u8; 3], [u32; 2]) = ([4, 2, 1], [500, 10_000]);
+const PAST_U128_IN: u128 = 10_419_364_762_924_900_310_609;
+
+/// The machine of `case` run up to its step `probe`, and the forward quote of `amount` through
+/// `tokens` and `fees` there.
+fn at_probe(
+    (first_pools, steps): &(Vec<FirstPool>, Vec<Step>),
+    probe: usize,
+    (tokens, fees): (&[u8], &[u32]),
+    amount: u128,
+) -> (Machine, Quote) {
+    let mut machine = Machine::new(first_pools);
+    for step in &steps[..probe] {
         machine.run(step);
     }
-    // The probe's route: token 4 to 2 in pool 3, 2 to 1 in pool 2.
-    let (tokens, fees) = ([4, 2, 1], [500, 10_000]);
-    let forward = input_route(&tokens, &fees);
-    let quoted = machine
-        .dex
-        .quote(&forward, 10_419_364_762_924_900_310_609)
-        .unwrap();
+    let quoted = machine.quote(&input_route(tokens, fees), amount).unwrap();
+    (machine, quoted)
+}
+
+fn at_drained_probe() -> (Machine, Quote) {
+    let (tokens, fees) = DRAINED;
+    at_probe(&drained_pool_case(), 5, (&tokens, &fees), DRAINED_IN)
+}
+
+fn at_past_u128_probe() -> (Machine, Quote) {
+    let (tokens, fees) = PAST_U128;
+    at_probe(&past_u128_case(), 9, (&tokens, &fees), PAST_U128_IN)
+}
+
+/// The probe of the first case. Pool 1 (tokens 1 and 2, liquidity 195,867,000)
+/// gives 10,577 of token 1 for the probe's 4,206,880,294,637,639,013 of token 2: all it can
+/// give, even at the price limit. Pool 0 (tokens 1 and 3, liquidity 722) turns them into
+/// 721,899 of token 3 and stops 0.7 of a unit of token 3 short of its last step's end. Rounded
+/// down, the whole step gives the same 721,899, so the exact output of 721,899 takes the whole
+/// step and costs 10,728 of token 1. The probe's way back then asks pool 1 for 10,728, which it
+/// refuses with `NotEnoughLiquidity`, as Uniswap's quoters do: v4's Pool library gives the same
+/// amounts on these pools, and v4's `V4Quoter` and v3's `QuoterV2` revert when a pool gives
+/// less than the exact output asked.
+#[test]
+fn a_drained_pool_refuses_the_costlier_way_back() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, quoted) = at_drained_probe();
+    let gave: Vec<u128> = quoted.hops.iter().map(|hop| hop.amount_out).collect();
+    assert_eq!(gave, [10_577, 721_899, 94_946]);
+    let rest = output_route(&tokens[1..], &fees[1..]);
+    assert_eq!(machine.dex.quote(&rest, 94_946).unwrap().amount_in, 10_728);
+    let pool1 = exact_output(&[(2, 500)], 1);
+    assert_eq!(
+        machine.dex.quote(&pool1, 10_577).unwrap().amount_out,
+        10_577
+    );
+    let refused = SwapFailure::NotEnoughLiquidity { pool: PoolId(1) };
+    assert_eq!(machine.dex.quote(&pool1, 10_728), Err(refused.clone()));
+    assert_eq!(
+        machine.dex.quote(&output_route(&tokens, &fees), 94_946),
+        Err(refused)
+    );
+    // The probe proves the refusal and checks the way back from pool 0 on.
+    let start = machine.way_back_start(&tokens, &fees, &quoted.hops, MORE);
+    assert_eq!(start, WayBack::From(1));
+    let (_, steps) = drained_pool_case();
+    for step in &steps[5..] {
+        machine.run(step);
+    }
+    machine.dex.check();
+}
+
+/// The probe of the second case. Pool 3 (tokens 2 and 4) gives
+/// 580,614,933,675,101,682,323 of token 2 for the probe's 10,419,364,762,924,900,310,609 of
+/// token 4, of the 614,896,961,934,670,288,755 it holds. Pool 2 (tokens 1 and 2, liquidity
+/// 20,802,133,907) turns them into 20,802,129 of token 1 and stops 0.59 of a unit of token 1
+/// short of its last step's end at tick 511,800, so the exact output of 20,802,129 takes the
+/// whole step and costs 2,725,918,323,077,056,057,350 of token 2. Pool 3 cannot give that, and
+/// on the way to its price limit its input passes `u128`: the way back is refused with
+/// `AmountTooLarge`. v4's Pool library gives the same amounts and reverts that last swap with
+/// `SafeCastOverflow`.
+#[test]
+fn a_drained_pool_refuses_a_way_back_past_u128() {
+    let (tokens, fees) = PAST_U128;
+    let (mut machine, quoted) = at_past_u128_probe();
     let gave: Vec<u128> = quoted.hops.iter().map(|hop| hop.amount_out).collect();
     assert_eq!(gave, [580_614_933_675_101_682_323, 20_802_129]);
     let pool2 = exact_output(&[(2, 10_000)], 1);
@@ -1267,10 +1584,226 @@ fn a_drained_pool_refuses_a_way_back_past_u128() {
         machine.dex.quote(&output_route(&tokens, &fees), 20_802_129),
         Err(SwapFailure::AmountTooLarge)
     );
-    // The probe checks the way back from pool 2 on.
-    assert_eq!(machine.way_back_start(&tokens, &fees, &quoted), 1);
-    for step in probe {
+    // The probe proves the refusal and checks the way back from pool 2 on.
+    let start = machine.way_back_start(&tokens, &fees, &quoted.hops, MORE);
+    assert_eq!(start, WayBack::From(1));
+    let (_, steps) = past_u128_case();
+    for step in &steps[9..] {
         machine.run(step);
     }
     machine.dex.check();
+}
+
+/// Two deep pools at price 1: tokens 1 and 2 (pool 0), tokens 2 and 3 (pool 1).
+fn deep_pools() -> Machine {
+    let seed = (10u128.pow(24), 10u128.pow(24));
+    Machine::new(&[
+        FirstPool {
+            tokens: (1, 2),
+            tier: 0,
+            price: 0,
+            seed,
+        },
+        FirstPool {
+            tokens: (2, 3),
+            tier: 0,
+            price: 0,
+            seed,
+        },
+    ])
+}
+
+/// Token 1 to 2 in pool 0, 2 to 3 in pool 1.
+const DEEP: ([u8; 3], [u32; 2]) = ([1, 2, 3], [500, 500]);
+const DEEP_IN: u128 = 1_000_000_000_000_000_000;
+
+/// Without a planted fault, the deep pools give the way back.
+#[test]
+fn the_deep_pools_give_the_way_back() {
+    let (tokens, fees) = DEEP;
+    let machine = deep_pools();
+    let quoted = machine
+        .quote(&input_route(&tokens, &fees), DEEP_IN)
+        .unwrap();
+    let start = machine.way_back_start(&tokens, &fees, &quoted.hops, MORE);
+    assert_eq!(start, WayBack::Whole);
+    machine.probe(account(0), &tokens, &fees, (DEEP_IN, MORE));
+}
+
+/// Rule 1 catches a planted refusal of a deep pool. A deep pool of tokens 1 and 4 feeds the
+/// first case's pool 0 the same 10,577 of token 1, so pool 0's whole step asks it for
+/// 10,728: more than it gave, which it gives easily. Planted, the route and the deep pool
+/// alone refuse that with `NotEnoughLiquidity`, which `asked > given` alone would accept;
+/// measured alone, the deep pool gives far more.
+#[test]
+#[should_panic(expected = "for the largest input it takes")]
+fn the_probe_catches_a_refused_deep_pool() {
+    let (mut machine, _) = at_drained_probe();
+    let deep = machine.create_pool(1, 4, 2, 0).unwrap();
+    let full = machine.range_of(deep, RANGES.len() - 1, false).unwrap();
+    let seed = (10u128.pow(24), 10u128.pow(24));
+    machine.open(account(0), deep, full, seed, false);
+    let (tokens, fees) = ([4, 1, 3], [10_000, 500]);
+    let into_pool0 = input_route(&tokens[..2], &fees[..1]);
+    let amount = (10_577..20_000)
+        .find(|&amount| machine.quote(&into_pool0, amount).unwrap().amount_out == 10_577)
+        .unwrap();
+    let quoted = machine.quote(&input_route(&tokens, &fees), amount).unwrap();
+    assert_eq!(quoted.hops[1].amount_out, 721_899);
+    let rest = output_route(&tokens[1..], &fees[1..]);
+    assert_eq!(machine.quote(&rest, 721_899).unwrap().amount_in, 10_728);
+    let start = machine.way_back_start(&tokens, &fees, &quoted.hops, MORE);
+    assert_eq!(start, WayBack::Whole);
+    let (backward, alone) = (
+        output_route(&tokens, &fees),
+        exact_output(&[(4, 10_000)], 1),
+    );
+    let refusal = SwapFailure::NotEnoughLiquidity { pool: deep };
+    machine.plant = Some(Box::new(move |request, _, real| {
+        if *request == backward || *request == alone {
+            Err(refusal.clone())
+        } else {
+            real
+        }
+    }));
+    machine.probe(account(0), &tokens, &fees, (amount, MORE));
+}
+
+/// Rule 2 catches a planted overcharge in a later hop: pool 2's exact output of what it gave
+/// is said to cost 10 more. That pushes up what pool 0 and then pool 1 are asked for, and
+/// pool 1 really refuses it, but the extra is not a whole-step rounding.
+#[test]
+#[should_panic(expected = "is not the whole-step rounding")]
+fn the_probe_catches_an_overpriced_later_hop() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, _) = at_drained_probe();
+    let pool2 = exact_output(&[(3, 3_000)], 4);
+    machine.plant = Some(Box::new(move |request, amount, real| {
+        if *request == pool2 && amount == 94_946 {
+            real.map(|mut quote| {
+                quote.amount_in += 10;
+                quote.hops[0].amount_in += 10;
+                quote
+            })
+        } else {
+            real
+        }
+    }));
+    machine.probe(account(0), &tokens, &fees, (DRAINED_IN, MORE));
+}
+
+/// Rule 3 checks the hops before a refusal: a planted way back of more than pool 1 gave, said
+/// to cost 1, is seen only by the check of the hops up to pool 1.
+#[test]
+#[should_panic(expected = "more out needed less in")]
+fn the_probe_checks_the_hops_before_a_refusal() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, _) = at_drained_probe();
+    let pool1 = output_route(&tokens[..2], &fees[..1]);
+    machine.plant = Some(Box::new(move |request, amount, real| {
+        if *request == pool1 && amount == 10_577 + MORE {
+            Ok(Quote {
+                amount_in: 1,
+                amount_out: amount,
+                hops: Vec::new(),
+            })
+        } else {
+            real
+        }
+    }));
+    machine.probe(account(0), &tokens, &fees, (DRAINED_IN, MORE));
+}
+
+/// Rule 4 catches a planted `AmountTooLarge` where pool 1 reaches its price limit: the input
+/// to the limit fits, so the refusal must be `NotEnoughLiquidity`.
+#[test]
+#[should_panic(expected = "the largest input reaches the price limit")]
+fn the_probe_catches_amount_too_large_within_reach() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, _) = at_drained_probe();
+    let (backward, pool1) = (output_route(&tokens, &fees), exact_output(&[(2, 500)], 1));
+    machine.plant = Some(Box::new(move |request, _, real| match real {
+        Err(SwapFailure::NotEnoughLiquidity { .. })
+            if *request == backward || *request == pool1 =>
+        {
+            Err(SwapFailure::AmountTooLarge)
+        }
+        real => real,
+    }));
+    machine.probe(account(0), &tokens, &fees, (DRAINED_IN, MORE));
+}
+
+/// Rule 4 the other way: a planted `NotEnoughLiquidity` where the input pool 3 needs passes the
+/// largest it takes, so the refusal must be `AmountTooLarge`.
+#[test]
+#[should_panic(expected = "the largest input stops before the price limit")]
+fn the_probe_catches_not_enough_liquidity_out_of_reach() {
+    let (tokens, fees) = PAST_U128;
+    let (mut machine, _) = at_past_u128_probe();
+    let (backward, pool3) = (output_route(&tokens, &fees), exact_output(&[(4, 500)], 2));
+    let refusal = SwapFailure::NotEnoughLiquidity { pool: PoolId(3) };
+    machine.plant = Some(Box::new(move |request, _, real| match real {
+        Err(SwapFailure::AmountTooLarge) if *request == backward || *request == pool3 => {
+            Err(refusal.clone())
+        }
+        real => real,
+    }));
+    machine.probe(account(0), &tokens, &fees, (PAST_U128_IN, MORE));
+}
+
+/// Rule 5 catches a planted way back that gives more out than the route refused to give.
+#[test]
+#[should_panic(expected = "but gives more")]
+fn the_probe_catches_a_larger_output_let_through() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, _) = at_drained_probe();
+    let backward = output_route(&tokens, &fees);
+    machine.plant = Some(Box::new(move |request, amount, real| {
+        if *request == backward && amount == 94_946 + MORE {
+            Ok(Quote {
+                amount_in: DRAINED_IN,
+                amount_out: amount,
+                hops: Vec::new(),
+            })
+        } else {
+            real
+        }
+    }));
+    machine.probe(account(0), &tokens, &fees, (DRAINED_IN, MORE));
+}
+
+/// Rule 6 catches a planted `TooManySteps` on a way back whose hops take a few loop passes.
+#[test]
+#[should_panic(expected = "TooManySteps, but the hops take only")]
+fn the_probe_catches_too_many_steps_within_the_budget() {
+    let (tokens, fees) = DEEP;
+    let mut machine = deep_pools();
+    let backward = output_route(&tokens, &fees);
+    machine.plant = Some(Box::new(move |request, _, real| {
+        if *request == backward {
+            Err(SwapFailure::TooManySteps { limit: STEPS })
+        } else {
+            real
+        }
+    }));
+    machine.probe(account(0), &tokens, &fees, (DEEP_IN, MORE));
+}
+
+/// Rule 6 accepts a real `TooManySteps`. With a quote budget of exactly the loop passes the
+/// first case's forward quote takes, its way back runs out while pool 1 walks to its price
+/// limit, and its hops alone add up past the budget.
+#[test]
+fn the_probe_accepts_too_many_steps_past_the_budget() {
+    let (tokens, fees) = DRAINED;
+    let (mut machine, quoted) = at_drained_probe();
+    let limit = quoted.hops.iter().map(|hop| hop.steps).sum();
+    machine.quote_steps = limit;
+    let backward = output_route(&tokens, &fees);
+    assert_eq!(
+        machine.quote(&backward, 94_946),
+        Err(SwapFailure::TooManySteps { limit })
+    );
+    let start = machine.way_back_start(&tokens, &fees, &quoted.hops, MORE);
+    assert_eq!(start, WayBack::TooManySteps);
+    machine.probe(account(0), &tokens, &fees, (DRAINED_IN, MORE));
 }
