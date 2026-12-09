@@ -48,6 +48,10 @@ pub enum SettingsAction {
         ledger_kind: LedgerKind,
     },
     AddFeeTier(FeeTier),
+    /// Reads the token's fee from its ledger again and stores it.
+    RefreshTokenFee {
+        ledger: Principal,
+    },
     SetLimits(LimitsUpdate),
     /// 0 turns the protocol fee off; 4 to 10 takes 1/divisor of every swap fee.
     SetProtocolFee {

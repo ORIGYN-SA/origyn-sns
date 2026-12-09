@@ -1,5 +1,5 @@
-//! SNS governance only: runs an adopted safety proposal. Any failure traps before anything is
-//! written, so the proposal shows as failed.
+//! SNS governance only: runs an adopted safety proposal. A refused check rejects the call
+//! before anything is written, so the proposal shows as failed.
 
 use crate::SafetyAction;
 

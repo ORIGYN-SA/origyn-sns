@@ -53,7 +53,8 @@ fn finding_14_ledger_client_uses_bounded_wait() {
             | LedgerCall::BalanceOf { timeout, .. }
             | LedgerCall::Metadata { timeout, .. }
             | LedgerCall::SupportedStandards { timeout, .. }
-            | LedgerCall::MintingAccount { timeout, .. } => timeout,
+            | LedgerCall::MintingAccount { timeout, .. }
+            | LedgerCall::CanisterInfo { timeout, .. } => timeout,
         })
         .collect();
     assert_eq!(timeouts.len(), 6);

@@ -1,7 +1,7 @@
 use candid::Principal;
 use minicbor::{Decode, Encode};
 
-use super::{cbor, Account, EventId};
+use super::{cbor, Account, EventId, TransferId};
 
 /// Which ledger code a token runs, as the approval proposal states it. It decides whether a
 /// transfer whose reply was lost may be sent again.
@@ -15,6 +15,22 @@ pub enum LedgerKind {
     /// waits for an SNS upgrade instead.
     #[n(1)]
     Other,
+}
+
+/// Who paused or resumed one token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum TokenPauseBy {
+    #[n(0)]
+    Sns,
+    #[n(1)]
+    Guardian,
+    /// The DEX itself, because the withdrawal `transfer` of the token was refused for lack of
+    /// funds.
+    #[n(2)]
+    Dex {
+        #[n(0)]
+        transfer: TransferId,
+    },
 }
 
 /// An approved token. Stored as CBOR; a later layout adds fields only as `Option`.
@@ -35,7 +51,7 @@ pub struct TokenInfo {
     pub minting_account: Option<Account>,
     #[n(5)]
     pub approved_event: EventId,
-    /// Per-token pause: everything involving the token stops.
+    /// Per-token pause: everything involving the token stops. `paused_by` says who paused it.
     #[n(6)]
     pub paused: bool,
     #[n(7)]
@@ -46,4 +62,18 @@ pub struct TokenInfo {
     /// As read at approval, for the check tool.
     #[cbor(n(9), with = "cbor::principals")]
     pub ledger_controllers: Vec<Principal>,
+    /// Who paused the token, while it is paused; `None` while it runs.
+    #[n(10)]
+    pub paused_by: Option<TokenPauseBy>,
+}
+
+impl TokenInfo {
+    /// This token paused by `by`, or running again when `by` is `None`.
+    pub fn with_pause(self, by: Option<TokenPauseBy>) -> Self {
+        Self {
+            paused: by.is_some(),
+            paused_by: by,
+            ..self
+        }
+    }
 }

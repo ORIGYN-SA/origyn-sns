@@ -1,7 +1,7 @@
 use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
-use crate::{Account, LedgerKind};
+use crate::{Account, LedgerKind, TokenPauseBy};
 
 /// One approved token.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub struct TokenView {
     pub protocol_fees: Nat,
     pub approved_event: u64,
     pub paused: bool,
+    /// Who paused the token, while it is paused: a vote, a guardian key or the DEX itself.
+    pub paused_by: Option<TokenPauseBy>,
     pub ledger_kind: LedgerKind,
     /// As read at approval.
     pub ledger_module_hash: Option<Vec<u8>>,

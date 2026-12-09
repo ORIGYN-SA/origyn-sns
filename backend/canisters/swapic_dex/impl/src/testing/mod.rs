@@ -32,7 +32,7 @@ use swapic_dex_core::types::{
 };
 
 use crate::env::{Env, Task};
-use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome, StandardRecord};
+use crate::ledger::{CallTimeout, CanisterInfoResult, LedgerClient, LedgerOutcome, StandardRecord};
 use crate::lifecycle::install;
 use crate::state::State;
 
@@ -123,6 +123,7 @@ pub fn token_info(ledger: Principal) -> TokenInfo {
         ledger_kind: LedgerKind::Dfinity,
         ledger_module_hash: None,
         ledger_controllers: Vec::new(),
+        paused_by: None,
     }
 }
 
@@ -481,6 +482,10 @@ pub enum LedgerCall {
         ledger: Principal,
         timeout: CallTimeout,
     },
+    CanisterInfo {
+        ledger: Principal,
+        timeout: CallTimeout,
+    },
 }
 
 /// A scripted ledger: each method answers with the replies queued for it, in order, and
@@ -502,6 +507,7 @@ struct LedgerScript {
     metadata: Queue<Vec<(String, MetadataValue)>>,
     supported_standards: Queue<Vec<StandardRecord>>,
     minting_account: Queue<Option<Account>>,
+    canister_info: Queue<CanisterInfoResult>,
 }
 
 /// Releases a held reply. Dropping it unanswered makes the call end as unknown, like a
@@ -592,6 +598,17 @@ impl TestLedger {
             .push_back(ready(outcome));
     }
 
+    pub fn reply_canister_info(&self, outcome: LedgerOutcome<CanisterInfoResult>) {
+        self.0.canister_info.borrow_mut().push_back(ready(outcome));
+    }
+
+    /// The next `canister_info` waits until the test answers through the returned handle.
+    pub fn hold_canister_info(&self) -> Release<LedgerOutcome<CanisterInfoResult>> {
+        let (release, reply) = held();
+        self.0.canister_info.borrow_mut().push_back(reply);
+        release
+    }
+
     fn record(&self, call: LedgerCall) {
         self.0.calls.borrow_mut().push(call);
     }
@@ -670,6 +687,15 @@ impl LedgerClient for TestLedger {
     ) -> LedgerOutcome<Option<Account>> {
         self.record(LedgerCall::MintingAccount { ledger, timeout });
         next(&self.0.minting_account, "icrc1_minting_account").await
+    }
+
+    async fn canister_info(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<CanisterInfoResult> {
+        self.record(LedgerCall::CanisterInfo { ledger, timeout });
+        next(&self.0.canister_info, "canister_info").await
     }
 }
 

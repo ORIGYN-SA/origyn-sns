@@ -21,6 +21,7 @@
 )]
 
 pub mod events;
+pub mod governance;
 pub mod invariants;
 pub mod journal;
 pub mod math;

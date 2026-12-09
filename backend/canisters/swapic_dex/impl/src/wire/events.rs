@@ -5,7 +5,7 @@ use candid::Principal;
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
     Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
-    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenFeeBy, TokenPauseBy,
 };
 use swapic_dex_core::journal::{FailCause, LedgerError, LedgerReply, RetryReason};
 use swapic_dex_core::route::SwapMode;
@@ -61,10 +61,9 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
         EventKind::LimitsSet { limits } => api::EventKindView::LimitsSet {
             limits: limits_to_wire(*limits),
         },
-        EventKind::PauseChanged { by, paused, reason } => api::EventKindView::PauseChanged {
+        EventKind::PauseChanged { by, paused } => api::EventKindView::PauseChanged {
             by: pause_by(*by),
             paused: pause_state_to_wire(*paused),
-            reason: reason.as_ref().map(|text| text.as_str().to_owned()),
         },
         EventKind::GuardiansChanged { guardians } => api::EventKindView::GuardiansChanged {
             guardians: guardians.clone(),
@@ -186,10 +185,12 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             token,
             old_fee,
             new_fee,
+            by,
         } => api::EventKindView::TokenFeeUpdated {
             token: names.ledger(*token)?,
             old_fee: nat_from_u128(*old_fee),
             new_fee: nat_from_u128(*new_fee),
+            by: token_fee_by(*by),
         },
         EventKind::ProtocolFeesCollected {
             token,
@@ -480,13 +481,17 @@ fn pause_by(by: PauseBy) -> api::PauseBy {
     match by {
         PauseBy::Sns => api::PauseBy::Sns,
         PauseBy::Guardian => api::PauseBy::Guardian,
-        PauseBy::Dex { transfer } => api::PauseBy::Dex {
-            transfer: transfer.0,
-        },
     }
 }
 
-fn token_pause_by(by: TokenPauseBy) -> api::TokenPauseBy {
+fn token_fee_by(by: TokenFeeBy) -> api::TokenFeeBy {
+    match by {
+        TokenFeeBy::Dex => api::TokenFeeBy::Dex,
+        TokenFeeBy::Sns => api::TokenFeeBy::Sns,
+    }
+}
+
+pub fn token_pause_by(by: TokenPauseBy) -> api::TokenPauseBy {
     match by {
         TokenPauseBy::Sns => api::TokenPauseBy::Sns,
         TokenPauseBy::Guardian => api::TokenPauseBy::Guardian,

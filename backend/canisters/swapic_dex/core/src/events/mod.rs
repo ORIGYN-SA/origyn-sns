@@ -20,9 +20,10 @@ use crate::journal::ErrorText;
 use crate::store::Changes;
 use crate::types::cbor;
 
+pub use crate::types::TokenPauseBy;
 pub use kind::{
     Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
-    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenFeeBy,
 };
 
 /// The parent hash of the first event.

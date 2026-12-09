@@ -6,7 +6,7 @@ use crate::journal::{ErrorText, FailCause, LedgerReply, Purpose, RetryReason};
 use crate::route::SwapMode;
 use crate::types::{
     cbor, Account, BuildVersion, Config, Fee, LedgerKind, Limits, PauseState, PoolId, PositionId,
-    TickSpacing, TokenId, TransferId,
+    TickSpacing, TokenId, TokenPauseBy, TransferId,
 };
 
 /// What happened. The variant numbers are permanent and never reused. Until v1.0.0 is
@@ -69,8 +69,6 @@ pub enum EventKind {
         by: PauseBy,
         #[n(1)]
         paused: PauseState,
-        #[n(2)]
-        reason: Option<ErrorText>,
     },
     #[n(6)]
     GuardiansChanged {
@@ -199,6 +197,7 @@ pub enum EventKind {
         #[n(3)]
         version: BuildVersion,
     },
+    /// The token's fee as the DEX holds it, read from its ledger again.
     #[n(22)]
     TokenFeeUpdated {
         #[n(0)]
@@ -207,6 +206,8 @@ pub enum EventKind {
         old_fee: u128,
         #[cbor(n(2), with = "cbor::uint128")]
         new_fee: u128,
+        #[n(3)]
+        by: TokenFeeBy,
     },
     /// `amount` goes to `to`; the token's protocol fees paid `amount + fee`.
     #[n(23)]
@@ -298,7 +299,7 @@ impl EventKind {
     }
 }
 
-/// Who changed the pause switches.
+/// Who changed the pause switches. The DEX never does: it pauses only one token at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum PauseBy {
     #[n(0)]
@@ -306,28 +307,17 @@ pub enum PauseBy {
     /// One of the guardian keys; the event's caller says which.
     #[n(1)]
     Guardian,
-    /// The DEX itself, because the withdrawal `transfer` was refused for lack of funds.
-    #[n(2)]
-    Dex {
-        #[n(0)]
-        transfer: TransferId,
-    },
 }
 
-/// Who paused or resumed one token.
+/// Who stored a token's fee read again from its ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
-pub enum TokenPauseBy {
+pub enum TokenFeeBy {
+    /// The DEX, after a withdrawal of the token was refused with BadFee.
     #[n(0)]
-    Sns,
+    Dex,
+    /// An SNS proposal: RefreshTokenFee, or the unpause of the token.
     #[n(1)]
-    Guardian,
-    /// The DEX itself, because the withdrawal `transfer` of the token was refused for lack of
-    /// funds.
-    #[n(2)]
-    Dex {
-        #[n(0)]
-        transfer: TransferId,
-    },
+    Sns,
 }
 
 /// Why deposited tokens went back.
