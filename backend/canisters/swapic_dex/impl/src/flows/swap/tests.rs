@@ -687,3 +687,172 @@ fn a_deposit_that_was_never_sent_is_an_internal_error() {
         "{reply:?}"
     );
 }
+
+/// The largest event a swap can write fits one reply, stored (`get_event_bytes`) and as its
+/// candid view (`get_events`): four hops, the ceiling of `max_swap_steps` in crossed ticks,
+/// both deliveries, and every number, account and tick at its full encoded size. The rows
+/// are not a state a swap could reach; only their sizes matter here.
+#[test]
+fn the_largest_swap_event_at_the_step_ceiling_fits_one_reply() {
+    use alloy_primitives::U256;
+    use swapic_dex_api_canister::GetEventsArgs;
+    use swapic_dex_core::events::{Delivery, HopRecord};
+    use swapic_dex_core::journal::{Owner, RecordStart, TransferRecord, WithdrawalAmounts};
+    use swapic_dex_core::math::tick_math::{MAX_SQRT_PRICE, MIN_TICK};
+    use swapic_dex_core::route::SwapMode;
+    use swapic_dex_core::types::{EventId, IdCounters, PoolId, PoolState, TickInfo, TransferId};
+
+    use crate::state::config::{default_limits, limit_ranges};
+    use crate::state::mutate_state;
+    use crate::views::{event_bytes_page, events_page};
+
+    /// The IC's reply limit.
+    const REPLY_LIMIT: usize = 2 * 1024 * 1024;
+    let market = market();
+    let crossed = limit_ranges(&default_limits())
+        .into_iter()
+        .find(|(range, _)| range.name == "max_swap_steps")
+        .map(|(range, _)| range.max)
+        .unwrap();
+    let wide = Principal::from_slice(&[0xEE; 29]);
+    let full = Account::new(wide, Some([0xFF; 32]));
+    let price = U256::from(MAX_SQRT_PRICE) - U256::ONE;
+    let [first, .., last] = market.tokens;
+    let (log_len, counters, pools) = read_state(|state| {
+        let pools: Vec<(PoolId, PoolState)> = (0..4)
+            .map(|id| (PoolId(id), state.store.pool(PoolId(id)).unwrap()))
+            .collect();
+        (state.log.len(), state.store.counters(), pools)
+    });
+    let ids = [0, 1].map(|n| TransferId(counters.next_transfer_id.0 + n));
+    let start = RecordStart {
+        purpose: Purpose::Swap,
+        event: EventId(log_len),
+        now: market.env.now(),
+    };
+    let amounts = WithdrawalAmounts {
+        amount: u128::MAX / 2,
+        fee: u128::MAX / 4,
+    };
+    let withdrawal = |id| {
+        TransferRecord::withdrawal(id, last, full, Owner::Account(full), amounts, start).unwrap()
+    };
+    let delivery = |transfer| Delivery::Wallet {
+        transfer,
+        to: full,
+        token: last,
+        amount: amounts.amount,
+        fee: amounts.fee,
+    };
+    let per_hop = crossed / 4;
+    let changes = Changes {
+        counters: Some(IdCounters {
+            next_transfer_id: TransferId(ids[1].0 + 1),
+            ..counters
+        }),
+        pools: pools
+            .iter()
+            .map(|(id, pool)| {
+                let full_pool = PoolState {
+                    sqrt_price_x96: price,
+                    tick: MIN_TICK,
+                    liquidity: u128::MAX,
+                    fee_growth_global0_x128: U256::MAX,
+                    fee_growth_global1_x128: U256::MAX,
+                    reserve0: u128::MAX,
+                    reserve1: u128::MAX,
+                    ..*pool
+                };
+                (*id, full_pool)
+            })
+            .collect(),
+        // Ticks beyond 2^16 from zero, so each takes its longest encoding.
+        ticks: pools
+            .iter()
+            .flat_map(|(id, _)| (0..per_hop as i32).map(move |n| (*id, -887_220 + 60 * n)))
+            .map(|(id, tick)| {
+                let info = TickInfo {
+                    liquidity_gross: u128::MAX,
+                    liquidity_net: i128::MIN,
+                    fee_growth_outside0_x128: U256::MAX,
+                    fee_growth_outside1_x128: U256::MAX,
+                };
+                (id, tick, Some(info))
+            })
+            .collect(),
+        balances: market
+            .tokens
+            .iter()
+            .map(|token| (full, *token, u128::MAX))
+            .collect(),
+        protocol_fees: market
+            .tokens
+            .iter()
+            .map(|token| (*token, u128::MAX))
+            .collect(),
+        transfers: ids.map(|id| (id, Some(withdrawal(id)))).to_vec(),
+        ..Changes::default()
+    };
+    let hop = |(id, _): &(PoolId, PoolState)| HopRecord {
+        pool: *id,
+        zero_for_one: false,
+        amount_in: u128::MAX,
+        amount_out: u128::MAX,
+        lp_fee: u128::MAX,
+        protocol_fee: u128::MAX,
+        sqrt_price_after: price,
+        tick_after: MIN_TICK,
+        liquidity_after: u128::MAX,
+        steps: per_hop,
+        initialized_ticks_crossed: per_hop,
+    };
+    let swapped = Swapped {
+        from: full,
+        source: Source::Wallet,
+        mode: SwapMode::ExactOutput,
+        token_in: first,
+        token_out: last,
+        amount_in: u128::MAX,
+        amount_out: u128::MAX,
+        amount_limit: u128::MAX,
+        hops: pools.iter().map(hop).collect(),
+        delivery: delivery(ids[0]),
+        leftover: Some(delivery(ids[1])),
+        deposit: Some(DepositReceipt {
+            token: first,
+            from: full,
+            amount: u128::MAX,
+            memo: [0xFF; 16],
+            block_index: u128::MAX,
+        }),
+    };
+    assert_eq!(changes.ticks.len() as u32, crossed);
+    market.env.set_caller(wide);
+    // A query's certificate, with its subnet delegation, takes a few kilobytes.
+    market.env.set_certificate(Some(vec![0xAB; 8 * 1024]));
+    let kind = EventKind::Swapped(Box::new(swapped));
+    let id = mutate_state(|state| state.commit(&market.env, kind, changes)).unwrap();
+
+    let args = GetEventsArgs {
+        start: id.0,
+        length: 1,
+    };
+    let (stored, bytes, views) = read_state(|state| {
+        let stored = state.log.get(id).unwrap().len();
+        (
+            stored,
+            event_bytes_page(state, &market.env, &args),
+            events_page(state, &args),
+        )
+    });
+    assert_eq!(bytes.blocks.len(), 1);
+    assert!(views.events[0].kind.is_some(), "{:?}", views.events);
+    let bytes_reply = candid::encode_one(&bytes).unwrap().len();
+    let views_reply = candid::encode_one(&views).unwrap().len();
+    println!(
+        "the largest swap event: {stored} bytes stored, a get_event_bytes reply of \
+         {bytes_reply} bytes, a get_events reply of {views_reply} bytes"
+    );
+    assert!(bytes_reply < REPLY_LIMIT, "{bytes_reply} bytes");
+    assert!(views_reply < REPLY_LIMIT, "{views_reply} bytes");
+}

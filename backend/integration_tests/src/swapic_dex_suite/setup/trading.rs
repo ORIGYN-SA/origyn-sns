@@ -39,6 +39,16 @@ pub const DEPTH: u128 = 1_000_000_000_000;
 /// Calls submitted together by `submit_all`.
 const BATCH: usize = 500;
 
+/// What the IC charges a canister on a 13-node application subnet, in cycles: one cycle per
+/// instruction, 5 M for each message it executes (a call, and each reply to a call it made),
+/// 1.2 M and 2,000 per byte (method name and argument) for an ingress message, and 260 K and
+/// 1,000 per byte each way for a call to another canister.
+pub const EXECUTION_CYCLES: u128 = 5_000_000;
+pub const INGRESS_CYCLES: u128 = 1_200_000;
+pub const INGRESS_BYTE_CYCLES: u128 = 2_000;
+/// One ledger call: its fee, the execution of its reply, and about 300 bytes each way.
+pub const LEDGER_CALL_CYCLES: u128 = 260_000 + EXECUTION_CYCLES + 600 * 1_000;
+
 /// The tick spacing of tier `fee`, as `init_args` installs it.
 pub fn spacing(fee: u32) -> i32 {
     match fee {
@@ -519,6 +529,29 @@ impl CustodyEnv {
         let result = self.changes_nothing(call);
         assert_eq!(calls(&ledgers), before, "a ledger was called");
         result
+    }
+
+    /// Runs `method` from `sender` as an update call (a query method too, as a replicated
+    /// call) and returns its reply and the instructions the DEX ran for it: the cycles it was
+    /// charged less the fixed fees of the ingress message, its execution, and `ledger_calls`
+    /// ledger calls (`LEDGER_CALL_CYCLES` each, so within about a million).
+    pub fn instructions_of<A: CandidType, R: CandidType + serde::de::DeserializeOwned>(
+        &self,
+        sender: Principal,
+        method: &str,
+        args: &A,
+        ledger_calls: u128,
+    ) -> (R, u128) {
+        let bytes = candid::encode_one(args)
+            .expect("the argument encodes")
+            .len()
+            + method.len();
+        let (reply, cycles) = self.cycles_of(|| self.update(sender, method, args));
+        let fixed = INGRESS_CYCLES
+            + INGRESS_BYTE_CYCLES * bytes as u128
+            + EXECUTION_CYCLES
+            + ledger_calls * LEDGER_CALL_CYCLES;
+        (reply, cycles.saturating_sub(fixed))
     }
 
     /// The DEX's cycle balance.
