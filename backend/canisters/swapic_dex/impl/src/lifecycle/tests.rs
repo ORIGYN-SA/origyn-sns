@@ -459,7 +459,7 @@ fn an_upgrade_takes_a_commit_hash_of_up_to_64_bytes() {
 }
 
 #[test]
-fn an_upgrade_refuses_transfer_resolutions_and_accepts_an_empty_list() {
+fn an_upgrade_refuses_resolutions_of_unknown_transfers_and_accepts_an_empty_list() {
     let env = TestEnv::new();
     let mut state = installed_state(&env);
     let resolution = TransferResolution {
@@ -473,7 +473,9 @@ fn an_upgrade_refuses_transfer_resolutions_and_accepts_an_empty_list() {
     };
     assert_eq!(
         upgrade(&mut state, &env, Args::Upgrade(args)),
-        Err(UpgradeError::TransferResolutionUnsupported { count: 2 })
+        Err(UpgradeError::Resolution(ResolveError::NotFound {
+            transfer_id: 0
+        }))
     );
     assert_eq!(state.log.len(), 1);
     let args = UpgradeArgs {

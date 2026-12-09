@@ -1,0 +1,278 @@
+use candid::Nat;
+use swapic_dex_api_canister::{Args, UpgradeArgs};
+use swapic_dex_core::journal::{
+    deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart,
+    WithdrawalAmounts,
+};
+use swapic_dex_core::store::Overlay;
+use swapic_dex_core::types::{EventId, TokenId};
+
+use super::*;
+use crate::custody::testkit::*;
+use crate::lifecycle::{upgrade, UpgradeError};
+use crate::state::{mutate_state, read_state};
+use crate::testing::START;
+
+const VERSION: BuildVersion = BuildVersion {
+    major: 0,
+    minor: 2,
+    patch: 0,
+};
+
+fn resolution(transfer_id: u64, executed: bool, block_index: Option<u128>) -> TransferResolution {
+    TransferResolution {
+        transfer_id,
+        executed,
+        block_index: block_index.map(Nat::from),
+    }
+}
+
+/// Writes `record` with a fresh id, and takes a withdrawal's `amount + fee` from alice.
+fn save(custody: &TestCustody, record: TransferRecord) -> TransferRecord {
+    let (changes, record) = read_state(|state| {
+        let mut overlay = Overlay::new(&state.store);
+        let id = overlay.alloc_transfer_id().unwrap();
+        let record = TransferRecord { id, ..record };
+        if let Some(total) = record.in_transit() {
+            overlay.sub_balance(&alice(), record.token, total).unwrap();
+        }
+        overlay.set_transfer(id, Some(record.clone()));
+        (overlay.into_changes(), record)
+    });
+    let kind = EventKind::TransferStuck {
+        transfer: record.id,
+    };
+    custody.commit(kind, changes).unwrap();
+    record
+}
+
+fn withdrawal(token: TokenId) -> TransferRecord {
+    let start = RecordStart {
+        purpose: Purpose::Withdraw,
+        event: EventId(0),
+        now: START,
+    };
+    let amounts = WithdrawalAmounts {
+        amount: 500,
+        fee: 10,
+    };
+    let to = bob();
+    TransferRecord::withdrawal(
+        TransferId(0),
+        token,
+        to,
+        Owner::Account(alice()),
+        amounts,
+        start,
+    )
+    .unwrap()
+}
+
+fn deposit(token: TokenId, amount: u128) -> TransferRecord {
+    let call = DepositCall {
+        token,
+        from: alice(),
+        amount,
+        purpose: Purpose::Deposit,
+        memo: deposit_memo(0),
+        created_at_time: START,
+    };
+    call.record(TransferId(0), EventId(0))
+}
+
+fn stuck(record: TransferRecord) -> TransferRecord {
+    record.after_stuck(None, START)
+}
+
+fn check(resolutions: &[TransferResolution]) -> Result<Vec<Resolved>, ResolveError> {
+    read_state(|state| check_resolutions(&state.store, resolutions))
+}
+
+#[test]
+fn only_stuck_records_named_once_with_a_block_exactly_when_executed_pass() {
+    let (custody, env, _) = setup();
+    let token = approve(&env, 1);
+    fund(&env, alice(), token, 2_000);
+    let stuck_id = save(&custody, stuck(withdrawal(token))).id.0;
+    let lost = LedgerReply::Unknown {
+        message: ErrorText::new("lost"),
+    };
+    let pending_id = save(&custody, withdrawal(token).after_unknown(&lost, START))
+        .id
+        .0;
+    let too_many: Vec<_> = (0..=100)
+        .map(|_| resolution(stuck_id, false, None))
+        .collect();
+    let huge = TransferResolution {
+        block_index: Some(Nat::from(u128::MAX) + Nat::from(1u8)),
+        ..resolution(stuck_id, true, None)
+    };
+    let cases = [
+        (too_many, ResolveError::TooMany { count: 101 }),
+        (
+            vec![resolution(77, false, None)],
+            ResolveError::NotFound { transfer_id: 77 },
+        ),
+        (
+            vec![resolution(pending_id, false, None)],
+            ResolveError::NotStuck {
+                transfer_id: pending_id,
+            },
+        ),
+        (
+            vec![
+                resolution(stuck_id, false, None),
+                resolution(stuck_id, false, None),
+            ],
+            ResolveError::Repeated {
+                transfer_id: stuck_id,
+            },
+        ),
+        (
+            vec![resolution(stuck_id, true, None)],
+            ResolveError::BlockIndexRequired {
+                transfer_id: stuck_id,
+            },
+        ),
+        (
+            vec![resolution(stuck_id, false, Some(3))],
+            ResolveError::BlockIndexWithoutExecution {
+                transfer_id: stuck_id,
+            },
+        ),
+        (
+            vec![huge],
+            ResolveError::BlockIndexTooLarge {
+                transfer_id: stuck_id,
+            },
+        ),
+    ];
+    for (resolutions, expected) in cases {
+        assert_eq!(check(&resolutions), Err(expected));
+    }
+    let resolved = check(&[resolution(stuck_id, true, Some(u128::MAX))]).unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].block_index, Some(u128::MAX));
+    assert!(check(&[]).unwrap().is_empty());
+    assert_eq!(MAX_RESOLUTIONS, 100);
+}
+
+#[test]
+fn each_resolution_settles_its_record_by_whether_it_executed() {
+    let (custody, env, _) = setup();
+    let token = approve(&env, 1);
+    fund(&env, alice(), token, 2_000);
+    let paid = save(&custody, stuck(withdrawal(token)));
+    let unpaid = save(&custody, stuck(withdrawal(token)));
+    let landed = save(&custody, stuck(deposit(token, 300)));
+    let missed = save(&custody, stuck(deposit(token, 400)));
+    assert_eq!(balance(alice(), token), 2_000 - 1_020);
+    let resolutions = [
+        resolution(paid.id.0, true, Some(11)),
+        resolution(unpaid.id.0, false, None),
+        resolution(landed.id.0, true, Some(12)),
+        resolution(missed.id.0, false, None),
+    ];
+    let resolved = check(&resolutions).unwrap();
+    let start = log_len();
+    mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION)).unwrap();
+    assert!(records().is_empty());
+    // The unpaid withdrawal gives 510 back and the landed deposit credits 300.
+    assert_eq!(balance(alice(), token), 2_000 - 1_020 + 510 + 300);
+    let expected: Vec<EventKind> = [
+        (paid, Some(11)),
+        (unpaid, None),
+        (landed, Some(12)),
+        (missed, None),
+    ]
+    .into_iter()
+    .map(|(record, block_index)| EventKind::TransferResolved {
+        transfer: record.id,
+        executed: block_index.is_some(),
+        block_index,
+        version: VERSION,
+    })
+    .collect();
+    assert_eq!(events_since(start), expected);
+}
+
+#[test]
+fn a_resolution_whose_credit_does_not_fit_is_refused() {
+    let (custody, env, _) = setup();
+    let token = approve(&env, 1);
+    let landed = save(&custody, stuck(deposit(token, 300)));
+    fund(&env, alice(), token, u128::MAX - 1);
+    let resolved = check(&[resolution(landed.id.0, true, Some(1))]).unwrap();
+    let refused = mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION));
+    assert_eq!(
+        refused,
+        Err(ResolveError::CreditOverflow {
+            transfer_id: landed.id.0
+        })
+    );
+    assert_eq!(records().len(), 1);
+}
+
+#[test]
+fn an_upgrade_settles_stuck_records_after_it_records_its_version() {
+    let (custody, env, _) = setup();
+    let token = approve(&env, 1);
+    fund(&env, alice(), token, 2_000);
+    let paid = save(&custody, stuck(withdrawal(token)));
+    let pending = LedgerReply::Unknown {
+        message: ErrorText::new("lost"),
+    };
+    let open = save(&custody, withdrawal(token).after_unknown(&pending, START));
+    let args = |resolutions: Vec<TransferResolution>| {
+        Args::Upgrade(UpgradeArgs {
+            version: bity_ic_types::BuildVersion {
+                major: 0,
+                minor: 2,
+                patch: 0,
+            },
+            commit_hash: "next".to_string(),
+            resolve_transfers: Some(resolutions),
+        })
+    };
+    // A resolution of a record that is not Stuck refuses the whole upgrade.
+    let before = (dump(), log_len());
+    let refused = mutate_state(|state| {
+        upgrade(
+            state,
+            &env,
+            args(vec![
+                resolution(paid.id.0, true, Some(4)),
+                resolution(open.id.0, false, None),
+            ]),
+        )
+    });
+    assert_eq!(
+        refused,
+        Err(UpgradeError::Resolution(ResolveError::NotStuck {
+            transfer_id: open.id.0
+        }))
+    );
+    assert_eq!((dump(), log_len()), before);
+    let start = log_len();
+    let upgraded = mutate_state(|state| {
+        upgrade(
+            state,
+            &env,
+            args(vec![resolution(paid.id.0, true, Some(4))]),
+        )
+    });
+    assert_eq!(upgraded, Ok(EventId(start)));
+    let events = events_since(start);
+    assert!(matches!(events[0], EventKind::Upgraded { .. }));
+    let resolved = EventKind::TransferResolved {
+        transfer: paid.id,
+        executed: true,
+        block_index: Some(4),
+        version: VERSION,
+    };
+    assert_eq!(events[1], resolved);
+    assert_eq!(
+        records(),
+        vec![read_state(|state| state.store.transfer(open.id)).unwrap()]
+    );
+}

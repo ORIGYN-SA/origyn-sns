@@ -1,0 +1,251 @@
+//! The settle timer, the only timer of the DEX. It runs only while transfers are open: a
+//! commit that writes a record, or a deposit call that enters the waiting list, makes sure it
+//! is scheduled, and each run schedules the next one before it calls anything, so a run whose
+//! callback traps never stops it. A run with nothing open stops it.
+//!
+//! Each run turns waiting deposits whose answer was lost into journal records, then takes up
+//! to `settle_batch` records that are due: it sends their identical calls again on DFINITY
+//! ledgers, or marks them Stuck on other ledgers. Pauses do not stop it: it only finishes
+//! transfers already started.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use futures::future::join_all;
+use swapic_dex_core::journal::{
+    on_reply, timer_step, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
+    TransferRecord,
+};
+use swapic_dex_core::store::{Store, StoreScan};
+use swapic_dex_core::types::{EventId, TokenId, TokenInfo, TransferId};
+
+use super::answer::answer;
+use super::books::Closing;
+use super::deposits::transfer_from_arg;
+use super::heap::{self, Held, HoldGuard};
+use super::{with_waiting, Custody, NANOS_PER_SECOND};
+use crate::env::Env;
+use crate::ledger::LedgerClient;
+use crate::state::read_state;
+
+/// Records a run reads at most to find the due ones.
+const SCAN_PER_RUN: usize = 1_000;
+
+/// The answer the DEX records for a deposit call whose callback never saved one.
+const NO_ANSWER: &str = "no answer was saved for this deposit call";
+
+/// A record the timer acts on now.
+enum Due {
+    /// Its answer was lost on a ledger the DEX does not resend to.
+    MarkStuck(TransferRecord),
+    /// Send the identical call again; the record counts its last answer as lost.
+    Resend(TransferRecord),
+}
+
+impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
+    /// Makes sure a settle run is scheduled. A run due longer ago than the call timeout plus
+    /// 60 seconds counts as lost and is replaced.
+    pub fn ensure_timer(&self) {
+        let now = self.env.now();
+        let stale_after = self.stale_after();
+        let scheduled = heap::timer_at().is_some_and(|at| now <= at.saturating_add(stale_after));
+        if !scheduled {
+            self.schedule_run();
+        }
+    }
+
+    /// Schedules the next run one settle interval from now. A run whose time is no longer the
+    /// scheduled one does nothing, so only one chain of runs goes on.
+    fn schedule_run(&self) {
+        let seconds = u64::from(self.limits().settle_interval_seconds);
+        let at = self
+            .env
+            .now()
+            .saturating_add(seconds.saturating_mul(NANOS_PER_SECOND));
+        heap::set_timer_at(Some(at));
+        let custody = self.clone();
+        let run = async move { custody.settle_run(at).await };
+        self.env
+            .schedule(Duration::from_secs(seconds), Box::pin(run));
+    }
+
+    /// One run of the settle timer, scheduled for `at`.
+    pub async fn settle_run(self, at: u64) {
+        if heap::timer_at() != Some(at) {
+            return;
+        }
+        heap::set_timer_at(None);
+        if !anything_open() {
+            heap::set_cursor(None);
+            return;
+        }
+        self.schedule_run();
+        self.save_stale_deposits();
+        let due = self.due_records();
+        join_all(
+            due.into_iter()
+                .map(|(due, token)| self.settle_due(due, token)),
+        )
+        .await;
+    }
+
+    /// Saves waiting deposits whose callbacks never saved an answer (a trap after the call)
+    /// as journal records with a lost answer, at most `settle_batch` per run.
+    fn save_stale_deposits(&self) {
+        let now = self.env.now();
+        let stale_after = self.stale_after();
+        let batch = usize::try_from(self.limits().settle_batch).unwrap_or(usize::MAX);
+        let stale: Vec<_> = with_waiting(|waiting| waiting.entries())
+            .into_iter()
+            .filter(|(attempt, entry)| {
+                now.saturating_sub(entry.sent_at) > stale_after
+                    && !heap::is_held(Held::Waiting(*attempt), now, stale_after)
+            })
+            .filter_map(|(attempt, entry)| {
+                let token = read_state(|state| state.store.token(entry.call.token))?;
+                Some((attempt, entry, token))
+            })
+            .take(batch)
+            .collect();
+        let reply = LedgerReply::Unknown {
+            message: ErrorText::new(NO_ANSWER),
+        };
+        for (attempt, entry, token) in stale {
+            let probe = entry.call.record(TransferId(0), EventId(0));
+            let record = match on_reply(&probe, token.ledger_kind, &reply, now) {
+                Settlement::Stuck => probe.after_stuck(Some(&reply), now),
+                _ => probe.after_unknown(&reply, now),
+            };
+            self.save_lost(attempt, &entry.call, &record, &reply);
+        }
+    }
+
+    /// Up to `settle_batch` due records, read from the record after the last run's last one.
+    fn due_records(&self) -> Vec<(Due, TokenInfo)> {
+        let now = self.env.now();
+        let stale_after = self.stale_after();
+        let batch = usize::try_from(self.limits().settle_batch).unwrap_or(usize::MAX);
+        let records = read_state(|state| state.store.transfers_after(heap::cursor(), SCAN_PER_RUN));
+        let reached_end = records.len() < SCAN_PER_RUN;
+        let mut tokens: BTreeMap<TokenId, Option<TokenInfo>> = BTreeMap::new();
+        let mut due = Vec::new();
+        let mut last = None;
+        for record in records {
+            last = Some(record.id);
+            let token = tokens
+                .entry(record.token)
+                .or_insert_with(|| read_state(|state| state.store.token(record.token)))
+                .clone();
+            let found = token.and_then(|token| {
+                let step = timer_step(&record, token.ledger_kind, now, stale_after);
+                Some((due_now(record, step)?, token))
+            });
+            if let Some(found) = found {
+                due.push(found);
+                if due.len() >= batch {
+                    break;
+                }
+            }
+        }
+        let full = due.len() >= batch;
+        heap::set_cursor(if full || !reached_end { last } else { None });
+        due
+    }
+
+    /// Marks one due record Stuck, or sends its call again and settles the answer. A late
+    /// deposit that goes back to its wallet is sent back in the same run.
+    async fn settle_due(&self, due: Due, token: TokenInfo) {
+        let now = self.env.now();
+        let id = match &due {
+            Due::MarkStuck(record) | Due::Resend(record) => record.id,
+        };
+        let Some(mut hold) = heap::hold(Held::Transfer(id), now, self.stale_after()) else {
+            return;
+        };
+        let refund = match due {
+            Due::MarkStuck(record) => {
+                self.stuck(record.after_stuck(None, now));
+                None
+            }
+            Due::Resend(record) => self.resend(record, &token, &mut hold).await,
+        };
+        drop(hold);
+        if let Some(refund) = refund {
+            self.send_withdrawal(refund, &token).await;
+        }
+    }
+
+    /// Sends the identical call of `record` again and settles the answer. Returns the refund
+    /// of a late deposit that goes back to its wallet.
+    async fn resend(
+        &self,
+        record: TransferRecord,
+        token: &TokenInfo,
+        hold: &mut HoldGuard,
+    ) -> Option<TransferRecord> {
+        match record.kind {
+            TransferKind::Withdrawal { to } => {
+                self.withdrawal_attempts(record, token, to, hold).await;
+                None
+            }
+            TransferKind::Deposit { from } => {
+                let call = swapic_dex_core::journal::DepositCall {
+                    token: record.token,
+                    from,
+                    amount: record.amount,
+                    purpose: record.purpose,
+                    memo: record.memo,
+                    created_at_time: record.created_at_time,
+                };
+                let arg = transfer_from_arg(&call, self.env.canister_id());
+                let outcome = self
+                    .ledger
+                    .icrc2_transfer_from(token.ledger, arg, self.timeout())
+                    .await;
+                let reply = answer(outcome, token.ledger_kind).reply();
+                match self.settle(&record, token, &reply).await {
+                    Closing::Executed { refund, .. } => refund,
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// After an upgrade: counts the open transfers of each token again from the journal and
+    /// the waiting list, and starts the settle timer if any is open.
+    pub fn restore(&self) {
+        let records = read_state(|state| state.store.scan_transfers());
+        let waiting = with_waiting(|waiting| waiting.entries());
+        let tokens = records
+            .iter()
+            .map(|(_, record)| record.token)
+            .chain(waiting.iter().map(|(_, entry)| entry.call.token));
+        let mut counts: BTreeMap<TokenId, u32> = BTreeMap::new();
+        for token in tokens {
+            let count = counts.entry(token).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        heap::set_open_counts(counts);
+        if anything_open() {
+            self.schedule_run();
+        }
+    }
+}
+
+/// What the timer does with a record now, if anything.
+fn due_now(record: TransferRecord, step: TimerStep) -> Option<Due> {
+    match step {
+        TimerStep::Wait => None,
+        TimerStep::MarkStuck => Some(Due::MarkStuck(record)),
+        TimerStep::Resend(record) => Some(Due::Resend(*record)),
+    }
+}
+
+/// Whether any transfer is open: a journal record or a waiting deposit.
+fn anything_open() -> bool {
+    read_state(|state| state.store.transfer_count() > 0)
+        || !with_waiting(|waiting| waiting.is_empty())
+}
+
+#[cfg(test)]
+mod tests;

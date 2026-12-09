@@ -1,0 +1,175 @@
+use std::time::Duration;
+
+use candid::Nat;
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose};
+use swapic_dex_core::store::Overlay;
+use swapic_dex_core::types::TransferId;
+
+use super::*;
+use crate::guards::in_flight;
+use crate::ledger::LedgerOutcome;
+use crate::testing::{ledger, user, LedgerCall, START};
+use testkit::*;
+
+/// The IC client's source: every call it makes goes through `Call::bounded_wait` and
+/// `change_timeout`.
+const IC_CLIENT: &str = include_str!("../ledger/ic.rs");
+
+#[test]
+fn finding_14_ledger_client_uses_bounded_wait() {
+    let calls = IC_CLIENT.matches("Call::").count();
+    let bounded = IC_CLIENT.matches("Call::bounded_wait(").count();
+    assert!(bounded > 0);
+    assert_eq!(calls, bounded, "every call is made with a bounded wait");
+    assert!(!IC_CLIENT.contains("unbounded_wait"));
+    assert!(IC_CLIENT.contains("call.change_timeout(timeout.seconds)"));
+    // Every custody call carries the configured timeout.
+    let (custody, env, icrc) = setup();
+    set_limits(&env, |limits| limits.ledger_call_timeout_seconds = 45);
+    let token = testkit::approve(&env, 1);
+    fund(&env, alice(), token, 1_000);
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(1u8),
+    }));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_err());
+    icrc.reply_transfer(lost());
+    assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_ok());
+    icrc.reply_transfer_from(lost());
+    assert!(run(custody.deposit(deposit_args(ledger(1), 100))).is_err());
+    icrc.reply_transfer(executed_at(1));
+    icrc.reply_transfer_from(executed_at(2));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert!(records().is_empty());
+    let timeouts: Vec<CallTimeout> = icrc
+        .calls()
+        .into_iter()
+        .map(|call| match call {
+            LedgerCall::Transfer { timeout, .. }
+            | LedgerCall::TransferFrom { timeout, .. }
+            | LedgerCall::Fee { timeout, .. }
+            | LedgerCall::BalanceOf { timeout, .. }
+            | LedgerCall::Metadata { timeout, .. }
+            | LedgerCall::SupportedStandards { timeout, .. }
+            | LedgerCall::MintingAccount { timeout, .. } => timeout,
+        })
+        .collect();
+    assert_eq!(timeouts.len(), 6);
+    assert!(timeouts.iter().all(|timeout| timeout.seconds == 45));
+}
+
+#[test]
+fn admit_checks_the_token_caps_then_the_call_caps() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    set_limits(&env, |limits| {
+        limits.max_open_transfers_per_token = 2;
+        limits.max_in_flight_per_caller = 1;
+    });
+    heap::opened(token);
+    let guard = custody
+        .admit(user(1), &[(token, ledger(1)), (other, ledger(2))])
+        .unwrap();
+    assert_eq!(in_flight(&user(1)), (1, 1));
+    assert_eq!(
+        custody.admit(user(1), &[(other, ledger(2))]).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    heap::opened(other);
+    heap::opened(other);
+    // A busy token is named before the call caps are checked.
+    assert_eq!(
+        custody
+            .admit(user(1), &[(token, ledger(1)), (other, ledger(2))])
+            .unwrap_err(),
+        CommonError::TokenBusy { token: ledger(2) }
+    );
+    drop(guard);
+    assert_eq!(in_flight(&user(1)), (0, 0));
+    assert!(custody.admit(user(1), &[(token, ledger(1))]).is_ok());
+}
+
+#[test]
+fn commits_follow_the_open_records_and_start_the_timer() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let call = DepositCall {
+        token,
+        from: alice(),
+        amount: 5,
+        purpose: Purpose::Deposit,
+        memo: deposit_memo(0),
+        created_at_time: START,
+    };
+    let opening = read_state(|state| {
+        let mut overlay = Overlay::new(&state.store);
+        let id = overlay.alloc_transfer_id().unwrap();
+        overlay.set_transfer(id, Some(call.record(id, EventId(0))));
+        overlay.into_changes()
+    });
+    let kind = || EventKind::TransferStuck {
+        transfer: TransferId(0),
+    };
+    assert!(env.timer_times().is_empty());
+    custody.commit(kind(), opening).unwrap();
+    assert_eq!(heap::open_count(token), 1);
+    assert_eq!(env.timer_times().len(), 1);
+    // A commit that writes no record changes no count and schedules nothing more.
+    custody.commit(kind(), Changes::default()).unwrap();
+    custody.ensure_timer();
+    assert_eq!(env.timer_times().len(), 1);
+    let delete = read_state(|state| {
+        let mut overlay = Overlay::new(&state.store);
+        overlay.set_transfer(TransferId(0), None);
+        overlay.into_changes()
+    });
+    custody.commit(kind(), delete).unwrap();
+    assert_eq!(heap::open_count(token), 0);
+}
+
+#[test]
+fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let request = DepositRequest {
+        token,
+        from: alice(),
+        amount: std::num::NonZeroU128::new(5).unwrap(),
+        purpose: Purpose::Deposit,
+    };
+    let (first, _) = with_waiting(|waiting| waiting.add(&request, START)).unwrap();
+    let (second, _) = with_waiting(|waiting| waiting.add(&request, START)).unwrap();
+    heap::opened(token);
+    heap::opened(token);
+    let kind = || EventKind::TransferStuck {
+        transfer: TransferId(0),
+    };
+    fail_commits(0, 1);
+    assert_eq!(
+        custody.commit_saving(kind(), Changes::default(), &[first]),
+        Err(CommitError::LogFull)
+    );
+    assert_eq!(waiting().len(), 2);
+    custody
+        .commit_saving(kind(), Changes::default(), &[first, 99])
+        .unwrap();
+    assert_eq!(waiting().len(), 1);
+    assert_eq!(heap::open_count(token), 1);
+    let shown = snapshot();
+    assert_eq!(shown.waiting.len(), 1);
+    assert_eq!(shown.waiting[0].0, second);
+    assert_eq!(shown.open.get(&token), Some(&1));
+    assert_eq!(shown.timer_at, None);
+}
+
+#[test]
+fn the_canister_custody_builds_without_touching_the_ic() {
+    let custody = ic();
+    let _ = custody.env();
+    let (custody, _, _) = setup();
+    assert_eq!(custody.stale_after(), 180_000_000_000);
+    assert_eq!(custody.timeout(), CallTimeout { seconds: 120 });
+}

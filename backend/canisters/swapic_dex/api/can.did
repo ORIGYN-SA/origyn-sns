@@ -30,6 +30,25 @@ type BuildVersion = record {
   // Patch version number, incremented for backwards-compatible bug fixes
   patch : nat32;
 };
+// Refusals every update method makes before anything moves.
+type CommonError = variant {
+  TooManyInFlight;
+  Paused : PauseSwitch;
+  DeadlinePassed : record { now : nat64; deadline : nat64 };
+  // The token has too many open transfers; try again later.
+  TokenBusy : record { token : principal };
+  // A subaccount that does not have 32 bytes.
+  InvalidSubaccount;
+  // Everything involving this token is stopped.
+  TokenPaused : record { token : principal };
+  AmountZero;
+  // Anonymous, the DEX itself, or the token's minting account.
+  RecipientNotAllowed : record { recipient : Account };
+  TokenNotApproved : record { token : principal };
+  // An amount does not fit 128 bits (swap amounts: 127 bits).
+  AmountTooLarge;
+  AnonymousCaller;
+};
 // The configuration an install wrote.
 type ConfigRecord = record {
   fee_tiers : vec FeeTier;
@@ -59,6 +78,13 @@ type ConfigView = record {
   limits : Limits;
   paused : PauseState;
 };
+// Tokens added to a DEX balance.
+type Credit = record {
+  token : principal;
+  balance_after : nat;
+  account : Account;
+  amount : nat;
+};
 // Tokens handed over at the end of an operation.
 type DeliveryRecord = variant {
   DexBalance : BalanceView;
@@ -70,6 +96,35 @@ type DeliveryRecord = variant {
     amount : nat;
     transfer : nat64;
   };
+};
+type DepositArgs = record {
+  token : principal;
+  subaccount : opt blob;
+  amount : nat;
+};
+type DepositError = variant {
+  // The ledger could not be called (stopped, missing, out of cycles); nothing moved.
+  LedgerCallFailed : record { message : text };
+  // The ledger refused, with its own error; nothing moved.
+  DepositFailed : TransferFromError;
+  // Nothing moved.
+  Rejected : CommonError;
+  // The ledger's answer was lost. If the deposit went through, your DEX balance is
+  // credited when it settles.
+  DepositPending : record { transfer_id : nat64 };
+};
+type DepositOk = record {
+  block_index : nat;
+  credit : Credit;
+  event_id : nat64;
+};
+// A deposit the ledger executed at `block_index`, sent with `memo`.
+type DepositReceiptRecord = record {
+  token : principal;
+  block_index : nat;
+  from : Account;
+  memo : blob;
+  amount : nat;
 };
 // What an event did. It mirrors the stored kind field by field, with token ids shown as
 // ledger principals, pool ids as pool keys, and amounts as `nat`.
@@ -150,13 +205,7 @@ type EventKindView = variant {
   };
   LiquidityRemoved : LiquidityRemovedRecord;
   // A `deposit` call landed at ledger block `block_index`.
-  Deposited : record {
-    token : principal;
-    block_index : nat;
-    from : Account;
-    memo : blob;
-    amount : nat;
-  };
+  Deposited : DepositReceiptRecord;
   // A deposit whose ledger answer (`reply`) was lost, kept as the journal record
   // `transfer` until it settles.
   DepositStarted : record {
@@ -172,8 +221,10 @@ type EventKindView = variant {
   TransferFailed : record { cause : FailCauseRecord; transfer : nat64 };
   LimitsSet : record { limits : Limits };
   // Deposited tokens went back because the call they paid for (`purpose`) could not use
-  // them; an amount at or below the ledger fee stays in the DEX balance.
+  // them; an amount at or below the ledger fee stays in the DEX balance. `deposits` are the
+  // call's deposits that landed and are credited by this event.
   DepositRefunded : record {
+    deposits : vec DepositReceiptRecord;
     purpose : TransferPurpose;
     refunds : vec DeliveryRecord;
     reason : RefundReasonRecord;
@@ -381,6 +432,18 @@ type PauseState = record {
   withdrawals : bool;
   deposits : bool;
 };
+// One of the five pause switches.
+type PauseSwitch = variant {
+  // Also covers `create_pool`.
+  AddLiquidity;
+  Swaps;
+  // Every withdrawal, including wallet deliveries, refunds and protocol fee collection.
+  Withdrawals;
+  // Every deposit, including those of swaps and liquidity calls paid from a wallet.
+  Deposits;
+  // Also covers `collect_fees`.
+  RemoveLiquidity;
+};
 // The identity of a pool. `token0` must sort before `token1` (principal order); the canister
 // refuses unsorted keys instead of sorting them, because amount0 and amount1 would swap
 // meaning.
@@ -400,6 +463,8 @@ type RefundReasonRecord = variant {
   // The deposit `transfer`, whose answer was lost, landed after its call had ended.
   LateSettle : record { block_index : nat; duplicate : bool; transfer : nat64 };
 };
+type Result = variant { Ok : DepositOk; Err : DepositError };
+type Result_1 = variant { Ok : WithdrawOk; Err : WithdrawError };
 // Why a transfer was sent once more with a new time.
 type RetryReasonRecord = variant { CreatedInFuture; TooOld };
 // Where an operation's input came from; the account is in the event.
@@ -446,6 +511,33 @@ type TokenView = record {
   ledger_kind : LedgerKind;
   symbol : text;
   paused : bool;
+};
+// Errors defined for the
+// [ICRC-1 `transfer`](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-1/README.md#icrc1_transfer-)
+// endpoint.
+type TransferError = variant {
+  GenericError : record { message : text; error_code : nat };
+  TemporarilyUnavailable;
+  BadBurn : record { min_burn_amount : nat };
+  Duplicate : record { duplicate_of : nat };
+  BadFee : record { expected_fee : nat };
+  CreatedInFuture : record { ledger_time : nat64 };
+  TooOld;
+  InsufficientFunds : record { balance : nat };
+};
+// The error return type for the
+// [ICRC-2 `transfer_from`](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-2/README.md#icrc2_transfer_from)
+// endpoint.
+type TransferFromError = variant {
+  GenericError : record { message : text; error_code : nat };
+  TemporarilyUnavailable;
+  InsufficientAllowance : record { allowance : nat };
+  BadBurn : record { min_burn_amount : nat };
+  Duplicate : record { duplicate_of : nat };
+  BadFee : record { expected_fee : nat };
+  CreatedInFuture : record { ledger_time : nat64 };
+  TooOld;
+  InsufficientFunds : record { balance : nat };
 };
 // The direction of an open transfer.
 type TransferKind = variant {
@@ -505,7 +597,63 @@ type UpgradeArgs = record {
   version : BuildVersion;
   commit_hash : text;
 };
+type WithdrawArgs = record {
+  to : opt Account;
+  token : principal;
+  subaccount : opt blob;
+  amount : nat;
+};
+type WithdrawError = variant {
+  // The DEX balance must cover `required`, which is `amount + fee`; nothing moved. To
+  // withdraw everything, send `balance - fee`.
+  InsufficientDexBalance : record {
+    token : principal;
+    balance : nat;
+    required : nat;
+  };
+  // The ledger refused, with its own error; the balance is unchanged.
+  WithdrawFailed : TransferError;
+  // The ledger could not be called; the balance is unchanged.
+  LedgerCallFailed : record { message : text };
+  // Nothing moved.
+  Rejected : CommonError;
+  // Nothing sent and the balance is unchanged: the ledger fee changed. Retry with the new
+  // fee; `new_fee` is `None` when the DEX could not read it.
+  FeeChanged : record { new_fee : opt nat; old_fee : nat };
+};
+// A Pending withdrawal is still an `Ok`: the DEX has committed to send it.
+type WithdrawOk = record {
+  balance_after : nat;
+  withdrawal : Withdrawal;
+  event_id : nat64;
+};
+// Tokens sent from the DEX to a wallet.
+type Withdrawal = record {
+  to : Account;
+  // The ledger fee, on top of `amount`.
+  fee : nat;
+  status : WithdrawalStatus;
+  token : principal;
+  transfer_id : nat64;
+  // What lands in the wallet.
+  amount : nat;
+};
+// Where a withdrawal stands when the call replies.
+type WithdrawalStatus = variant {
+  // Not sent: the ledger's own error. The tokens are in your DEX balance.
+  Failed : TransferError;
+  // Not sent: the ledger could not be called. The tokens are in your DEX balance.
+  LedgerCallFailed : record { message : text };
+  Completed : record { block_index : nat };
+  // Not sent: the ledger fee changed, and the tokens are in your DEX balance. `new_fee` is
+  // `None` when the DEX could not read it.
+  FeeChanged : record { new_fee : opt nat; old_fee : nat };
+  // The ledger's answer was lost; the DEX checks until it knows.
+  Pending;
+};
 service : (Args) -> {
+  // Your wallet pays `amount` plus the ledger fee; your DEX balance gets exactly `amount`.
+  deposit : (DepositArgs) -> (Result);
   get_balances : (GetBalancesArgs) -> (vec BalanceView) query;
   get_config : () -> (ConfigView) query;
   get_event_bytes : (GetEventsArgs) -> (GetEventBytesResult) query;
@@ -514,4 +662,6 @@ service : (Args) -> {
   get_tokens : (GetTokensArgs) -> (vec TokenView) query;
   get_transfer : (nat64) -> (opt TransferView) query;
   get_transfers : (GetTransfersArgs) -> (vec TransferView) query;
+  // The recipient receives exactly `amount`; your DEX balance pays `amount` plus the ledger fee.
+  withdraw : (WithdrawArgs) -> (Result_1);
 }

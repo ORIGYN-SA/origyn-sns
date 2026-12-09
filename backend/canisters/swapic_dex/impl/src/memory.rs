@@ -36,6 +36,11 @@ pub const EVENTS_INDEX: MemoryId = MemoryId::new(13);
 pub const EVENTS_DATA: MemoryId = MemoryId::new(14);
 /// `PositionOwnerKey` to nothing. Derived.
 pub const POSITIONS_BY_OWNER: MemoryId = MemoryId::new(15);
+/// Deposit calls whose answer is not saved yet: attempt number to `WaitingDeposit` (CBOR).
+/// Outside the books and the event log.
+pub const WAITING_DEPOSITS: MemoryId = MemoryId::new(16);
+/// The next deposit attempt number, in a cell. Never reused and never logged.
+pub const DEPOSIT_ATTEMPTS: MemoryId = MemoryId::new(17);
 
 thread_local! {
     static MANAGER: MemoryManager<DefaultMemoryImpl> = MemoryManager::init(DefaultMemoryImpl::default());
