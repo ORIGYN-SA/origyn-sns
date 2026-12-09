@@ -751,6 +751,18 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             ))),
         ),
         (
+            EventKind::Swapped(Box::new(Swapped {
+                source: Source::DexBalance,
+                deposit: None,
+                ..swapped(SwapMode::ExactInput, None)
+            })),
+            V::Swapped(Box::new(api::SwappedRecord {
+                source: api::SourceKind::DexBalance,
+                deposit: None,
+                ..swapped_record(api::SwapMode::ExactInput, None)
+            })),
+        ),
+        (
             EventKind::LiquidityAdded(Box::new(LiquidityAdded {
                 position: PositionId(9),
                 opened: true,
@@ -1438,4 +1450,368 @@ fn every_route_refusal_has_its_public_name() {
     for (error, failure) in cases {
         assert_eq!(route_error(error), failure);
     }
+}
+
+fn internal(failure: &impl std::fmt::Debug) -> String {
+    format!("{failure:?}")
+}
+
+#[test]
+fn every_swap_refusal_gets_its_public_name() {
+    use api::SwapFailure as Wire;
+    use swapic_dex_core::ops::SwapFailure as Core;
+    let store = named_store();
+    let cases = [
+        (
+            Core::DeadlinePassed {
+                deadline: 1,
+                now: 2,
+            },
+            Wire::DeadlinePassed {
+                deadline: 1,
+                now: 2,
+            },
+        ),
+        (
+            Core::Paused(PauseSwitch::Swaps),
+            Wire::Paused(api::PauseSwitch::Swaps),
+        ),
+        (
+            Core::TokenPaused(TokenId(1)),
+            Wire::TokenPaused { token: ledger(2) },
+        ),
+        (Core::AmountZero, Wire::AmountZero),
+        (
+            Core::TooLittleReceived {
+                amount_out: 1,
+                amount_out_minimum: 2,
+            },
+            Wire::TooLittleReceived {
+                amount_out: Nat::from(1u8),
+                amount_out_minimum: Nat::from(2u8),
+            },
+        ),
+        (
+            Core::TooMuchRequested {
+                amount_in: 3,
+                amount_in_maximum: 2,
+            },
+            Wire::TooMuchRequested {
+                amount_in: Nat::from(3u8),
+                amount_in_maximum: Nat::from(2u8),
+            },
+        ),
+        (
+            Core::NotEnoughLiquidity { pool: PoolId(0) },
+            Wire::NotEnoughLiquidity { pool: wire_pool() },
+        ),
+        (
+            Core::ZeroOutput { pool: PoolId(0) },
+            Wire::ZeroOutput { pool: wire_pool() },
+        ),
+        (
+            Core::TooManySteps { limit: 9 },
+            Wire::TooManySteps { limit: 9 },
+        ),
+        (
+            Core::InsufficientDexBalance {
+                token: TokenId(2),
+                balance: 4,
+                required: 5,
+            },
+            Wire::InsufficientDexBalance {
+                token: ledger(3),
+                balance: Nat::from(4u8),
+                required: Nat::from(5u8),
+            },
+        ),
+        (
+            Core::AmountOutBelowFee {
+                amount_out: 6,
+                fee: 10,
+            },
+            Wire::AmountOutBelowFee {
+                amount_out: Nat::from(6u8),
+                fee: Nat::from(10u8),
+            },
+        ),
+        (
+            Core::ReserveShortfall { pool: PoolId(0) },
+            Wire::NotEnoughLiquidity { pool: wire_pool() },
+        ),
+        (Core::AmountTooLarge, Wire::AmountTooLarge),
+    ];
+    for (failure, wire) in cases {
+        assert_eq!(swap_failure(failure, &store), wire);
+    }
+}
+
+#[test]
+fn a_swap_refusal_only_a_bug_can_cause_is_an_internal_error() {
+    use swapic_dex_core::ops::{SwapFailure as Core, Unexpected};
+    let store = named_store();
+    let cases = [
+        Core::TokenPaused(TokenId(9)),
+        Core::NotEnoughLiquidity { pool: PoolId(9) },
+        Core::ZeroOutput { pool: PoolId(9) },
+        Core::InsufficientDexBalance {
+            token: TokenId(9),
+            balance: 0,
+            required: 1,
+        },
+        Core::ReserveShortfall { pool: PoolId(9) },
+        Core::Unexpected(Box::new(Unexpected::DepositMismatch)),
+    ];
+    for failure in cases {
+        let message = internal(&failure);
+        assert_eq!(
+            swap_failure(failure, &store),
+            api::SwapFailure::InternalError { message }
+        );
+    }
+}
+
+#[test]
+fn every_liquidity_refusal_gets_its_public_name() {
+    use api::LiquidityFailure as Wire;
+    use swapic_dex_core::ops::LiquidityFailure as Core;
+    let store = named_store();
+    let owner = Account::new(user(4), None);
+    let cases = [
+        (
+            Core::DeadlinePassed {
+                deadline: 1,
+                now: 2,
+            },
+            Wire::DeadlinePassed {
+                deadline: 1,
+                now: 2,
+            },
+        ),
+        (
+            Core::Paused(PauseSwitch::AddLiquidity),
+            Wire::Paused(api::PauseSwitch::AddLiquidity),
+        ),
+        (
+            Core::TokenPaused(TokenId(0)),
+            Wire::TokenPaused { token: ledger(1) },
+        ),
+        (Core::AmountZero, Wire::AmountZero),
+        (
+            Core::PoolNotInitialized(PoolId(0)),
+            Wire::PoolNotInitialized { pool: wire_pool() },
+        ),
+        (
+            Core::TicksMisordered {
+                tick_lower: 60,
+                tick_upper: 0,
+            },
+            Wire::TicksMisordered {
+                tick_lower: 60,
+                tick_upper: 0,
+            },
+        ),
+        (
+            Core::TickLowerOutOfBounds { tick_lower: -1 },
+            Wire::TickLowerOutOfBounds { tick_lower: -1 },
+        ),
+        (
+            Core::TickUpperOutOfBounds { tick_upper: 1 },
+            Wire::TickUpperOutOfBounds { tick_upper: 1 },
+        ),
+        (
+            Core::TickMisaligned {
+                tick: 7,
+                tick_spacing: 60,
+            },
+            Wire::TickMisaligned {
+                tick: 7,
+                tick_spacing: 60,
+            },
+        ),
+        (Core::ZeroLiquidity, Wire::ZeroLiquidity),
+        (
+            Core::PriceSlippageCheck {
+                amount0: 1,
+                amount1: 2,
+                amount0_min: 3,
+                amount1_min: 4,
+            },
+            Wire::PriceSlippageCheck {
+                amount0: Nat::from(1u8),
+                amount1: Nat::from(2u8),
+                amount0_min: Nat::from(3u8),
+                amount1_min: Nat::from(4u8),
+            },
+        ),
+        (
+            Core::TickLiquidityOverflow { tick: 120 },
+            Wire::TickLiquidityOverflow { tick: 120 },
+        ),
+        (
+            Core::InsufficientDexBalance {
+                token: TokenId(1),
+                balance: 4,
+                required: 5,
+            },
+            Wire::InsufficientDexBalance {
+                token: ledger(2),
+                balance: Nat::from(4u8),
+                required: Nat::from(5u8),
+            },
+        ),
+        (
+            Core::PositionNotFound(PositionId(3)),
+            Wire::PositionNotFound { position_id: 3 },
+        ),
+        (
+            Core::NotOwner {
+                position: PositionId(3),
+                owner,
+            },
+            Wire::NotOwner {
+                position_id: 3,
+                owner: account_to_wire(&owner),
+            },
+        ),
+        (
+            Core::LiquidityAboveOwned { owned: 7 },
+            Wire::LiquidityAboveOwned {
+                liquidity: Nat::from(8u8),
+                owned: Nat::from(7u8),
+            },
+        ),
+        (
+            Core::ReserveShortfall(PoolId(0)),
+            Wire::NotEnoughLiquidity { pool: wire_pool() },
+        ),
+        (Core::AmountTooLarge, Wire::AmountTooLarge),
+    ];
+    for (failure, wire) in cases {
+        assert_eq!(liquidity_failure(failure, &store, Some(8)), wire);
+    }
+}
+
+#[test]
+fn a_liquidity_refusal_only_a_bug_can_cause_is_an_internal_error() {
+    use swapic_dex_core::ops::{LiquidityFailure as Core, Unexpected};
+    let store = named_store();
+    let cases = [
+        (Core::TokenPaused(TokenId(9)), None),
+        (Core::PoolNotInitialized(PoolId(9)), None),
+        (
+            Core::InsufficientDexBalance {
+                token: TokenId(9),
+                balance: 0,
+                required: 1,
+            },
+            None,
+        ),
+        (Core::ReserveShortfall(PoolId(9)), None),
+        // Only a removal names the liquidity it asked for.
+        (Core::LiquidityAboveOwned { owned: 7 }, None),
+        (
+            Core::Unexpected(Box::new(Unexpected::TokenMissing(TokenId(9)))),
+            Some(1),
+        ),
+    ];
+    for (failure, liquidity) in cases {
+        let message = internal(&failure);
+        assert_eq!(
+            liquidity_failure(failure, &store, liquidity),
+            api::LiquidityFailure::InternalError { message }
+        );
+    }
+}
+
+#[test]
+fn every_create_pool_refusal_gets_its_public_name() {
+    use api::create_pool::CreatePoolError as Wire;
+    use swapic_dex_core::ops::{CreatePoolFailure as Core, Unexpected};
+    let store = named_store();
+    let cases = [
+        (
+            Core::Paused(PauseSwitch::AddLiquidity),
+            Wire::Paused(api::PauseSwitch::AddLiquidity),
+        ),
+        (
+            Core::TokensOutOfOrderOrEqual {
+                token0: ledger(2),
+                token1: ledger(1),
+            },
+            Wire::TokensOutOfOrderOrEqual {
+                token0: ledger(2),
+                token1: ledger(1),
+            },
+        ),
+        (
+            Core::TokenNotApproved(ledger(7)),
+            Wire::TokenNotApproved { token: ledger(7) },
+        ),
+        (
+            Core::TokenPaused(TokenId(2)),
+            Wire::TokenPaused { token: ledger(3) },
+        ),
+        (Core::FeeTierNotFound(42), Wire::FeeTierNotFound { fee: 42 }),
+        (
+            Core::PoolAlreadyInitialized { pool_id: PoolId(0) },
+            Wire::PoolAlreadyInitialized { pool_id: 0 },
+        ),
+        (
+            Core::InvalidSqrtPrice {
+                sqrt_price_x96: U256::from(5u8),
+            },
+            Wire::InvalidSqrtPrice {
+                sqrt_price_x96: Nat::from(5u8),
+            },
+        ),
+    ];
+    for (failure, wire) in cases {
+        assert_eq!(create_pool_failure(failure, &store), wire);
+    }
+    for failure in [
+        Core::TokenPaused(TokenId(9)),
+        Core::Unexpected(Box::new(Unexpected::DepositMismatch)),
+    ] {
+        let message = internal(&failure);
+        assert_eq!(
+            create_pool_failure(failure, &store),
+            Wire::InternalError { message }
+        );
+    }
+}
+
+#[test]
+fn a_key_that_names_no_pool_is_never_sorted_for_the_caller() {
+    use swapic_dex_core::ops::PoolKeyFailure;
+    let key = api::PoolKey {
+        token0: ledger(2),
+        token1: ledger(1),
+        fee: 3_000,
+    };
+    assert_eq!(
+        pool_key_failure(PoolKeyFailure::TokenNotApproved(ledger(7)), key.clone()),
+        api::LiquidityFailure::TokenNotApproved { token: ledger(7) }
+    );
+    let unsorted = PoolKeyFailure::TokensOutOfOrderOrEqual {
+        token0: ledger(2),
+        token1: ledger(1),
+    };
+    for failure in [unsorted, PoolKeyFailure::PoolNotInitialized] {
+        assert_eq!(
+            pool_key_failure(failure, key.clone()),
+            api::LiquidityFailure::PoolNotInitialized { pool: key.clone() }
+        );
+    }
+}
+
+#[test]
+fn an_internal_error_carries_what_went_wrong() {
+    let error: api::CommonError = internal_error(&("no row", PoolId(3)));
+    assert_eq!(
+        error,
+        api::CommonError::InternalError {
+            message: "(\"no row\", PoolId(3))".to_string(),
+        }
+    );
 }
