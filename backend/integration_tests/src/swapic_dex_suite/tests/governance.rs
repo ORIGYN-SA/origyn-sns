@@ -423,6 +423,58 @@ fn a_guardian_pauses_a_token_and_only_the_sns_unpauses_it() {
     });
 }
 
+/// The DEX pauses a token itself when its ledger answers a withdrawal with InsufficientFunds.
+/// The view says so, a guardian key cannot unpause the token, the voters read who paused it,
+/// and the SNS unpauses it.
+#[test]
+fn the_sns_alone_unpauses_a_token_the_dex_paused_itself() {
+    with_custody(|c| {
+        let token = c.fake_other;
+        c.deposit_ok(token, alice(), 10_000);
+        let short = TransferFromError::InsufficientFunds {
+            balance: Nat::from(0u8),
+        };
+        c.fake_ledger(token).fail_next(Method::Transfer, short, 1);
+        assert!(c.withdraw(alice(), token, 1_000, None).is_err());
+        let view = c.token_view(token);
+        assert!(view.paused);
+        let transfer = match view.paused_by {
+            Some(swapic_dex_api_canister::TokenPauseBy::Dex { transfer }) => transfer,
+            other => panic!("the DEX did not pause the token itself: {other:?}"),
+        };
+
+        // A guardian key cannot unpause it, and its pause changes nothing.
+        let events = c.event_count();
+        let unpause = [set_token_paused(token.ledger, false)];
+        for method in ["validate_safety_actions", "safety_actions"] {
+            let reply: Result<(), RejectResponse> =
+                c.dex.call_governance(guardian(1), method, &unpause);
+            assert!(reply.is_err());
+        }
+        assert!(c
+            .dex
+            .guardian_pause(guardian(1), pause_token(token.ledger))
+            .is_ok());
+        assert_eq!(c.event_count(), events);
+        assert_eq!(c.token_view(token).paused_by, view.paused_by);
+
+        let proposal = c.dex.propose_safety(unpause.to_vec());
+        assert_executed(&proposal);
+        let text = voter_text(&proposal.unwrap());
+        assert!(
+            text.ends_with(&format!(
+                "\n1. Unpause FAKE (paused by the DEX itself when its ledger answered withdrawal \
+                 {transfer} with InsufficientFunds). Its ledger's fee is 10 (0.0000001 FAKE) now; \
+                 the DEX has 10 (0.0000001 FAKE) and stores the ledger's fee first."
+            )),
+            "{text}"
+        );
+        let view = c.token_view(token);
+        assert_eq!((view.paused, view.paused_by), (false, None));
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+    });
+}
+
 /// A withdrawal the ledger received before the SNS paused its token still settles.
 #[test]
 fn a_withdrawal_sent_before_an_sns_pause_still_settles() {
