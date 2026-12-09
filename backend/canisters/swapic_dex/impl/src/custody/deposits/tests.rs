@@ -537,7 +537,11 @@ fn hardening_37_a_landed_deposit_whose_credit_no_longer_fits_is_saved_stuck() {
         fail_commits(0, 1);
         release.send(executed_at(21)).unwrap();
         let reply = call.poll().unwrap();
-        assert!(matches!(reply, Err(DepositError::LedgerCallFailed { .. })));
+        assert!(matches!(
+            reply,
+            Err(DepositError::DepositNotSaved { token, block_index, .. })
+                if token == ledger(1) && block_index == 21u8
+        ));
         assert_eq!(waiting().len(), 1);
     });
 }
@@ -548,9 +552,15 @@ fn a_landed_deposit_that_cannot_be_saved_is_credited_by_the_timer() {
     icrc.reply_transfer_from(executed_at(12));
     fail_commits(0, 1);
     let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
-    let Err(DepositError::LedgerCallFailed { message }) = reply else {
+    let Err(DepositError::DepositNotSaved {
+        token: named,
+        block_index,
+        message,
+    }) = reply
+    else {
         panic!("the landed deposit is not saved yet: {reply:?}");
     };
+    assert_eq!((named, block_index), (ledger(1), Nat::from(12u8)));
     assert!(message.contains("block 12"), "{message}");
     assert_eq!(waiting().len(), 1);
     assert_eq!(balance(alice(), token), 0);
@@ -1233,8 +1243,14 @@ fn the_deposit_reply_follows_the_answer_kind() {
         duplicate: false,
         hold: None,
     };
-    let DepositError::LedgerCallFailed { message } = not_saved(&landed) else {
+    let DepositError::DepositNotSaved {
+        token,
+        block_index,
+        message,
+    } = not_saved(&landed, ledger(3))
+    else {
         panic!("a landed deposit not saved yet");
     };
+    assert_eq!((token, block_index), (ledger(3), Nat::from(77u8)));
     assert!(message.contains("block 77"));
 }
