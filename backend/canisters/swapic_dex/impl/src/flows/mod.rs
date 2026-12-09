@@ -14,7 +14,7 @@ mod pools;
 mod quote;
 mod swap;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 
 use std::fmt::Debug;
 use std::num::NonZeroU128;

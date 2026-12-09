@@ -328,5 +328,9 @@ pub fn event_bytes_page<M: Memory>(
     }
 }
 
+mod positions;
+
+pub use positions::*;
+
 #[cfg(test)]
 mod tests;

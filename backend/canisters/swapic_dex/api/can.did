@@ -406,6 +406,12 @@ type GetEventsArgs = record {
   length : nat32;
 };
 type GetEventsResult = record { events : vec EventView; log_length : nat64 };
+type GetPoolsArgs = record { start_after : opt nat32; limit : opt nat32 };
+type GetPositionsArgs = record {
+  owner : Account;
+  start_after : opt nat64;
+  limit : opt nat32;
+};
 type GetTicksArgs = record {
   pool : PoolKey;
   start_after : opt int32;
@@ -680,6 +686,23 @@ type PoolView = record {
   created_event : nat64;
   max_liquidity_per_tick : nat;
   tick_spacing : int32;
+};
+// One position as it is now.
+type PositionView = record {
+  fee_growth_inside0_last_x128 : nat;
+  owner : Account;
+  pool : PoolKey;
+  liquidity : nat;
+  // What the liquidity is worth at the current price.
+  amount0 : nat;
+  amount1 : nat;
+  fee_growth_inside1_last_x128 : nat;
+  tick_lower : int32;
+  // Unclaimed fees, computed now.
+  tokens_owed0 : nat;
+  tokens_owed1 : nat;
+  tick_upper : int32;
+  position_id : nat64;
 };
 // A route to price, without wallet fees.
 type QuoteArgs = variant {
@@ -1032,6 +1055,14 @@ service : (Args) -> {
   get_config : () -> (ConfigView) query;
   get_event_bytes : (GetEventsArgs) -> (GetEventBytesResult) query;
   get_events : (GetEventsArgs) -> (GetEventsResult) query;
+  // The pool with this key.
+  get_pool : (PoolKey) -> (opt PoolView) query;
+  // Pools in id order.
+  get_pools : (GetPoolsArgs) -> (vec PoolView) query;
+  // One position by its number, with its unclaimed fees and value computed now.
+  get_position : (nat64) -> (opt PositionView) query;
+  // The positions of one account, in opening order.
+  get_positions : (GetPositionsArgs) -> (vec PositionView) query;
   get_ticks : (GetTicksArgs) -> (vec TickView) query;
   get_tokens : (GetTokensArgs) -> (vec TokenView) query;
   get_transfer : (nat64) -> (opt TransferView) query;
