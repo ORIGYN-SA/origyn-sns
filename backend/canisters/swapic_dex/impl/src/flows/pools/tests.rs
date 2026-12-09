@@ -1,6 +1,9 @@
+use alloy_primitives::aliases::U160;
+use alloy_primitives::U256;
 use candid::{Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::EventKind;
+use swapic_dex_core::math::tick_math::{get_tick_at_sqrt_price, MAX_SQRT_PRICE, MIN_SQRT_PRICE};
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{PauseSwitch, PoolId};
 
@@ -168,5 +171,45 @@ fn a_pool_whose_commit_fails_is_not_created() {
     );
     assert_eq!(log_len(), start);
     assert!(create(&custody, key(1, 2), price_one()).is_ok());
+    assert_books();
+}
+
+/// v4-periphery's `test_fuzz_initialize` over a table of prices from the lowest to the
+/// highest: each pool starts at its price, at the tick of that price.
+#[test]
+fn fuzz_initialize() {
+    let (custody, env, _) = setup();
+    for byte in 1..=5 {
+        approve(&env, byte);
+    }
+    let pairs = [
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (1, 5),
+        (2, 3),
+        (2, 4),
+        (2, 5),
+        (3, 4),
+        (3, 5),
+        (4, 5),
+    ];
+    let prices = [
+        MIN_SQRT_PRICE,
+        MIN_SQRT_PRICE + U160::from(1u8),
+        U160::from(1u128 << 64),
+        U160::from(79_228_162_514_264_337_593u128),
+        U160::from(1u128) << 96,
+        U160::from(1u128 << 96) + U160::from(1u8),
+        U160::from(u128::MAX) * U160::from(3_000_000u32),
+        MAX_SQRT_PRICE >> 1,
+        MAX_SQRT_PRICE - U160::from(2u8),
+        MAX_SQRT_PRICE - U160::from(1u8),
+    ];
+    for ((a, b), price) in pairs.into_iter().zip(prices) {
+        let view = create(&custody, key(a, b), nat_from_u256(U256::from(price))).unwrap();
+        assert_eq!(view.sqrt_price_x96, nat_from_u256(U256::from(price)));
+        assert_eq!(view.tick, get_tick_at_sqrt_price(price).unwrap(), "{price}");
+    }
     assert_books();
 }

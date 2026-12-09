@@ -1,10 +1,15 @@
 use std::time::Duration;
 
+use alloy_primitives::aliases::U160;
+use alloy_primitives::U256;
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister as api;
 use swapic_dex_api_canister::{Credit, Withdrawal, WithdrawalStatus};
 use swapic_dex_core::events::{FeesCollected, LiquidityRemoved};
+use swapic_dex_core::math::liquidity_amounts::get_liquidity_for_amounts;
+use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
+use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, Limits, PositionId, TokenInfo};
 
 use super::*;
@@ -823,4 +828,782 @@ fn a_deposit_the_timer_took_while_another_failed_is_pending() {
             message: "lost".to_string(),
         }
     );
+}
+
+// Uniswap v4-periphery's position manager tests (PositionManager.t.sol, IncreaseLiquidity.t.sol,
+// FeeCollection.t.sol and PositionManager.modifyLiquidities.t.sol) on Swapic's calls: a mint is
+// open_position, an increase add_liquidity, a decrease or a burn remove_liquidity and a collect
+// collect_fees, all from and to the DEX balance, which holds what a v4 test keeps in its
+// wallet. The differences, as designed: Swapic takes amounts where v4 takes a liquidity, so a
+// test mints a liquidity by passing the amounts it holds, rounded up as v4 charges them, and
+// gets at least that liquidity for exactly those amounts. v4 refuses an add that needs more
+// than its maximums; Swapic never takes more than the desired amounts, and its minimums refuse
+// an add the price moved, so a MaximumAmountExceeded port is a PriceSlippageCheck. v4 pays the
+// earned fees into an increase; Swapic leaves them on the position, so an increase with the
+// fees is a collection to the DEX balance and an add from it. Swapic has no donate: fees come
+// from swaps, and a v4 swap that stops at its price limit becomes a swap through a deeper pool.
+
+const E18: u128 = 1_000_000_000_000_000_000;
+
+/// What alice, bob and carol hold of both tokens in the `posm` fixture.
+const RICH: u128 = 1_000_000 * E18;
+
+/// The range of most PositionManager and FeeCollection tests.
+const NARROW: (i32, i32) = (-120, 120);
+
+/// The range of the IncreaseLiquidity tests.
+const WIDE: (i32, i32) = (-300, 300);
+
+/// IncreaseLiquidity.t.sol's tolerance, 0.00000000001 ether.
+const TOLERANCE: u128 = 10_000_000;
+
+fn carol() -> Account {
+    Account::new(user(3), None)
+}
+
+/// v4's PosmTestSetup: the empty 0.3% pool 1/2 at price 1; alice, bob and carol hold `RICH` of
+/// both tokens in their DEX balances.
+fn posm() -> Market {
+    let (custody, env, icrc) = setup();
+    let tokens = [1, 2, 3, 4, 5].map(|byte| approve(&env, byte));
+    create_pool(&custody, 1, 2);
+    for owner in [alice(), bob(), carol()] {
+        fund(&env, owner, tokens[0], RICH);
+        fund(&env, owner, tokens[1], RICH);
+    }
+    Market {
+        custody,
+        env,
+        icrc,
+        tokens,
+    }
+}
+
+fn sqrt_at(tick: i32) -> U160 {
+    get_sqrt_price_at_tick(tick).unwrap()
+}
+
+/// The amounts `liquidity` holds over `range` at pool 1/2's price: rounded up as an add charges
+/// them, or down as a removal pays them.
+fn amounts_for(range: (i32, i32), liquidity: u128, round_up: bool) -> (u128, u128) {
+    let (lower, upper) = (sqrt_at(range.0), sqrt_at(range.1));
+    let price = pool_row(&key(1, 2)).sqrt_price_x96.to::<U160>();
+    let price = price.clamp(lower, upper);
+    let amount0 = get_amount0_delta(price, upper, liquidity, round_up).unwrap();
+    let amount1 = get_amount1_delta(lower, price, liquidity, round_up).unwrap();
+    (amount0.to(), amount1.to())
+}
+
+fn limits(desired: (u128, u128), minimums: (u128, u128)) -> api::LiquidityAmounts {
+    api::LiquidityAmounts {
+        amount0_desired: nat(desired.0),
+        amount1_desired: nat(desired.1),
+        amount0_min: nat(minimums.0),
+        amount1_min: nat(minimums.1),
+    }
+}
+
+fn open_range(range: (i32, i32), amounts: api::LiquidityAmounts) -> OpenPositionArgs {
+    OpenPositionArgs {
+        tick_lower: range.0,
+        tick_upper: range.1,
+        amounts,
+        ..open_args((1, 2), 0, 0, dex_balance())
+    }
+}
+
+fn add_to(position_id: u64, amounts: api::LiquidityAmounts) -> AddLiquidityArgs {
+    AddLiquidityArgs {
+        position_id,
+        amounts,
+        from: dex_balance(),
+        deadline: None,
+    }
+}
+
+fn removal(
+    position_id: u64,
+    liquidity: Option<u128>,
+    minimums: (u128, u128),
+) -> RemoveLiquidityArgs {
+    RemoveLiquidityArgs {
+        position_id,
+        liquidity: liquidity.map(nat),
+        amount0_min: nat(minimums.0),
+        amount1_min: nat(minimums.1),
+        to: to_dex(),
+        deadline: None,
+    }
+}
+
+fn slippage(amounts: (u128, u128), minimums: (u128, u128)) -> LiquidityFailure {
+    LiquidityFailure::PriceSlippageCheck {
+        amount0: nat(amounts.0),
+        amount1: nat(amounts.1),
+        amount0_min: nat(minimums.0),
+        amount1_min: nat(minimums.1),
+    }
+}
+
+fn paid(ok: &AddLiquidityOk) -> (u128, u128) {
+    (amount(&ok.amount0), amount(&ok.amount1))
+}
+
+/// `owner` opens a position over `range` from the DEX balance with the amounts `liquidity`
+/// holds, as a v4 test mints `liquidity`: the DEX takes exactly those amounts for at least
+/// that liquidity.
+fn mint(market: &Market, owner: Account, range: (i32, i32), liquidity: u128) -> AddLiquidityOk {
+    let amounts = amounts_for(range, liquidity, true);
+    let args = open_range(range, limits(amounts, (0, 0)));
+    market.env.set_caller(owner.owner);
+    let ok = open_now(market, &args).unwrap();
+    market.env.set_caller(alice().owner);
+    assert!(amount(&ok.liquidity) >= liquidity);
+    assert_eq!(paid(&ok), amounts);
+    ok
+}
+
+/// Bob's full range position from about 1e18 of both tokens, so that a swap moves the price past
+/// a narrow range: Swapic fills every swap in full, where v4's test swaps stop at a price limit.
+fn depth(market: &Market) {
+    mint(market, bob(), FULL_RANGE, E18);
+}
+
+/// `who` swaps `amount_in` of `ledger(from)` for the other token of pool 1/2, from and to the
+/// DEX balance. Returns the LP fee the swap paid.
+fn swap_in(market: &Market, who: Account, from: u8, amount_in: u128) -> u128 {
+    market.env.set_caller(who.owner);
+    let args = exact_input(&[from, 3 - from], amount_in, 0, dex_balance(), to_dex());
+    let ok = run(crate::flows::swap(&market.custody, &args)).unwrap();
+    market.env.set_caller(alice().owner);
+    amount(&ok.hops[0].lp_fee)
+}
+
+fn view(position_id: u64) -> api::PositionView {
+    read_state(|state| crate::views::position(state, position_id)).unwrap()
+}
+
+fn dex_balances(market: &Market, account: Account) -> [u128; 2] {
+    [
+        balance(account, market.tokens[0]),
+        balance(account, market.tokens[1]),
+    ]
+}
+
+/// Runs `call` and checks it was refused with nothing moved: every stored row and the log as
+/// they were, and no ledger called. Returns why.
+fn moved_nothing<T: std::fmt::Debug>(
+    market: &Market,
+    call: impl FnOnce() -> Result<T, LiquidityFailure>,
+) -> LiquidityFailure {
+    let (rows, events, calls) = (store_rows(), log_len(), market.icrc.calls().len());
+    let failure = call().unwrap_err();
+    assert_eq!(store_rows(), rows, "a refused call changed the store");
+    assert_eq!(log_len(), events, "a refused call wrote an event");
+    assert_eq!(
+        market.icrc.calls().len(),
+        calls,
+        "a refused call called a ledger"
+    );
+    failure
+}
+
+/// The failure of a refused add.
+fn rejected<T>(reply: Result<T, AddLiquidityError>) -> Result<T, LiquidityFailure> {
+    reply.map_err(|error| match error {
+        AddLiquidityError::Rejected(failure) => failure,
+        other => panic!("not refused: {other:?}"),
+    })
+}
+
+/// A maximum of 1 of token0 limits the add to the liquidity 1 of token0 buys, so it puts in
+/// 1 of each token, and the minimum of token1 refuses it.
+#[test]
+fn mint_slippage_revert_amount0() {
+    let market = posm();
+    let (_, amount1) = amounts_for(NARROW, E18, true);
+    let args = open_range(NARROW, limits((1, amount1), (0, amount1)));
+    let failure = moved_nothing(&market, || rejected(open_now(&market, &args)));
+    assert_eq!(failure, slippage((1, 1), (0, amount1)));
+}
+
+#[test]
+fn mint_slippage_revert_amount1() {
+    let market = posm();
+    let (amount0, _) = amounts_for(NARROW, E18, true);
+    let args = open_range(NARROW, limits((amount0, 1), (amount0, 0)));
+    let failure = moved_nothing(&market, || rejected(open_now(&market, &args)));
+    assert_eq!(failure, slippage((1, 1), (amount0, 0)));
+}
+
+#[test]
+fn mint_slippage_exact_does_not_revert() {
+    let market = posm();
+    let amounts = amounts_for(NARROW, E18, true);
+    assert_eq!(amounts.0, amounts.1, "symmetric liquidity");
+    let ok = open_now(&market, &open_range(NARROW, limits(amounts, amounts))).unwrap();
+    assert_eq!(paid(&ok), amounts);
+    assert!(amount(&ok.liquidity) >= E18);
+    assert_books();
+}
+
+/// Also v4's empty `test_mint_slippageRevert`. The swap moves the price below the range, so the
+/// add puts in token0 only and the minimum of token1 refuses it; at the new price, 100e18 of
+/// liquidity costs Uniswap's 1199947202932782783 of token0 and no token1.
+#[test]
+fn mint_slippage_revert_swap() {
+    let market = posm();
+    depth(&market);
+    let amounts = amounts_for(NARROW, 100 * E18, true);
+    swap_in(&market, carol(), 1, E18);
+    assert!(pool_row(&key(1, 2)).tick < NARROW.0);
+    let args = open_range(NARROW, limits(amounts, amounts));
+    let failure = moved_nothing(&market, || rejected(open_now(&market, &args)));
+    let LiquidityFailure::PriceSlippageCheck { amount1, .. } = failure else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(amount1, nat(0));
+    let needed = 1_199_947_202_932_782_783;
+    let args = open_range(NARROW, limits((needed, 0), (needed, 0)));
+    let ok = open_now(&market, &args).unwrap();
+    assert_eq!(paid(&ok), (needed, 0));
+    assert!(amount(&ok.liquidity) >= 100 * E18);
+    assert_books();
+}
+
+/// Alice mints 1e18 over the narrow range: the position, what it took, its liquidity.
+fn minted(market: &Market) -> (u64, (u128, u128), u128) {
+    let ok = mint(market, alice(), NARROW, E18);
+    (ok.position_id, paid(&ok), amount(&ok.liquidity))
+}
+
+/// Removes `liquidity` (all with `None`) of a fresh 1e18 position with a minimum one above
+/// what the removal pays in `token` (0 or 1): refused. v4's burn and decrease slippage tests.
+fn removal_refused_one_above_its_payment(liquidity: Option<u128>, token: usize) {
+    let market = posm();
+    let (id, took, owned) = minted(&market);
+    let held = amounts_for(NARROW, liquidity.unwrap_or(owned), false);
+    assert!(
+        held.0 <= took.0 && held.1 <= took.1,
+        "a removal rounds down"
+    );
+    let minimums = match token {
+        0 => (held.0 + 1, 0),
+        _ => (0, held.1 + 1),
+    };
+    let args = removal(id, liquidity, minimums);
+    let failure = moved_nothing(&market, || run(remove_liquidity(&market.custody, &args)));
+    assert_eq!(failure, slippage(held, minimums));
+}
+
+/// Removes `liquidity` (all with `None`) of a fresh 1e18 position with minimums of exactly
+/// what it pays: paid, within 1 of what the mint took. A position closes when it has no
+/// liquidity left.
+fn removal_paid_its_exact_minimums(liquidity: Option<u128>) {
+    let market = posm();
+    let (id, took, owned) = minted(&market);
+    let held = amounts_for(NARROW, liquidity.unwrap_or(owned), false);
+    let ok = run(remove_liquidity(
+        &market.custody,
+        &removal(id, liquidity, held),
+    ))
+    .unwrap();
+    assert_eq!((amount(&ok.amount0), amount(&ok.amount1)), held);
+    assert!(took.0 - held.0 <= 1 && took.1 - held.1 <= 1);
+    assert_eq!(ok.closed, liquidity.unwrap_or(owned) == owned);
+    assert_books();
+}
+
+/// A swap moves the price below the range after the mint: the position holds token0 only, so
+/// the minimum of token1 refuses the removal.
+fn removal_refused_after_a_swap(liquidity: Option<u128>) {
+    let market = posm();
+    depth(&market);
+    let (id, took, _) = minted(&market);
+    swap_in(&market, carol(), 1, E18);
+    let args = removal(id, liquidity, (took.0 - 1, took.1 - 1));
+    let failure = moved_nothing(&market, || run(remove_liquidity(&market.custody, &args)));
+    let LiquidityFailure::PriceSlippageCheck {
+        amount0, amount1, ..
+    } = failure
+    else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(amount1, nat(0), "the swap sent token0 in and took token1");
+    assert!(amount(&amount0) > took.0);
+}
+
+#[test]
+fn burn_slippage_revert_amount0() {
+    removal_refused_one_above_its_payment(None, 0);
+}
+
+#[test]
+fn burn_slippage_revert_amount1() {
+    removal_refused_one_above_its_payment(None, 1);
+}
+
+#[test]
+fn burn_slippage_exact_does_not_revert() {
+    removal_paid_its_exact_minimums(None);
+}
+
+#[test]
+fn burn_slippage_revert_swap() {
+    removal_refused_after_a_swap(None);
+}
+
+#[test]
+fn decrease_liquidity_slippage_revert_amount0() {
+    removal_refused_one_above_its_payment(Some(E18), 0);
+}
+
+#[test]
+fn decrease_liquidity_slippage_revert_amount1() {
+    removal_refused_one_above_its_payment(Some(E18), 1);
+}
+
+#[test]
+fn decrease_liquidity_slippage_exact_does_not_revert() {
+    removal_paid_its_exact_minimums(Some(E18));
+}
+
+#[test]
+fn decrease_liquidity_slippage_revert_swap() {
+    removal_refused_after_a_swap(Some(E18));
+}
+
+/// Alice's 100e18 over the wide range, increased with a maximum of 1 of `token` (0 or 1): the
+/// add puts in 1 of each token, and the minimum of the other token refuses it.
+fn increase_refused_for_a_maximum_of_one(token: usize) {
+    let market = posm();
+    let id = mint(&market, alice(), WIDE, 100 * E18).position_id;
+    let needed = amounts_for(WIDE, 100 * E18, true);
+    let (desired, minimums) = match token {
+        0 => ((1, needed.1), (0, needed.1)),
+        _ => ((needed.0, 1), (needed.0, 0)),
+    };
+    let args = add_to(id, limits(desired, minimums));
+    let call = || rejected(run(add_liquidity(&market.custody, &args)));
+    assert_eq!(moved_nothing(&market, call), slippage((1, 1), minimums));
+}
+
+#[test]
+fn increase_liquidity_slippage_revert_amount0() {
+    increase_refused_for_a_maximum_of_one(0);
+}
+
+#[test]
+fn increase_liquidity_slippage_revert_amount1() {
+    increase_refused_for_a_maximum_of_one(1);
+}
+
+#[test]
+fn increase_liquidity_slippage_exact_does_not_revert() {
+    let market = posm();
+    let id = mint(&market, alice(), WIDE, 100 * E18).position_id;
+    let amounts = amounts_for(WIDE, 10 * E18, true);
+    assert_eq!(amounts.0, amounts.1, "symmetric liquidity");
+    let ok = run(add_liquidity(
+        &market.custody,
+        &add_to(id, limits(amounts, amounts)),
+    ))
+    .unwrap();
+    assert_eq!(paid(&ok), amounts);
+    assert!(amount(&ok.liquidity_added) >= 10 * E18);
+    assert_books();
+}
+
+/// The swap moves the price below the range: the add puts in token0 only and the minimum of
+/// token1 refuses it; at the new price, 10e18 more liquidity costs Uniswap's
+/// 299996249439153403 of token0.
+#[test]
+fn increase_liquidity_slippage_revert_swap() {
+    let market = posm();
+    depth(&market);
+    let id = mint(&market, alice(), WIDE, 100 * E18).position_id;
+    let amounts = amounts_for(WIDE, 10 * E18, true);
+    swap_in(&market, carol(), 1, 10 * E18);
+    assert!(pool_row(&key(1, 2)).tick < WIDE.0);
+    let args = add_to(id, limits(amounts, amounts));
+    let call = || rejected(run(add_liquidity(&market.custody, &args)));
+    let failure = moved_nothing(&market, call);
+    let LiquidityFailure::PriceSlippageCheck { amount1, .. } = failure else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(amount1, nat(0));
+    let needed = 299_996_249_439_153_403;
+    let args = add_to(id, limits((needed, 0), (needed, 0)));
+    let ok = run(add_liquidity(&market.custody, &args)).unwrap();
+    assert_eq!(paid(&ok), (needed, 0));
+    assert!(amount(&ok.liquidity_added) >= 10 * E18);
+    assert_books();
+}
+
+/// v4 mints by liquidity at fuzzed ranges; these ranges hold the price, sit above it, below
+/// it, or end at it.
+#[test]
+fn fuzz_mint_with_liquidity_delta() {
+    let market = posm();
+    let cases = [
+        (FULL_RANGE, 1_000_000),
+        (NARROW, E18),
+        ((-6_000, 60), 12_345 * E18),
+        ((60, 600), 7 * E18),
+        ((-600, -60), 7 * E18),
+        ((-887_220, 0), 3 * E18),
+        ((0, 887_220), 3 * E18),
+    ];
+    for (n, (range, liquidity)) in (0..).zip(cases) {
+        let mut expected = dex_balances(&market, alice());
+        let ok = mint(&market, alice(), range, liquidity);
+        assert_eq!(ok.position_id, n, "the next number");
+        let view = view(n);
+        assert_eq!(view.owner, account_to_wire(&alice()));
+        assert_eq!((view.tick_lower, view.tick_upper), range);
+        assert_eq!(view.liquidity, ok.liquidity);
+        expected[0] -= amount(&ok.amount0);
+        expected[1] -= amount(&ok.amount1);
+        assert_eq!(dex_balances(&market, alice()), expected);
+    }
+    assert_books();
+}
+
+#[test]
+fn mint_exact_token_ratios() {
+    let market = posm();
+    let range = (-60, 60);
+    let desired = (100 * E18, 100 * E18);
+    let liquidity = get_liquidity_for_amounts(
+        sqrt_at(0),
+        sqrt_at(range.0),
+        sqrt_at(range.1),
+        U256::from(desired.0),
+        U256::from(desired.1),
+    )
+    .unwrap();
+    let ok = open_now(&market, &open_range(range, limits(desired, (0, 0)))).unwrap();
+    assert_eq!((ok.position_id, ok.liquidity.clone()), (0, nat(liquidity)));
+    assert_eq!(paid(&ok), desired);
+    assert_eq!(
+        dex_balances(&market, alice()),
+        [RICH - desired.0, RICH - desired.1]
+    );
+    assert_eq!(view(0).owner, account_to_wire(&alice()));
+    assert_books();
+}
+
+/// Also v4's `test_fuzz_burn_emptyPosition`: a position whose liquidity reaches zero closes at
+/// once, so the burn is the removal. Each round trip loses at most 1 of each token.
+#[test]
+fn fuzz_burn_non_empty_position() {
+    let market = posm();
+    let cases = [
+        (FULL_RANGE, 1_000_000),
+        (NARROW, E18),
+        ((-6_000, 60), 12_345 * E18),
+        ((60, 600), 7 * E18),
+        ((-600, -60), 7 * E18),
+    ];
+    for (range, liquidity) in cases {
+        let start = dex_balances(&market, alice());
+        let ok = mint(&market, alice(), range, liquidity);
+        let id = ok.position_id;
+        let held = amounts_for(range, amount(&ok.liquidity), false);
+        let removed = run(remove_liquidity(
+            &market.custody,
+            &removal(id, None, (0, 0)),
+        ))
+        .unwrap();
+        assert!(removed.closed);
+        assert_eq!((amount(&removed.amount0), amount(&removed.amount1)), held);
+        assert_eq!(
+            read_state(|state| state.store.position(PositionId(id))),
+            None
+        );
+        assert_eq!(
+            run(remove_liquidity(
+                &market.custody,
+                &removal(id, None, (0, 0))
+            )),
+            Err(LiquidityFailure::PositionNotFound { position_id: id })
+        );
+        let end = dex_balances(&market, alice());
+        assert!(
+            start[0] - end[0] <= 1 && start[1] - end[1] <= 1,
+            "{range:?}"
+        );
+    }
+    assert_books();
+}
+
+/// Also v4's `test_fuzz_decreaseLiquidity_assertCollectedBalance`: a removal pays the principal
+/// of the liquidity removed and every fee the position earned, and the balances move by what
+/// the reply says.
+#[test]
+fn decrease_liquidity_collect_fees() {
+    let market = posm();
+    let ok = mint(&market, alice(), NARROW, 10 * E18);
+    let (id, owned) = (ok.position_id, amount(&ok.liquidity));
+    swap_in(&market, carol(), 1, E18 / 100);
+    swap_in(&market, carol(), 2, E18 / 100);
+    let owed = view(id);
+    let fees = (amount(&owed.tokens_owed0), amount(&owed.tokens_owed1));
+    assert!(fees.0 > 0 && fees.1 > 0);
+    let before = dex_balances(&market, alice());
+    let half = owned / 2;
+    let held = amounts_for(NARROW, half, false);
+    let removed = run(remove_liquidity(
+        &market.custody,
+        &removal(id, Some(half), (0, 0)),
+    ))
+    .unwrap();
+    assert_eq!((amount(&removed.amount0), amount(&removed.amount1)), held);
+    assert_eq!((amount(&removed.fees0), amount(&removed.fees1)), fees);
+    assert_eq!(
+        dex_balances(&market, alice()),
+        [before[0] + held.0 + fees.0, before[1] + held.1 + fees.1]
+    );
+    let after = view(id);
+    assert_eq!(amount(&after.liquidity), owned - half);
+    assert_eq!((after.tokens_owed0, after.tokens_owed1), (nat(0), nat(0)));
+    assert_books();
+}
+
+/// v4 decreases one position and mints another in one call and settles the difference; here
+/// the removal pays into the DEX balance and the new position takes from it.
+#[test]
+fn decrease_increase_currency1_take_settle() {
+    let market = posm();
+    let (id, _, _) = minted(&market);
+    let before = dex_balances(&market, alice());
+    let removed = run(remove_liquidity(
+        &market.custody,
+        &removal(id, None, (0, 0)),
+    ))
+    .unwrap();
+    let got = (amount(&removed.amount0), amount(&removed.amount1));
+    let ok = mint(&market, alice(), (-120, 0), E18);
+    assert_eq!(ok.amount0, nat(0), "no token0 in the new position");
+    let took1 = amount(&ok.amount1);
+    assert!(
+        got.1 < took1,
+        "the new position needs more token1 than the removal paid"
+    );
+    assert_eq!(
+        dex_balances(&market, alice()),
+        [before[0] + got.0, before[1] + got.1 - took1]
+    );
+    assert_books();
+}
+
+/// v4 increases from the amounts already settled; here they wait in the DEX balance.
+#[test]
+fn increase_from_deltas() {
+    let market = posm();
+    let ok = mint(&market, alice(), NARROW, 1_000 * E18);
+    let deposit = 10 * E18;
+    let args = add_to(ok.position_id, limits((deposit, deposit), (0, 0)));
+    let added = run(add_liquidity(&market.custody, &args)).unwrap();
+    let liquidity = get_liquidity_for_amounts(
+        sqrt_at(0),
+        sqrt_at(NARROW.0),
+        sqrt_at(NARROW.1),
+        U256::from(deposit),
+        U256::from(deposit),
+    )
+    .unwrap();
+    assert_eq!(added.liquidity_added, nat(liquidity));
+    assert_eq!(added.liquidity, nat(amount(&ok.liquidity) + liquidity));
+    assert_books();
+}
+
+/// v4's FeeCollection: alice's 10e18 over the narrow range, the only position, earns the whole
+/// fee of a swap of 0.01e18 of token1, 0.3% of it; the view shows the fee owed and the
+/// collection pays exactly that.
+#[test]
+fn collect_erc20() {
+    let market = posm();
+    let id = mint(&market, alice(), NARROW, 10 * E18).position_id;
+    let fee = swap_in(&market, carol(), 2, E18 / 100);
+    assert_eq!(fee, E18 / 100 * 3 / 1_000);
+    let owed = view(id);
+    assert_eq!(owed.tokens_owed0, nat(0));
+    assert!(fee - amount(&owed.tokens_owed1) <= 1);
+    let before = dex_balances(&market, alice());
+    let collect = CollectFeesArgs {
+        position_id: id,
+        to: to_dex(),
+    };
+    let ok = run(collect_fees(&market.custody, &collect)).unwrap();
+    assert_eq!((ok.fees0, ok.fees1.clone()), (nat(0), owed.tokens_owed1));
+    assert_eq!(
+        dex_balances(&market, alice()),
+        [before[0], before[1] + amount(&ok.fees1)]
+    );
+    assert_books();
+}
+
+/// Alice's 3,000e18 and bob's 1,000e18 on the same range share a swap's fee three to one, and
+/// each collection pays only its own position's share.
+#[test]
+fn collect_same_range_erc20() {
+    let market = posm();
+    let alice_id = mint(&market, alice(), NARROW, 3_000 * E18).position_id;
+    let bob_id = mint(&market, bob(), NARROW, 1_000 * E18).position_id;
+    let fee = swap_in(&market, carol(), 2, E18 / 100);
+    for (owner, id, share) in [(alice(), alice_id, 3), (bob(), bob_id, 1)] {
+        let before = dex_balances(&market, owner);
+        market.env.set_caller(owner.owner);
+        let collect = CollectFeesArgs {
+            position_id: id,
+            to: to_dex(),
+        };
+        let ok = run(collect_fees(&market.custody, &collect)).unwrap();
+        market.env.set_caller(alice().owner);
+        let fees1 = amount(&ok.fees1);
+        assert_eq!(ok.fees0, nat(0));
+        assert!(fees1 > 0 && (fee * share / 4).abs_diff(fees1) <= 1);
+        assert_eq!(dex_balances(&market, owner), [before[0], before[1] + fees1]);
+        assert_eq!(view(id).tokens_owed1, nat(0));
+    }
+    assert_books();
+}
+
+/// FeeCollection's `test_decreaseLiquidity_sameRange_exact`: alice removes all and bob half;
+/// each gets the principal removed and its share of the fees of two swaps of 0.001e18.
+#[test]
+fn decrease_liquidity_same_range_exact() {
+    let market = posm();
+    let alice_ok = mint(&market, alice(), NARROW, 3_000 * E18);
+    let bob_ok = mint(&market, bob(), NARROW, 1_000 * E18);
+    let fees = [
+        swap_in(&market, carol(), 1, E18 / 1_000),
+        swap_in(&market, carol(), 2, E18 / 1_000),
+    ];
+    let tolerance = 1_000_000_000;
+    for (owner, ok, part, share) in [(alice(), &alice_ok, 1, 3), (bob(), &bob_ok, 2, 1)] {
+        let before = dex_balances(&market, owner);
+        let liquidity = amount(&ok.liquidity) / part;
+        market.env.set_caller(owner.owner);
+        let args = removal(ok.position_id, Some(liquidity), (0, 0));
+        run(remove_liquidity(&market.custody, &args)).unwrap();
+        market.env.set_caller(alice().owner);
+        let after = dex_balances(&market, owner);
+        for (token, took) in [amount(&ok.amount0), amount(&ok.amount1)]
+            .into_iter()
+            .enumerate()
+        {
+            let expected = took / part + fees[token] * share / 4;
+            assert!((after[token] - before[token]).abs_diff(expected) <= tolerance);
+        }
+    }
+    assert_books();
+}
+
+/// v4's IncreaseLiquidity fixture: alice opens 3,000e18 and bob 1,000e18 of liquidity over the
+/// wide range, and carol swaps 0.001e18 of each token in, so both positions earn fees in both
+/// tokens and the price comes back near 1. Returns both positions and the fee of each swap.
+fn earned_fees() -> (Market, u64, u64, [u128; 2]) {
+    let market = posm();
+    let alice_id = mint(&market, alice(), WIDE, 3_000 * E18).position_id;
+    let bob_id = mint(&market, bob(), WIDE, 1_000 * E18).position_id;
+    let fees = [
+        swap_in(&market, carol(), 1, E18 / 1_000),
+        swap_in(&market, carol(), 2, E18 / 1_000),
+    ];
+    (market, alice_id, bob_id, fees)
+}
+
+/// What v4 does in one increase that takes the earned fees: alice collects position `id`'s fees
+/// to her DEX balance and adds `part` of each back from it. Returns the fees, what the add took,
+/// and how her balances moved.
+fn reinvest(
+    market: &Market,
+    id: u64,
+    part: impl Fn(u128) -> u128,
+) -> ((u128, u128), (u128, u128), [i128; 2]) {
+    let before = dex_balances(market, alice());
+    let collect = CollectFeesArgs {
+        position_id: id,
+        to: to_dex(),
+    };
+    let fees = run(collect_fees(&market.custody, &collect)).unwrap();
+    let fees = (amount(&fees.fees0), amount(&fees.fees1));
+    let args = add_to(id, limits((part(fees.0), part(fees.1)), (0, 0)));
+    let took = paid(&run(add_liquidity(&market.custody, &args)).unwrap());
+    let after = dex_balances(market, alice());
+    let moved = [0, 1].map(|token| {
+        i128::try_from(after[token]).unwrap() - i128::try_from(before[token]).unwrap()
+    });
+    assert_eq!(
+        moved,
+        [
+            i128::try_from(fees.0).unwrap() - i128::try_from(took.0).unwrap(),
+            i128::try_from(fees.1).unwrap() - i128::try_from(took.1).unwrap()
+        ]
+    );
+    (fees, took, moved)
+}
+
+fn within_tolerance(moved: i128, expected: i128) -> bool {
+    moved.abs_diff(expected) <= TOLERANCE
+}
+
+/// Alice puts half her fees back into the position and keeps the other half.
+#[test]
+fn increase_liquidity_with_collection_take_pair() {
+    let (market, alice_id, _, _) = earned_fees();
+    let (fees, _, moved) = reinvest(&market, alice_id, |fee| fee / 2);
+    assert!(fees.0 > 0 && fees.1 > 0);
+    assert!(within_tolerance(
+        moved[0],
+        i128::try_from(fees.0 / 2).unwrap()
+    ));
+    assert!(within_tolerance(
+        moved[1],
+        i128::try_from(fees.1 / 2).unwrap()
+    ));
+    assert_books();
+}
+
+/// Also the `_clear` and `_donate` variants: alice puts exactly her fees back, and her balances
+/// barely move.
+#[test]
+fn increase_liquidity_with_exact_fees_take() {
+    let (market, alice_id, _, _) = earned_fees();
+    let (_, _, moved) = reinvest(&market, alice_id, |fee| fee);
+    assert!(within_tolerance(moved[0], 0) && within_tolerance(moved[1], 0));
+    assert_books();
+}
+
+/// Alice puts back half her fees and keeps half, three quarters of each swap's fee over two;
+/// bob collects his quarter.
+#[test]
+fn increase_liquidity_same_range_with_excess_fees() {
+    let (market, alice_id, bob_id, swap_fees) = earned_fees();
+    let (_, _, moved) = reinvest(&market, alice_id, |fee| fee / 2);
+    for token in [0, 1] {
+        let kept = i128::try_from(swap_fees[token] * 3 / 4 / 2).unwrap();
+        assert!(within_tolerance(moved[token], kept));
+    }
+    market.env.set_caller(bob().owner);
+    let collect = CollectFeesArgs {
+        position_id: bob_id,
+        to: to_dex(),
+    };
+    let ok = run(collect_fees(&market.custody, &collect)).unwrap();
+    assert!((swap_fees[0] / 4).abs_diff(amount(&ok.fees0)) <= 1);
+    assert!((swap_fees[1] / 4).abs_diff(amount(&ok.fees1)) <= 1);
+    assert_books();
+}
+
+/// Alice puts back twice her fees: her balances go down by about her fees.
+#[test]
+fn increase_liquidity_with_insufficient_fees() {
+    let (market, alice_id, _, _) = earned_fees();
+    let (fees, _, moved) = reinvest(&market, alice_id, |fee| fee * 2);
+    assert!(within_tolerance(moved[0], -i128::try_from(fees.0).unwrap()));
+    assert!(within_tolerance(moved[1], -i128::try_from(fees.1).unwrap()));
+    assert_books();
 }

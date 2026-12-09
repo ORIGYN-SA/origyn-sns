@@ -177,3 +177,37 @@ fn each_route_of_quote_many_gets_at_most_the_steps_of_a_swap() {
         ))
     );
 }
+
+/// v4-periphery's V4Quoter pool `key01`: the 0.3% pool 1/2 at price 1 with a full range
+/// position made from 1,000,000 of both tokens.
+fn quoter_pool() {
+    let (custody, env, _icrc) = setup();
+    approve(&env, 1);
+    approve(&env, 2);
+    create_pool(&custody, 1, 2);
+    provide(&custody, &env, (1, 2), 1_000_000);
+}
+
+/// What 10,000 of the other token costs on the V4Quoter pool, as an exact output quote.
+fn exact_output_single(from: u8, to: u8) -> Nat {
+    let args = QuoteArgs::ExactOutput {
+        token_out: ledger(to),
+        path: path(&[from]),
+        amount_out: Nat::from(10_000u32),
+    };
+    quote_now(&args).unwrap().amount_in
+}
+
+/// Unlike v3's QuoterV2, which quotes a single pool up to a price limit, v4 quotes the whole
+/// amount.
+#[test]
+fn quoter_quote_exact_output_single_0_to_1() {
+    quoter_pool();
+    assert_eq!(exact_output_single(1, 2), Nat::from(10_133u32));
+}
+
+#[test]
+fn quoter_quote_exact_output_single_1_to_0() {
+    quoter_pool();
+    assert_eq!(exact_output_single(2, 1), Nat::from(10_133u32));
+}

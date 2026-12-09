@@ -10,6 +10,8 @@ use swapic_dex_api_canister::{
     Credit, Delivery as WireDelivery, QuoteArgs, Withdrawal, WithdrawalStatus,
 };
 use swapic_dex_core::events::RefundReason;
+use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
+use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, IdCounters, Limits, PoolState};
 
 use super::*;
@@ -1119,4 +1121,329 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
     }
     assert!(paid_some);
     assert_books();
+}
+
+// Uniswap v4-periphery's router tests (V4Router.t.sol, Payments.t.sol, and the swaps their gas
+// twins run). The fixture is RoutingTestHelpers': the 0.3% pools 1/2, 2/3 and 3/4 at price 1,
+// each with a liquidity of exactly 200e18 over the full range. A v4 plan's settle and take
+// actions are a swap's source and destination here: settling from the caller is a wallet
+// source and settling from the router's balance a DEX balance source; taking to the caller or
+// to a recipient is a wallet destination, and leaving the output in the router for a later
+// action is a DEX balance destination. The amounts are Uniswap's: a DEX balance pays and gets
+// them exactly, and a wallet output lands less its ledger fee of 10.
+
+const E18: u128 = 1_000_000_000_000_000_000;
+
+/// What 1e18 in buys through one pool of the router fixture.
+const ONE_HOP_OUT: u128 = 992_054_607_780_215_625;
+
+/// What 1e18 out costs through one pool of the router fixture.
+const ONE_HOP_IN: u128 = 1_008_049_273_448_486_163;
+
+/// The router fixture, with alice holding 10e18 of every token in her DEX balance.
+fn router_market() -> Market {
+    let (custody, env, icrc) = setup();
+    let tokens = [1, 2, 3, 4, 5].map(|byte| approve(&env, byte));
+    let at = |tick| get_sqrt_price_at_tick(tick).unwrap();
+    let (lower, price, upper) = (at(FULL_RANGE.0), at(0), at(FULL_RANGE.1));
+    let liquidity = 200 * E18;
+    let amount0 = get_amount0_delta(price, upper, liquidity, true).unwrap();
+    let amount1 = get_amount1_delta(lower, price, liquidity, true).unwrap();
+    let (amount0, amount1) = (amount0.to::<u128>(), amount1.to::<u128>());
+    for (a, b) in [(1, 2), (2, 3), (3, 4)] {
+        create_pool(&custody, a, b);
+        fund(&env, bob(), tokens[usize::from(a - 1)], amount0);
+        fund(&env, bob(), tokens[usize::from(b - 1)], amount1);
+        env.set_caller(bob().owner);
+        let args = open_args((a, b), amount0, amount1, dex_balance());
+        let ok = run(crate::flows::open_position(&custody, &args)).unwrap();
+        env.set_caller(alice().owner);
+        assert_eq!(
+            ok.liquidity,
+            nat(liquidity),
+            "pool {a}/{b} holds exactly 200e18"
+        );
+    }
+    for token in tokens {
+        fund(&env, alice(), token, 10 * E18);
+    }
+    Market {
+        custody,
+        env,
+        icrc,
+        tokens,
+    }
+}
+
+/// `account`'s DEX balances of the five tokens.
+fn dex_balances(market: &Market, account: Account) -> [u128; 5] {
+    market.tokens.map(|token| balance(account, token))
+}
+
+/// Every ledger call so far: its kind, the ledger, the owner it charged or paid, the amount.
+fn ledger_moves(market: &Market) -> Vec<(&'static str, Principal, Principal, u128)> {
+    market
+        .icrc
+        .calls()
+        .into_iter()
+        .map(|call| match call {
+            LedgerCall::TransferFrom { ledger, arg, .. } => {
+                ("transfer_from", ledger, arg.from.owner, amount(&arg.amount))
+            }
+            LedgerCall::Transfer { ledger, arg, .. } => {
+                ("transfer", ledger, arg.to.owner, amount(&arg.amount))
+            }
+            other => panic!("unexpected ledger call {other:?}"),
+        })
+        .collect()
+}
+
+/// Swaps `args` from alice's DEX balance to it along `route`: the reply's amounts are `paid`
+/// and `got`, the first token of the route went down by `paid` and the last up by `got`, every
+/// other balance stayed (nothing is left in between), and no ledger was called.
+fn balance_to_balance(market: &Market, args: &SwapArgs, route: &[u8], paid: u128, got: u128) {
+    let mut expected = dex_balances(market, alice());
+    let ok = committed_swap(market, args);
+    assert_eq!((amount(&ok.amount_in), amount(&ok.amount_out)), (paid, got));
+    expected[usize::from(route[0] - 1)] -= paid;
+    expected[usize::from(route[route.len() - 1] - 1)] += got;
+    assert_eq!(dex_balances(market, alice()), expected);
+    assert!(market.icrc.calls().is_empty());
+    assert_books();
+}
+
+fn to_bob_wallet() -> api::Destination {
+    api::Destination::Wallet {
+        account: Some(account_to_wire(&bob())),
+    }
+}
+
+/// Also v4's `test_swapExactInput_revertsForAmountOut` and Payments'
+/// `test_exactIn_takeAll_revertsSlippage`: a minimum of one more than the route pays.
+#[test]
+fn swap_exact_input_single_reverts_for_amount_out() {
+    let market = router_market();
+    let args = exact_input(&[1, 2], E18, ONE_HOP_OUT + 1, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::TooLittleReceived {
+            amount_out: nat(ONE_HOP_OUT),
+            amount_out_minimum: nat(ONE_HOP_OUT + 1),
+        }
+    );
+    let args = exact_input(&[1, 2], E18, ONE_HOP_OUT, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2], E18, ONE_HOP_OUT);
+}
+
+/// v4 caps what SETTLE_ALL may take; a DEX balance pays at most what it holds.
+#[test]
+fn exact_in_settle_all_reverts_slippage() {
+    let market = router_market();
+    let carol = Account::new(user(3), None);
+    fund(&market.env, carol, market.tokens[0], E18 - 1);
+    market.env.set_caller(carol.owner);
+    let args = exact_input(&[1, 2], E18, 0, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::InsufficientDexBalance {
+            token: ledger(1),
+            balance: nat(E18 - 1),
+            required: nat(E18),
+        }
+    );
+}
+
+/// Also v4's `test_swapExactIn_1Hop_zeroForOne` and the swaps of its gas twins: the input
+/// comes from the caller's wallet and the output goes back to it.
+#[test]
+fn swap_exact_input_single_zero_for_one_take_to_msg_sender() {
+    let market = router_market();
+    let before = dex_balances(&market, alice());
+    market.icrc.reply_transfer_from(executed_at(7));
+    market.icrc.reply_transfer(executed_at(8));
+    let args = exact_input(&[1, 2], E18, 0, wallet(), to_wallet());
+    let ok = committed_swap(&market, &args);
+    assert_eq!(ok.hops[0].amount_out, nat(ONE_HOP_OUT));
+    assert_eq!(
+        ok.amount_out,
+        nat(ONE_HOP_OUT - 10),
+        "what lands after the fee"
+    );
+    assert_eq!(
+        ledger_moves(&market),
+        [
+            ("transfer_from", ledger(1), user(1), E18),
+            ("transfer", ledger(2), user(1), ONE_HOP_OUT - 10)
+        ]
+    );
+    assert_eq!(
+        dex_balances(&market, alice()),
+        before,
+        "the DEX kept nothing"
+    );
+    assert_books();
+}
+
+/// Also Payments' gas twins of a recipient output, from the wallet and from the DEX balance.
+#[test]
+fn swap_exact_input_single_zero_for_one_take_to_recipient() {
+    let market = router_market();
+    let (alice_before, bob_before) = (dex_balances(&market, alice()), dex_balances(&market, bob()));
+    market.icrc.reply_transfer_from(executed_at(7));
+    market.icrc.reply_transfer(executed_at(8));
+    committed_swap(
+        &market,
+        &exact_input(&[1, 2], E18, 0, wallet(), to_bob_wallet()),
+    );
+    assert_eq!(dex_balances(&market, alice()), alice_before);
+    market.icrc.reply_transfer(executed_at(9));
+    let args = exact_input(&[1, 2], E18, 0, dex_balance(), to_bob_wallet());
+    let ok = committed_swap(&market, &args);
+    let second_out = amount(&ok.hops[0].amount_out);
+    assert!(second_out < ONE_HOP_OUT, "the first swap moved the price");
+    assert_eq!(
+        ledger_moves(&market),
+        [
+            ("transfer_from", ledger(1), user(1), E18),
+            ("transfer", ledger(2), user(2), ONE_HOP_OUT - 10),
+            ("transfer", ledger(2), user(2), second_out - 10)
+        ]
+    );
+    let mut expected = alice_before;
+    expected[0] -= E18;
+    assert_eq!(dex_balances(&market, alice()), expected);
+    assert_eq!(
+        dex_balances(&market, bob()),
+        bob_before,
+        "bob's output went to his wallet"
+    );
+    assert_books();
+}
+
+/// Also v4's `test_swapExactInputSingle_zeroForOne_takeToRouter`: the output stays in the DEX
+/// for the caller's next call, and only the input's ledger is called.
+#[test]
+fn swap_exact_input_single_zero_for_one_take_all_to_router() {
+    let market = router_market();
+    let mut expected = dex_balances(&market, alice());
+    market.icrc.reply_transfer_from(executed_at(7));
+    let ok = committed_swap(&market, &exact_input(&[1, 2], E18, 0, wallet(), to_dex()));
+    assert_eq!(
+        ok.amount_out,
+        nat(ONE_HOP_OUT),
+        "a DEX balance gets the whole output"
+    );
+    expected[1] += ONE_HOP_OUT;
+    assert_eq!(dex_balances(&market, alice()), expected);
+    assert_eq!(
+        ledger_moves(&market),
+        [("transfer_from", ledger(1), user(1), E18)]
+    );
+    assert_books();
+}
+
+/// Also v4's `test_swap_settleRouterBalance_swapOpenDelta` and Payments' gas twin of a swap
+/// paid from the router's balance: the input comes from the DEX balance, the wallet pays
+/// nothing, and the output goes to the wallet.
+#[test]
+fn settle_from_router_take_all() {
+    let market = router_market();
+    let mut expected = dex_balances(&market, alice());
+    market.icrc.reply_transfer(executed_at(8));
+    let ok = committed_swap(
+        &market,
+        &exact_input(&[1, 2], E18, 0, dex_balance(), to_wallet()),
+    );
+    assert_eq!(ok.amount_out, nat(ONE_HOP_OUT - 10));
+    expected[0] -= E18;
+    assert_eq!(dex_balances(&market, alice()), expected);
+    assert_eq!(
+        ledger_moves(&market),
+        [("transfer", ledger(2), user(1), ONE_HOP_OUT - 10)]
+    );
+    assert_books();
+}
+
+/// Also v4's `test_swapExactIn_1Hop_oneForZero` and its gas twin.
+#[test]
+fn swap_exact_input_single_one_for_zero() {
+    let market = router_market();
+    let args = exact_input(&[2, 1], E18, ONE_HOP_OUT, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[2, 1], E18, ONE_HOP_OUT);
+}
+
+/// The middle token's balance stays as it was: nothing is left between the hops.
+#[test]
+fn swap_exact_in_2_hops() {
+    let market = router_market();
+    let args = exact_input(&[1, 2, 3], E18, 0, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2, 3], E18, 984_211_133_872_795_298);
+}
+
+#[test]
+fn swap_exact_in_3_hops() {
+    let market = router_market();
+    let args = exact_input(&[1, 2, 3, 4], E18, 0, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2, 3, 4], E18, 976_467_664_490_096_191);
+}
+
+/// Also v4's `test_swapExactOut_revertsForAmountIn` and Payments'
+/// `test_exactOut_settleAll_revertsSlippage`: a maximum of one less than the route needs.
+#[test]
+fn swap_exact_output_single_reverts_for_amount_in() {
+    let market = router_market();
+    let args = exact_output(&[1, 2], E18, ONE_HOP_IN - 1, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::TooMuchRequested {
+            amount_in: nat(ONE_HOP_IN),
+            amount_in_maximum: nat(ONE_HOP_IN - 1),
+        }
+    );
+}
+
+/// Also v4's `test_swapExactOut_1Hop_zeroForOne`, the swaps of its gas twins, and Payments'
+/// `test_exactOut_takeAll_settleAll_succeedsExactAmount`: a maximum of exactly the input passes.
+#[test]
+fn swap_exact_output_single_zero_for_one() {
+    let market = router_market();
+    let args = exact_output(&[1, 2], E18, ONE_HOP_IN, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2], ONE_HOP_IN, E18);
+}
+
+/// v4 settles the open delta: an exact output takes the input the swap needs, never its
+/// maximum.
+#[test]
+fn swap_exact_output_single_swap_open_delta() {
+    let market = router_market();
+    let args = exact_output(&[1, 2], E18, ONE_HOP_IN + 1, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2], ONE_HOP_IN, E18);
+}
+
+/// Also v4's `test_swapExactOut_1Hop_oneForZero` and its gas twin.
+#[test]
+fn swap_exact_output_single_one_for_zero() {
+    let market = router_market();
+    let args = exact_output(&[2, 1], E18, ONE_HOP_IN, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[2, 1], ONE_HOP_IN, E18);
+}
+
+#[test]
+fn swap_exact_out_2_hops() {
+    let market = router_market();
+    let args = exact_output(&[1, 2, 3], E18, 2 * E18, dex_balance(), to_dex());
+    balance_to_balance(&market, &args, &[1, 2, 3], 1_016_204_441_757_464_409, E18);
+}
+
+#[test]
+fn swap_exact_out_3_hops() {
+    let market = router_market();
+    let args = exact_output(&[1, 2, 3, 4], E18, 2 * E18, dex_balance(), to_dex());
+    balance_to_balance(
+        &market,
+        &args,
+        &[1, 2, 3, 4],
+        1_024_467_570_922_834_110,
+        E18,
+    );
 }

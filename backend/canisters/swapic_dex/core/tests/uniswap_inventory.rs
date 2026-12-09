@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Areas whose porting is finished.
-const COMPLETE_AREAS: &[&str] = &["na", "math", "pool"];
+const COMPLETE_AREAS: &[&str] = &["na", "math", "pool", "route"];
 
 /// Every area a row may have.
 const AREAS: &[&str] = &["math", "pool", "route", "ops", "impl", "na"];
