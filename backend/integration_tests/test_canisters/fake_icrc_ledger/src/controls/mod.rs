@@ -108,7 +108,8 @@ impl Controls {
         self.plans.get_mut(&method)?.pop_front()
     }
 
-    /// The next `count` executed calls hold their replies until `release`.
+    /// The next `count` calls that execute or refuse as planned hold their replies until
+    /// `release`.
     pub fn hold_next(&mut self, count: u32) {
         self.holds = count;
     }

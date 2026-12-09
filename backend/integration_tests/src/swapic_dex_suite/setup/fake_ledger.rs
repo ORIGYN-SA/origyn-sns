@@ -99,6 +99,16 @@ pub struct Received {
     pub arg: ReceivedArg,
 }
 
+impl Received {
+    /// The `created_at_time` the caller set.
+    pub fn created_at_time(&self) -> Option<u64> {
+        match &self.arg {
+            ReceivedArg::Transfer(arg) => arg.created_at_time,
+            ReceivedArg::TransferFrom(arg) => arg.created_at_time,
+        }
+    }
+}
+
 #[derive(CandidType, Deserialize)]
 struct MintArgs {
     to: Account,
@@ -200,7 +210,8 @@ impl FakeLedger {
         self.update::<_, ()>("misbehave_next", &args)
     }
 
-    /// The next `count` executed transfer calls keep their replies until `release`.
+    /// The next `count` transfer calls that execute or refuse as planned keep their replies
+    /// until `release`.
     pub fn hold_next(&self, count: u32) {
         self.update::<_, ()>("hold_next", &count)
     }

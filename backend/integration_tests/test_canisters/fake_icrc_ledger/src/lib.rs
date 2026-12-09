@@ -232,7 +232,7 @@ async fn serve<E: CandidType>(
     };
     let misbehaviour = match plan {
         None => return answer_after_hold(&execute()).await,
-        Some(Plan::Fail(error)) => return encode(&Err::<Nat, E>(refuse(error))),
+        Some(Plan::Fail(error)) => return answer_after_hold(&Err::<Nat, E>(refuse(error))).await,
         Some(Plan::Misbehave(misbehaviour)) => misbehaviour,
     };
     match misbehaviour {
@@ -356,7 +356,8 @@ fn misbehave_next(args: MisbehaveNextArgs) {
     });
 }
 
-/// The next `count` transfer calls that execute keep their replies until `release`.
+/// The next `count` transfer calls that execute or refuse as planned keep their replies until
+/// `release`.
 #[update]
 fn hold_next(count: u32) {
     with_controls(|controls| controls.hold_next(count));

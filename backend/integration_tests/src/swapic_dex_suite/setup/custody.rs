@@ -9,17 +9,19 @@ use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::TransferArg;
 use icrc_ledger_types::icrc2::approve::ApproveArgs;
 use pocket_ic::common::rest::RawMessageId;
-use pocket_ic::PocketIc;
+use pocket_ic::{PocketIc, RejectResponse};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use swapic_dex_api_canister::deposit::{self, DepositArgs};
+use swapic_dex_api_canister::deposit::{self, DepositArgs, DepositError};
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
+use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
-use swapic_dex_api_canister::withdraw::{self, WithdrawArgs};
+use swapic_dex_api_canister::withdraw::{self, WithdrawArgs, WithdrawOk};
 use swapic_dex_api_canister::{
-    Account as WireAccount, LedgerKind, Limits, PauseState, TransferView,
+    Account as WireAccount, LedgerKind, Limits, OpenTransferStatus, PauseState, TokenView,
+    TransferView,
 };
-use swapic_dex_core::events::{self, Event};
+use swapic_dex_core::events::{self, Event, EventKind};
 
 use crate::client::icrc1_icrc2_token::{icrc1_balance_of, icrc1_transfer, icrc2_approve};
 use crate::client::pocket::{execute_query, execute_update, unwrap_response};
@@ -62,6 +64,23 @@ pub struct CustodyEnv {
     pub fake_other: Token,
 }
 
+/// The limits a DEX installed without limits gets. `with_custody` checks that they still are.
+pub fn default_limits() -> Limits {
+    Limits {
+        max_swap_steps: 4_000,
+        max_quote_routes: 10,
+        max_quote_steps: 8_000,
+        max_page_size: 500,
+        max_events_per_page: 1_000,
+        max_in_flight_per_caller: 32,
+        max_in_flight_total: 2_000,
+        max_open_transfers_per_token: 1_000,
+        ledger_call_timeout_seconds: TIMEOUT_SECONDS as u32,
+        settle_interval_seconds: SETTLE_SECONDS as u32,
+        settle_batch: 20,
+    }
+}
+
 /// Runs `test` on a custody world with the default limits, then the checks every test ends
 /// with.
 pub fn with_custody(test: impl FnOnce(&CustodyEnv)) {
@@ -72,6 +91,10 @@ pub fn with_custody(test: impl FnOnce(&CustodyEnv)) {
 /// test ends with.
 pub fn with_custody_limits(limits: Option<Limits>, test: impl FnOnce(&CustodyEnv)) {
     let env = CustodyEnv::new(limits);
+    assert_eq!(
+        env.dex.config().limits,
+        limits.unwrap_or_else(default_limits)
+    );
     test(&env);
     invariants::check(&env.dex);
 }
@@ -258,9 +281,14 @@ impl CustodyEnv {
 
     /// Runs rounds until the submitted call has replied, and returns its reply.
     pub fn outcome<R: CandidType + DeserializeOwned>(&self, call: RawMessageId) -> R {
+        unwrap_response(self.raw_outcome(call))
+    }
+
+    /// Runs rounds until the submitted call has finished, and returns its reply or reject.
+    pub fn raw_outcome(&self, call: RawMessageId) -> Result<Vec<u8>, RejectResponse> {
         for _ in 0..CALL_ROUNDS {
             if let Some(reply) = self.pic().ingress_status(call.clone()) {
-                return unwrap_response(reply);
+                return reply;
             }
             self.pic().tick();
         }
@@ -414,6 +442,16 @@ impl CustodyEnv {
             .unwrap_or(0)
     }
 
+    /// The fee the DEX holds for `token`.
+    pub fn fee_of(&self, token: Token) -> u128 {
+        let tokens: Vec<TokenView> = self.query("get_tokens", &GetTokensArgs::default());
+        let view = tokens
+            .into_iter()
+            .find(|view| view.ledger == token.ledger)
+            .expect("the token is approved");
+        u128::try_from(view.fee.0).expect("a fee fits 128 bits")
+    }
+
     pub fn transfers(&self) -> Vec<TransferView> {
         self.query("get_transfers", &GetTransfersArgs::default())
     }
@@ -556,6 +594,87 @@ impl CustodyEnv {
     /// Decodes a candid reply that a fake ledger kept from a call it made.
     pub fn decode<R: CandidType + DeserializeOwned>(bytes: &[u8]) -> R {
         decode_one(bytes).expect("the reply does not decode")
+    }
+}
+
+/// Where an open transfer stands, without its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    InFlight,
+    Pending,
+    Stuck,
+}
+
+pub fn open_status(view: &TransferView) -> Open {
+    match view.status {
+        OpenTransferStatus::InFlight { .. } => Open::InFlight,
+        OpenTransferStatus::Pending { .. } => Open::Pending,
+        OpenTransferStatus::Stuck { .. } => Open::Stuck,
+    }
+}
+
+impl CustodyEnv {
+    /// Where open transfer `id` stands; it must be open.
+    pub fn status_of(&self, id: u64) -> Open {
+        let view = self
+            .transfer(id)
+            .unwrap_or_else(|| panic!("transfer {id} is not open"));
+        open_status(&view)
+    }
+
+    /// The kinds of the events from number `start` on.
+    pub fn kinds_since(&self, start: u64) -> Vec<EventKind> {
+        self.events_since(start)
+            .into_iter()
+            .map(|event| event.kind)
+            .collect()
+    }
+
+    /// A withdrawal that answered `Pending`; returns its transfer id.
+    pub fn pending_withdrawal(reply: withdraw::Response) -> u64 {
+        match reply {
+            Ok(WithdrawOk { withdrawal, .. })
+                if withdrawal.status == swapic_dex_api_canister::WithdrawalStatus::Pending =>
+            {
+                withdrawal.transfer_id
+            }
+            other => panic!("the withdrawal is not pending: {other:?}"),
+        }
+    }
+
+    /// A deposit that answered `DepositPending`; returns its transfer id.
+    pub fn pending_deposit(reply: deposit::Response) -> u64 {
+        match reply {
+            Err(DepositError::DepositPending { transfer_id }) => transfer_id,
+            other => panic!("the deposit is not pending: {other:?}"),
+        }
+    }
+
+    /// Withdraws with the ledger's answer lost after the ledger executed the withdrawal;
+    /// returns the transfer id.
+    pub fn lost_withdrawal(&self, account: Account, token: Token, amount: u128) -> u64 {
+        self.lose_next_ledger_reply(1);
+        Self::pending_withdrawal(self.withdraw(account, token, amount, None))
+    }
+
+    /// Deposits with the ledger's answer lost after the ledger saw the call; returns the
+    /// transfer id. The wallet must be ready.
+    pub fn lost_deposit(&self, account: Account, token: Token, amount: u128) -> u64 {
+        self.lose_next_ledger_reply(1);
+        Self::pending_deposit(self.deposit(account, token, amount))
+    }
+
+    /// The withdrawal reply's status, for a reply that is `Ok`.
+    pub fn completed_block(reply: &withdraw::Response) -> Nat {
+        match reply {
+            Ok(WithdrawOk { withdrawal, .. }) => match &withdrawal.status {
+                swapic_dex_api_canister::WithdrawalStatus::Completed { block_index } => {
+                    block_index.clone()
+                }
+                other => panic!("the withdrawal did not complete: {other:?}"),
+            },
+            Err(error) => panic!("the withdrawal failed: {error:?}"),
+        }
     }
 }
 
