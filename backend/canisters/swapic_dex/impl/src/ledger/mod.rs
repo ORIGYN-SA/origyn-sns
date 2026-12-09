@@ -1,5 +1,6 @@
 //! The ICRC ledger client: every call the DEX makes to a ledger, each with a bounded wait,
-//! returning the raw outcome that custody classifies. `testing::TestLedger` is the native
+//! returning the raw outcome that custody classifies, and the management canister's
+//! `canister_info` of a ledger that an approval reads. `testing::TestLedger` is the native
 //! double.
 
 mod ic;
@@ -16,6 +17,7 @@ use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromErro
 use swapic_dex_core::journal::ErrorText;
 
 pub use ic::IcLedger;
+pub use ic_cdk_management_canister::CanisterInfoResult;
 
 /// Work a ledger reply may cost to decode. The replies the DEX reads are small (a number, an
 /// account, a few metadata entries or standards), and even a 1.9 MB reply of large values
@@ -119,6 +121,14 @@ pub trait LedgerClient {
         ledger: Principal,
         timeout: CallTimeout,
     ) -> LedgerOutcome<Option<Account>>;
+
+    /// The management canister's `canister_info` of `ledger`: its controllers and module
+    /// hash, without its history.
+    async fn canister_info(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<CanisterInfoResult>;
 }
 
 /// The outcome of a call whose reply is a candid `Result`: `Ok` or the ledger's own error.

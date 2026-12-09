@@ -39,7 +39,7 @@ pub fn install(pic: &PocketIc, code: LedgerCode, minter: Principal, fee: u128) -
     };
     let (wasm, arg) = match code {
         LedgerCode::Icrc => (IC_ICRC2_LEDGER.clone(), icrc_init(minting_account, fee)),
-        LedgerCode::Icp => (icp_wasm(), icp_init(minting_account, fee)),
+        LedgerCode::Icp => (icp_wasm(), icp_init(minting_account, fee, true)),
         LedgerCode::Fake => (
             fake_ledger::wasm(),
             encode_one(fake_ledger::InitArgs {
@@ -101,7 +101,23 @@ enum IcpLedgerArgument {
     Init(IcpInitArgs),
 }
 
-fn icp_init(minting_account: Account, fee: u128) -> Vec<u8> {
+/// Installs the real ICP ledger with ICRC-2 turned off, and returns its id.
+pub fn install_icp_without_icrc2(pic: &PocketIc, minter: Principal, fee: u128) -> Principal {
+    let id = create(pic, minter);
+    let minting_account = Account {
+        owner: minter,
+        subaccount: None,
+    };
+    pic.install_canister(
+        id,
+        icp_wasm(),
+        icp_init(minting_account, fee, false),
+        Some(minter),
+    );
+    id
+}
+
+fn icp_init(minting_account: Account, fee: u128, icrc2: bool) -> Vec<u8> {
     let fee = u64::try_from(fee).expect("an ICP fee fits 64 bits");
     encode_one(IcpLedgerArgument::Init(IcpInitArgs {
         minting_account: AccountIdentifier::new(&minting_account.owner, &DEFAULT_SUBACCOUNT)
@@ -112,7 +128,7 @@ fn icp_init(minting_account: Account, fee: u128) -> Vec<u8> {
         transfer_fee: Some(Tokens::from_e8s(fee)),
         token_symbol: Some("ICP".to_string()),
         token_name: Some("Internet Computer".to_string()),
-        feature_flags: Some(FeatureFlags { icrc2: true }),
+        feature_flags: Some(FeatureFlags { icrc2 }),
     }))
     .unwrap()
 }

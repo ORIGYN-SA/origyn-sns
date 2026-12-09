@@ -62,10 +62,15 @@ pub enum PauseBy {
     Sns,
     /// The event's caller is the guardian key.
     Guardian,
-    /// The DEX itself, because this withdrawal was refused for lack of funds.
-    Dex {
-        transfer: u64,
-    },
+}
+
+/// Who stored a token's fee read again from its ledger.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenFeeBy {
+    /// The DEX, after a withdrawal of the token was refused with BadFee.
+    Dex,
+    /// An SNS proposal: RefreshTokenFee, or the unpause of the token.
+    Sns,
 }
 
 /// Who paused or resumed a token.
@@ -312,7 +317,6 @@ pub enum EventKindView {
     PauseChanged {
         by: PauseBy,
         paused: PauseState,
-        reason: Option<String>,
     },
     GuardiansChanged {
         guardians: Vec<Principal>,
@@ -386,6 +390,7 @@ pub enum EventKindView {
         token: Principal,
         old_fee: Nat,
         new_fee: Nat,
+        by: TokenFeeBy,
     },
     /// `to` receives `amount`; the token's protocol fees paid `amount + fee`.
     ProtocolFeesCollected {

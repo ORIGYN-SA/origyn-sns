@@ -5,6 +5,7 @@
 
 pub mod custody;
 pub mod fake_ledger;
+pub mod governance;
 pub mod ledgers;
 
 use std::cell::RefCell;
@@ -20,7 +21,7 @@ use pocket_ic::common::rest::RawEffectivePrincipal;
 use pocket_ic::{PocketIc, RejectResponse};
 use sha2::{Digest, Sha256};
 use sns_governance_canister::types::get_proposal_response;
-use sns_governance_canister::types::manage_neuron::Command;
+use sns_governance_canister::types::manage_neuron::{Command, RegisterVote};
 use sns_governance_canister::types::manage_neuron_response;
 use sns_governance_canister::types::proposal::Action;
 use sns_governance_canister::types::{
@@ -51,15 +52,22 @@ const PROPOSAL_ROUNDS: u32 = 600;
 /// to stop the DEX, one to install the code and start the DEX again.
 const ROOT_ROUNDS: u32 = 20;
 
+/// A yes vote, as SNS governance numbers votes.
+const VOTE_YES: i32 = 1;
+
 pub struct DexEnv {
     pub pic: Rc<RefCell<PocketIc>>,
     pub sns: SnsTestEnv,
     pub dex: Principal,
     /// Created the DEX canister and controlled it, with root, until the SNS took it.
     pub developer: Principal,
-    /// Owns the only neuron, which holds all the voting power: its proposals pass at once.
+    /// Owns every neuron. The first one makes the proposals; alone, it holds all the voting
+    /// power and its proposals pass at once.
     pub neuron_owner: Principal,
     pub neuron: NeuronId,
+    /// The other neurons, each with the first one's voting power, so a proposal stays open
+    /// until they vote. `propose` has them vote yes. Empty unless a test asks for them.
+    pub voters: Vec<NeuronId>,
     /// Ledgers the solvency check skips: their ledger lied, and the test checks their numbers
     /// itself.
     pub unchecked: RefCell<Vec<Principal>>,
@@ -77,6 +85,15 @@ pub fn with_registered_dex(test: impl FnOnce(&DexEnv)) {
 /// with.
 pub fn with_installed_dex(test: impl FnOnce(&DexEnv)) {
     let env = DexEnv::registered();
+    env.install(init_args(&env));
+    test(&env);
+    invariants::check(&env);
+}
+
+/// `with_installed_dex` under an SNS with two neurons of equal voting power: a proposal stays
+/// open, for a vote that takes time, until the second neuron votes.
+pub fn with_installed_dex_and_two_neurons(test: impl FnOnce(&DexEnv)) {
+    let env = DexEnv::registered_with_neurons(2);
     env.install(init_args(&env));
     test(&env);
     invariants::check(&env);
@@ -139,8 +156,13 @@ impl DexEnv {
     /// The ORIGYN SNS with one neuron, and the DEX canister created empty and registered with
     /// the SNS: root is its only controller.
     pub fn registered() -> Self {
+        Self::registered_with_neurons(1)
+    }
+
+    /// `registered` with `count` neurons of equal voting power, all of one owner.
+    pub fn registered_with_neurons(count: usize) -> Self {
         let neuron_owner = random_principal();
-        let (neurons, _) = generate_neuron_data(0, 1, 1, &vec![neuron_owner]);
+        let (neurons, _) = generate_neuron_data(0, count, 1, &vec![neuron_owner]);
         let mut test_env = TestEnvBuilder::new()
             .add_sns(SnsConfig::new(SnsProject::Ogy).with_neurons(neurons))
             .build();
@@ -164,6 +186,7 @@ impl DexEnv {
             developer,
             neuron_owner,
             neuron: neuron_id_from_number(0),
+            voters: (1..count).map(neuron_id_from_number).collect(),
             unchecked: RefCell::new(Vec::new()),
         };
         let registration = env.propose(
@@ -239,8 +262,8 @@ impl DexEnv {
         assert_eq!(self.status(), CanisterStatusType::Running);
     }
 
-    /// Submits `action` from the neuron, whose vote alone adopts it, and waits until SNS
-    /// governance has executed it or failed it.
+    /// Submits `action` from the first neuron, has the other neurons vote yes, and waits until
+    /// SNS governance has executed it or failed it.
     pub fn propose(&self, title: &str, action: Action) -> ProposalData {
         let response = sns_governance::manage_neuron(
             &self.pic.borrow(),
@@ -262,7 +285,33 @@ impl DexEnv {
             }
             other => panic!("the proposal was refused: {other:?}"),
         };
+        self.vote_yes(id);
         self.wait_for_outcome(id)
+    }
+
+    /// The other neurons vote yes on proposal `id`.
+    pub fn vote_yes(&self, id: ProposalId) {
+        for voter in &self.voters {
+            let response = sns_governance::manage_neuron(
+                &self.pic.borrow(),
+                self.neuron_owner,
+                self.sns.governance_id,
+                &ManageNeuron {
+                    subaccount: voter.id.clone(),
+                    command: Some(Command::RegisterVote(RegisterVote {
+                        proposal: Some(id),
+                        vote: VOTE_YES,
+                    })),
+                },
+            );
+            assert!(
+                matches!(
+                    response.command,
+                    Some(manage_neuron_response::Command::RegisterVote(_))
+                ),
+                "the vote was refused: {response:?}"
+            );
+        }
     }
 
     fn wait_for_outcome(&self, id: ProposalId) -> ProposalData {

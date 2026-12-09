@@ -39,7 +39,9 @@ pub enum LedgerKind {
 /// Actions of the normal settings vote.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum SettingsAction {
-    /// Approves a ledger. Symbol, decimals and fee are the values the ledger must report.
+    /// Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
+    /// symbol has at most 32 bytes and no control or format character, no line or paragraph
+    /// separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
     ApproveToken {
         ledger: Principal,
         symbol: String,
@@ -48,6 +50,10 @@ pub enum SettingsAction {
         ledger_kind: LedgerKind,
     },
     AddFeeTier(FeeTier),
+    /// Reads the token's fee from its ledger again and stores it.
+    RefreshTokenFee {
+        ledger: Principal,
+    },
     SetLimits(LimitsUpdate),
     /// 0 turns the protocol fee off; 4 to 10 takes 1/divisor of every swap fee.
     SetProtocolFee {

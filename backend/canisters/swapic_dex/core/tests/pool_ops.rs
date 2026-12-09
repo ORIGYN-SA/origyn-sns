@@ -76,15 +76,17 @@ fn pause(dex: &mut Dex, switch: PauseSwitch, paused: bool) {
     let kind = EventKind::PauseChanged {
         by: PauseBy::Sns,
         paused: config.paused,
-        reason: None,
     };
     dex.record(governance(), kind, |ov| ov.set_config(config));
 }
 
 fn pause_token(dex: &mut Dex, index: u8, paused: bool) {
     let token = dex.token(index);
-    let mut info = dex.live.token(token).unwrap();
-    info.paused = paused;
+    let info = dex
+        .live
+        .token(token)
+        .unwrap()
+        .with_pause(paused.then_some(TokenPauseBy::Sns));
     let kind = EventKind::TokenPauseChanged {
         token,
         paused,

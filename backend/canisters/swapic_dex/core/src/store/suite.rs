@@ -13,7 +13,7 @@ use crate::journal::{
 use crate::types::{
     Account, BuildVersion, Config, EventId, Fee, FeeTier, IdCounters, LedgerKind, Limits,
     PauseState, PoolId, PoolState, PositionId, PositionState, TickInfo, TickSpacing, TokenId,
-    TokenInfo, TransferId,
+    TokenInfo, TokenPauseBy, TransferId,
 };
 
 use super::{apply, Changes, Snapshot, StoreMut, StoreScan};
@@ -427,6 +427,9 @@ fn sample_token(ledger: Principal) -> TokenInfo {
         ledger_kind: LedgerKind::Other,
         ledger_module_hash: Some([0xAB; 32]),
         ledger_controllers: vec![EMPTY, LONGEST],
+        paused_by: Some(TokenPauseBy::Dex {
+            transfer: TransferId(u64::MAX),
+        }),
     }
 }
 

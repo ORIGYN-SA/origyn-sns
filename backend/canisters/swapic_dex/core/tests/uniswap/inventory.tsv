@@ -1384,13 +1384,13 @@ U1380	v3-core	test/UniswapV3Factory.spec.ts	124	#setOwner	fails if caller is not
 U1381	v3-core	test/UniswapV3Factory.spec.ts	128		updates owner	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
 U1382	v3-core	test/UniswapV3Factory.spec.ts	133		emits event	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
 U1383	v3-core	test/UniswapV3Factory.spec.ts	139		cannot be called by original owner	ops	na:there is no factory owner; the SNS governs the DEX through the canister's governance endpoints
-U1384	v3-core	test/UniswapV3Factory.spec.ts	146	#enableFeeAmount	fails if caller is not owner	ops	TODO
+U1384	v3-core	test/UniswapV3Factory.spec.ts	146	#enableFeeAmount	fails if caller is not owner	ops	rust:backend/canisters/swapic_dex/impl/src/governance/tests.rs::enable_fee_amount_fails_if_caller_is_not_owner
 U1385	v3-core	test/UniswapV3Factory.spec.ts	149	#enableFeeAmount	fails if fee is too great	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::fee_must_be_below_one_million_pips
 U1386	v3-core	test/UniswapV3Factory.spec.ts	152	#enableFeeAmount	fails if tick spacing is too small	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::tick_spacing_must_be_1_to_16383
 U1387	v3-core	test/UniswapV3Factory.spec.ts	155	#enableFeeAmount	fails if tick spacing is too large	ops	rust:backend/canisters/swapic_dex/core/src/types/tests.rs::tick_spacing_must_be_1_to_16383
-U1388	v3-core	test/UniswapV3Factory.spec.ts	158	#enableFeeAmount	fails if already initialized	ops	TODO
+U1388	v3-core	test/UniswapV3Factory.spec.ts	158	#enableFeeAmount	fails if already initialized	ops	rust:backend/canisters/swapic_dex/core/src/governance/tests.rs::enable_fee_amount_fails_if_already_initialized
 U1389	v3-core	test/UniswapV3Factory.spec.ts	162	#enableFeeAmount	sets the fee amount in the mapping	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::enable_fee_amount_enables_pool_creation
-U1390	v3-core	test/UniswapV3Factory.spec.ts	166	#enableFeeAmount	emits an event	ops	TODO
+U1390	v3-core	test/UniswapV3Factory.spec.ts	166	#enableFeeAmount	emits an event	ops	rust:backend/canisters/swapic_dex/core/src/governance/tests.rs::enable_fee_amount_emits_an_event
 U1391	v3-core	test/UniswapV3Factory.spec.ts	169	#enableFeeAmount	enables pool creation	ops	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::enable_fee_amount_enables_pool_creation
 U1392	v3-core	test/UniswapV3Pool.arbitrage.spec.ts	185		not sandwiched	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::not_sandwiched
 U1393	v3-core	test/UniswapV3Pool.arbitrage.spec.ts	199		sandwiched with swap to execution price then mint max liquidity/target/burn max liquidity	pool	rust:backend/canisters/swapic_dex/core/tests/pool_v3_arbitrage.rs::sandwiched_with_swap_to_execution_price_then_mint_max_liquidity_target_burn_max_liquidity

@@ -5,9 +5,11 @@ use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 
+use ic_cdk_management_canister::CanisterInfoArgs;
+
 use super::{
-    failed_outcome, result_outcome, value_outcome, CallTimeout, LedgerClient, LedgerOutcome,
-    StandardRecord,
+    failed_outcome, result_outcome, value_outcome, CallTimeout, CanisterInfoResult, LedgerClient,
+    LedgerOutcome, StandardRecord,
 };
 
 /// The real ledgers, called with bounded waits.
@@ -107,6 +109,22 @@ impl LedgerClient for IcLedger {
         timeout: CallTimeout,
     ) -> LedgerOutcome<Option<Account>> {
         match send(Call::bounded_wait(ledger, "icrc1_minting_account"), timeout).await {
+            Ok(reply) => value_outcome(&reply),
+            Err(outcome) => outcome,
+        }
+    }
+
+    async fn canister_info(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<CanisterInfoResult> {
+        let arg = CanisterInfoArgs {
+            canister_id: ledger,
+            num_requested_changes: None,
+        };
+        let call = with_arg(Principal::management_canister(), "canister_info", arg);
+        match send(call, timeout).await {
             Ok(reply) => value_outcome(&reply),
             Err(outcome) => outcome,
         }

@@ -3,7 +3,7 @@ use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
     Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
-    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenFeeBy, TokenPauseBy,
 };
 use swapic_dex_core::journal::{
     ErrorText, FailCause, LedgerError, LedgerReply, Purpose, RetryReason,
@@ -619,12 +619,10 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
             EventKind::PauseChanged {
                 by: PauseBy::Sns,
                 paused: PauseState::default(),
-                reason: None,
             },
             V::PauseChanged {
                 by: api::PauseBy::Sns,
                 paused: api::PauseState::default(),
-                reason: None,
             },
         ),
         (
@@ -634,7 +632,6 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     swaps: true,
                     ..PauseState::default()
                 },
-                reason: None,
             },
             V::PauseChanged {
                 by: api::PauseBy::Guardian,
@@ -642,27 +639,6 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     swaps: true,
                     ..api::PauseState::default()
                 },
-                reason: None,
-            },
-        ),
-        (
-            EventKind::PauseChanged {
-                by: PauseBy::Dex {
-                    transfer: TransferId(5),
-                },
-                paused: PauseState {
-                    withdrawals: true,
-                    ..PauseState::default()
-                },
-                reason: Some(text("ledger refused a refund")),
-            },
-            V::PauseChanged {
-                by: api::PauseBy::Dex { transfer: 5 },
-                paused: api::PauseState {
-                    withdrawals: true,
-                    ..api::PauseState::default()
-                },
-                reason: Some("ledger refused a refund".to_string()),
             },
         ),
         (
@@ -997,11 +973,27 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 token: TokenId(2),
                 old_fee: 10,
                 new_fee: 20,
+                by: TokenFeeBy::Dex,
             },
             V::TokenFeeUpdated {
                 token: ledger(3),
                 old_fee: Nat::from(10u8),
                 new_fee: Nat::from(20u8),
+                by: api::TokenFeeBy::Dex,
+            },
+        ),
+        (
+            EventKind::TokenFeeUpdated {
+                token: TokenId(2),
+                old_fee: 20,
+                new_fee: 20,
+                by: TokenFeeBy::Sns,
+            },
+            V::TokenFeeUpdated {
+                token: ledger(3),
+                old_fee: Nat::from(20u8),
+                new_fee: Nat::from(20u8),
+                by: api::TokenFeeBy::Sns,
             },
         ),
         (

@@ -4,7 +4,7 @@ use serde::Deserialize;
 pub use swapic_dex_api_canister::PauseState as DebugPauseState;
 use swapic_dex_core::events::{EventKind, PauseBy, TokenPauseBy};
 use swapic_dex_core::store::{Overlay, Store};
-use swapic_dex_core::types::{Config, PauseState, TokenInfo};
+use swapic_dex_core::types::{Config, PauseState};
 
 use crate::env::IcEnv;
 use crate::state::mutate_state;
@@ -26,7 +26,6 @@ fn debug_set_paused(paused: DebugPauseState) -> Result<(), String> {
         let kind = EventKind::PauseChanged {
             by: PauseBy::Sns,
             paused,
-            reason: None,
         };
         let changes = overlay.into_changes();
         state
@@ -54,7 +53,7 @@ fn debug_set_token_paused(args: DebugSetTokenPausedArgs) -> Result<(), String> {
             .ok_or("the ledger is not approved")?;
         let token = state.store.token(id).ok_or("the token has no row")?;
         let mut overlay = Overlay::new(&state.store);
-        overlay.set_token(id, TokenInfo { paused, ..token });
+        overlay.set_token(id, token.with_pause(paused.then_some(TokenPauseBy::Sns)));
         let kind = EventKind::TokenPauseChanged {
             token: id,
             paused,

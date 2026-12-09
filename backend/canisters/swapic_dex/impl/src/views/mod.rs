@@ -24,7 +24,7 @@ use crate::state::State;
 use crate::wire::{
     account_to_wire, build_version_to_wire, event_kind_view, fee_tier_to_wire, int_from_i128,
     ledger_kind_to_wire, limits_to_wire, nat_from_u128, nat_from_u256, pause_state_to_wire,
-    pool_key_from_wire, purpose_to_wire,
+    pool_key_from_wire, purpose_to_wire, token_pause_by,
 };
 
 /// The rows a listing returns: `requested`, or 100 when it names none, never more than
@@ -63,6 +63,7 @@ pub fn token_view(token: TokenInfo, protocol_fees: u128) -> TokenView {
         protocol_fees: nat_from_u128(protocol_fees),
         approved_event: token.approved_event.0,
         paused: token.paused,
+        paused_by: token.paused_by.map(token_pause_by),
         ledger_kind: ledger_kind_to_wire(token.ledger_kind),
         ledger_module_hash: token.ledger_module_hash.map(|hash| hash.to_vec()),
         ledger_controllers: token.ledger_controllers,

@@ -10,7 +10,7 @@ use swapic_dex_core::journal::{
 use swapic_dex_core::types::{
     Account, BuildVersion, Config, EventId, Fee, FeeTier, IdCounters, LedgerKind, PauseState,
     PoolId, PoolState, PositionId, PositionState, TickInfo, TickSpacing, TokenId, TokenInfo,
-    TransferId,
+    TokenPauseBy, TransferId,
 };
 
 use super::*;
@@ -153,6 +153,9 @@ fn token(i: usize) -> TokenInfo {
         },
         ledger_module_hash: (i.is_multiple_of(2)).then_some([i as u8; 32]),
         ledger_controllers: principals()[..i.min(4)].to_vec(),
+        paused_by: i.is_multiple_of(2).then_some(TokenPauseBy::Dex {
+            transfer: TransferId(at(U64, i)),
+        }),
     }
 }
 

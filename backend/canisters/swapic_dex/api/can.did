@@ -143,11 +143,7 @@ type EventKindView = variant {
     pool_id : nat32;
     tick_spacing : int32;
   };
-  PauseChanged : record {
-    by : PauseBy;
-    paused : PauseState;
-    reason : opt text;
-  };
+  PauseChanged : record { by : PauseBy; paused : PauseState };
   TokenApproved : record {
     fee : nat;
     decimals : nat8;
@@ -158,6 +154,7 @@ type EventKindView = variant {
     ledger_kind : LedgerKind;
     symbol : text;
   };
+  // Boxed, as the largest record; candid sees the record itself.
   Swapped : SwappedRecord;
   TransferStuck : record { transfer : nat64 };
   TransferRetried : record {
@@ -189,7 +186,12 @@ type EventKindView = variant {
   };
   GuardiansChanged : record { guardians : vec principal };
   ProtocolFeeSet : record { divisor : nat8 };
-  TokenFeeUpdated : record { new_fee : nat; old_fee : nat; token : principal };
+  TokenFeeUpdated : record {
+    by : TokenFeeBy;
+    new_fee : nat;
+    old_fee : nat;
+    token : principal;
+  };
   // `to` receives `amount`; the token's protocol fees paid `amount + fee`.
   ProtocolFeesCollected : record {
     to : Account;
@@ -297,9 +299,16 @@ type GetTransfersArgs = record {
   start_after : opt nat64;
   limit : opt nat32;
 };
+type GuardianError = variant {
+  EmptyRequest;
+  TokenNotApproved : record { token : principal };
+  NotGuardian;
+};
 // One hop of a swap as it ran.
 type HopRecord = record {
   sqrt_price_after : nat;
+  // The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+  initialized_ticks_crossed : nat32;
   tick_after : int32;
   pool : PoolKey;
   zero_for_one : bool;
@@ -308,8 +317,6 @@ type HopRecord = record {
   liquidity_after : nat;
   amount_in : nat;
   protocol_fee : nat;
-  // The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
-  initialized_ticks_crossed : nat32;
   lp_fee : nat;
 };
 // The argument of the first install.
@@ -374,6 +381,20 @@ type Limits = record {
   max_in_flight_per_caller : nat32;
   settle_interval_seconds : nat32;
 };
+// A change of limits: each field that is set replaces the current value.
+type LimitsUpdate = record {
+  max_quote_routes : opt nat32;
+  ledger_call_timeout_seconds : opt nat32;
+  settle_batch : opt nat32;
+  max_quote_steps : opt nat32;
+  max_page_size : opt nat32;
+  max_in_flight_total : opt nat32;
+  max_events_per_page : opt nat32;
+  max_swap_steps : opt nat32;
+  max_open_transfers_per_token : opt nat32;
+  max_in_flight_per_caller : opt nat32;
+  settle_interval_seconds : opt nat32;
+};
 type LiquidityAddedRecord = record {
   minimums : Minimums;
   opened : bool;
@@ -388,11 +409,11 @@ type LiquidityAddedRecord = record {
   tick_lower : int32;
   liquidity_added : nat;
   liquidity_after : nat;
+  // The wallet deposits that paid, credited by this event; none for a DEX balance source.
+  deposits : vec DepositReceiptRecord;
   tick_upper : int32;
   position : nat64;
   returned : vec DeliveryRecord;
-  // The wallet deposits that paid, credited by this event; none for a DEX balance source.
-  deposits : vec DepositReceiptRecord;
 };
 type LiquidityRemovedRecord = record {
   closed : bool;
@@ -422,8 +443,6 @@ type OpenTransferStatus = variant {
 };
 // Who changed the pause switches.
 type PauseBy = variant {
-  // The DEX itself, because this withdrawal was refused for lack of funds.
-  Dex : record { transfer : nat64 };
   Sns;
   // The event's caller is the guardian key.
   Guardian;
@@ -448,6 +467,8 @@ type PauseSwitch = variant {
   // Also covers `collect_fees`.
   RemoveLiquidity;
 };
+// What a guardian key can pause.
+type PauseTarget = variant { Token : principal; Switch : PauseSwitch };
 // The identity of a pool. `token0` must sort before `token1` (principal order); the canister
 // refuses unsorted keys instead of sorting them, because amount0 and amount1 would swap
 // meaning.
@@ -468,9 +489,44 @@ type RefundReasonRecord = variant {
   LateSettle : record { block_index : nat; duplicate : bool; transfer : nat64 };
 };
 type Result = variant { Ok : DepositOk; Err : DepositError };
-type Result_1 = variant { Ok : WithdrawOk; Err : WithdrawError };
+type Result_1 = variant { Ok : PauseState; Err : GuardianError };
+type Result_2 = variant { Ok : text; Err : text };
+type Result_3 = variant { Ok : WithdrawOk; Err : WithdrawError };
 // Why a transfer was sent once more with a new time.
 type RetryReasonRecord = variant { CreatedInFuture; TooOld };
+// Actions of the safety vote.
+type SafetyAction = variant {
+  // Zero to three keys.
+  SetGuardians : record { guardians : vec principal };
+  SetTokenPaused : record { ledger : principal; paused : bool };
+  // Each switch that is set changes; the others stay as they are.
+  SetPaused : record {
+    add_liquidity : opt bool;
+    remove_liquidity : opt bool;
+    swaps : opt bool;
+    withdrawals : opt bool;
+    deposits : opt bool;
+  };
+};
+// Actions of the normal settings vote.
+type SettingsAction = variant {
+  // Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
+  // symbol has at most 32 bytes and no control or format character, no line or paragraph
+  // separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
+  ApproveToken : record {
+    fee : nat;
+    decimals : nat8;
+    ledger : principal;
+    ledger_kind : LedgerKind;
+    symbol : text;
+  };
+  // 0 turns the protocol fee off; 4 to 10 takes 1/divisor of every swap fee.
+  SetProtocolFee : record { divisor : nat8 };
+  // Reads the token's fee from its ledger again and stores it.
+  RefreshTokenFee : record { ledger : principal };
+  AddFeeTier : FeeTier;
+  SetLimits : LimitsUpdate;
+};
 // Where an operation's input came from; the account is in the event.
 type SourceKind = variant { DexBalance; Wallet };
 type SwapMode = variant { ExactOutput; ExactInput };
@@ -481,14 +537,14 @@ type SwappedRecord = record {
   hops : vec HopRecord;
   mode : SwapMode;
   leftover : opt DeliveryRecord;
+  // The wallet deposit that paid, credited by this event; none for a DEX balance source.
+  deposit : opt DepositReceiptRecord;
   // The minimum out for exact input, the maximum in for exact output.
   amount_limit : nat;
   amount_out : nat;
   delivery : DeliveryRecord;
   amount_in : nat;
   token_out : principal;
-  // The wallet deposit that paid, credited by this event; none for a DEX balance source.
-  deposit : opt DepositReceiptRecord;
 };
 // One initialized tick of a pool.
 type TickView = record {
@@ -497,6 +553,13 @@ type TickView = record {
   liquidity_net : int;
   fee_growth_outside0_x128 : nat;
   fee_growth_outside1_x128 : nat;
+};
+// Who stored a token's fee read again from its ledger.
+type TokenFeeBy = variant {
+  // The DEX, after a withdrawal of the token was refused with BadFee.
+  Dex;
+  // An SNS proposal: RefreshTokenFee, or the unpause of the token.
+  Sns;
 };
 // Who paused or resumed a token.
 type TokenPauseBy = variant {
@@ -515,6 +578,8 @@ type TokenView = record {
   ledger_module_hash : opt blob;
   minting_account : opt Account;
   approved_event : nat64;
+  // Who paused the token, while it is paused: a vote, a guardian key or the DEX itself.
+  paused_by : opt TokenPauseBy;
   // Protocol fees of this token held for the SNS.
   protocol_fees : nat;
   // As read at approval.
@@ -602,6 +667,16 @@ type TransferView = record {
   amount : nat;
   purpose : TransferPurpose;
 };
+// Actions of the treasury vote.
+type TreasuryAction = variant {
+  // `amount` lands at `to`; the token's protocol fees pay `amount` plus the ledger fee. A
+  // missing amount takes all of the token's protocol fees, so what lands is that less the fee.
+  CollectProtocolFees : record {
+    to : Account;
+    token : principal;
+    amount : opt nat;
+  };
+};
 // The argument of every upgrade.
 type UpgradeArgs = record {
   // The outcome of Stuck transfers, as voters checked them on the ledger. At most 100.
@@ -674,6 +749,24 @@ service : (Args) -> {
   get_tokens : (GetTokensArgs) -> (vec TokenView) query;
   get_transfer : (nat64) -> (opt TransferView) query;
   get_transfers : (GetTransfersArgs) -> (vec TransferView) query;
+  // A guardian key pauses switches or tokens. It can never unpause or do anything else.
+  guardian_pause : (vec PauseTarget) -> (Result_1);
+  // SNS governance only: runs an adopted safety proposal. A refused check rejects the call
+  // before anything is written, so the proposal shows as failed.
+  safety_actions : (vec SafetyAction) -> ();
+  // SNS governance only: runs an adopted settings proposal. A refused check rejects the call
+  // before anything is written, so the proposal shows as failed.
+  settings_actions : (vec SettingsAction) -> ();
+  // SNS governance only: runs an adopted treasury proposal. A refused check rejects the call
+  // before anything is written, so the proposal shows as failed. Once committed, the
+  // withdrawals are sent; one the ledger refuses goes back into the protocol fees.
+  treasury_actions : (vec TreasuryAction) -> ();
+  // SNS governance only: checks a safety proposal and returns the text voters read.
+  validate_safety_actions : (vec SafetyAction) -> (Result_2);
+  // SNS governance only: checks a settings proposal and returns the text voters read.
+  validate_settings_actions : (vec SettingsAction) -> (Result_2);
+  // SNS governance only: checks a treasury proposal and returns the text voters read.
+  validate_treasury_actions : (vec TreasuryAction) -> (Result_2);
   // The recipient receives exactly `amount`; your DEX balance pays `amount` plus the ledger fee.
-  withdraw : (WithdrawArgs) -> (Result_1);
+  withdraw : (WithdrawArgs) -> (Result_3);
 }
