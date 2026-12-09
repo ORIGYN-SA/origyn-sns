@@ -3,6 +3,8 @@ use crate::client::gldt_swap::{
     get_bridge_transfer_out,
 };
 use crate::client::icrc1_icrc2_token::{icrc1_balance_of, icrc2_approve};
+use crate::client::pocket::execute_query;
+use crate::gldt_swap_suite::bridge::outcalls::MockEvm;
 use crate::gldt_swap_suite::bridge::outcalls::{
     node_error, requested_burn_ids, rpc_method, serve_outcalls,
 };
@@ -11,7 +13,11 @@ use crate::gldt_swap_suite::bridge::setup::{
     lose_next_ledger_reply, setup_bridge_env, start_all_chains, wait_for_signers, BridgeEnv,
     BridgeEnvBuilder, LedgerCall, FAKE_BASE_TOKEN,
 };
+use crate::gldt_swap_suite::bridge::setup::{FAKE_ETHEREUM_TOKEN, FIRST_HEAD};
+use crate::wasms::GLDT_SWAP_2_1_2;
 use candid::{encode_one, Nat, Principal};
+use candid::{CandidType, Deserialize};
+use gldt_swap_common::bridge::WindowStatus;
 use gldt_swap_common::bridge::{
     BridgePauseArgs, BridgeToEvmArgs, BridgeUpgrade, ChainReset, ChainStatus, EvmChain,
     GetBridgeEvmSignersResponse, InboundStatus, OutboundStatus,
@@ -247,12 +253,12 @@ fn tick_until(env: &BridgeEnv, what: &str, done: impl Fn() -> bool) {
     panic!("{what} did not happen within 50 rounds");
 }
 
-/// An upgrade loses no work. gldt_swap is upgraded with a scrape window half
-/// saved, a mint and a burn whose answers were lost after the ledger ran them. Afterwards the
-/// window goes on from the saved burn id, and both retries, with the same memo and
+/// An upgrade loses no work. gldt_swap is upgraded with the burns of a scrape half saved, and
+/// a mint and a burn whose answers were lost after the ledger ran them. Afterwards the scrape
+/// goes on from the saved burn id, and both retries, with the same memo and
 /// `created_at_time`, settle as `Duplicate` at the first call's block. Nothing moves twice.
 #[test]
-fn upgrade_mid_window_and_with_unknowns_resumes() {
+fn upgrade_mid_batches_and_with_unknowns_resumes() {
     // Base asks for 2 burn ids per log call, so its 4 burns take two batches
     let mut base_config = chain_config(EvmChain::Base);
     base_config.log_batch_size = 2;
@@ -263,6 +269,11 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     let gldt_swap = env.gldt_swap_canister_id;
     let ledger = env.gldt_ledger_canister_id;
     let user = env.user;
+    // the cursor moves past the start block, so the upgrade's move back shows
+    env.evm.advance(50);
+    env.pic.advance_time(Duration::from_secs(180));
+    serve_outcalls(&env.pic, |r| env.evm.answer(r));
+    assert!(base(&env).last_scraped_block >= base(&env).start_block.unwrap() + 12);
 
     // 10 GLDT go out to Base and are claimed there, so burns back can be minted
     bridge_out(
@@ -283,9 +294,10 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     env.evm.advance(20);
     let balance_start = balance(&env);
 
-    // 1. The window opens and its first batch, burns 0 and 1, is saved. The second batch
-    //    fails, so the window stays open at burn 2. The saved burns start the processor:
-    //    the mint of burn 0 runs on the ledger, and gldt_swap loses the answer.
+    // 1. The first batch, burns 0 and 1, is saved. The second batch fails, so the cursor stays
+    //    and the next scrape goes on at burn 2. The saved burns start the processor: the mint
+    //    of burn 0 runs on the ledger, and gldt_swap loses the answer.
+    let cursor_before = base(&env).last_scraped_block;
     lose_next_ledger_reply(&env, LedgerCall::Mint);
     env.pic.advance_time(Duration::from_secs(180));
     serve_outcalls(&env.pic, |r| {
@@ -297,8 +309,8 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     });
     let mid = base(&env);
     assert_eq!(mid.next_burn_id, 2);
-    let window = mid.window.clone().expect("the window is still open");
-    assert_eq!(window.end_burn_id, 4);
+    assert_eq!(mid.window, None);
+    assert_eq!(mid.last_scraped_block, cursor_before);
     assert_eq!(mid.failed_ticks, 1);
 
     let mint_block = ledger_log_length(&env.pic, ledger) - 1;
@@ -367,7 +379,10 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     env.tick_n(5);
     assert!(env.pic.get_canister_http().is_empty());
     env.upgrade_gldt_swap(None).expect("upgrade");
-    assert_eq!(base(&env).window, Some(window.clone()));
+    // every upgrade moves the cursor back the confirmations, and keeps the next burn id
+    let upgraded = base(&env);
+    assert_eq!(upgraded.last_scraped_block, cursor_before - 12);
+    assert_eq!(upgraded.next_burn_id, 2);
     assert_eq!(inbound_status(&env, 0), InboundStatus::MintUnknown);
     assert_eq!(outbound_status(&env, out.id), OutboundStatus::BurnUnknown);
 
@@ -391,7 +406,9 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     assert_eq!(voucher.icp_burn_index, burn_block);
     assert_eq!(voucher.amount, Nat::from(ONE));
 
-    // 5. The next Base tick continues the saved window from burn 2 and closes it
+    // 5. The chain moves past the 6 blocks step 1's failure added to the margin, and the next
+    //    Base tick goes on from burn 2
+    env.evm.advance(20);
     let asked = RefCell::new(Vec::new());
     env.pic.advance_time(Duration::from_secs(180));
     serve_outcalls(&env.pic, |r| {
@@ -404,14 +421,13 @@ fn upgrade_mid_window_and_with_unknowns_resumes() {
     assert!(!asked.is_empty());
     assert!(asked.iter().all(|ids| ids == &vec![2, 3]), "{asked:?}");
     let after = base(&env);
-    assert_eq!(after.next_burn_id, 4);
+    assert_eq!(after.next_burn_id, 4, "{after:?}");
     assert_eq!(after.window, None);
-    assert_eq!(after.last_scraped_block, window.to_block);
     assert_eq!(after.failed_ticks, 0);
-    assert_eq!(
-        after.supply.map(|s| (s.block, s.total_supply)),
-        Some((window.to_block, Nat::from(6 * ONE)))
-    );
+    let supply = after.supply.expect("a supply reading");
+    assert_eq!(supply.total_supply, Nat::from(6 * ONE));
+    assert_eq!(after.last_scraped_block, supply.block - 12);
+    assert!(after.last_scraped_block > cursor_before);
 
     // 6. The other three burns are minted once each
     env.pic.advance_time(Duration::from_secs(61));
@@ -467,10 +483,10 @@ fn upgrade_replaces_the_authorized_principals() {
     pause_as(env.sns_governance).expect("SNS governance is now authorized");
 }
 
-/// An upgrade's `skip_to_head` brings a chain that fell far behind to the confirmed head in one
-/// scrape when there was no burn, once. A chain not in the list goes on by windows.
+/// A chain far behind with no new burn catches up in one scrape, with one call: `skip_to_head`
+/// is no longer needed, and an upgrade that still names it is accepted and changes nothing.
 #[test]
-fn skip_to_head_catches_a_chain_up_in_one_scrape() {
+fn a_chain_far_behind_catches_up_in_one_scrape() {
     let mut env = setup_bridge_env();
     start_all_chains(&mut env);
     let ethereum = |env: &BridgeEnv| {
@@ -480,9 +496,8 @@ fn skip_to_head_catches_a_chain_up_in_one_scrape() {
             .find(|c| c.chain == EvmChain::Ethereum)
             .unwrap()
     };
-    let eth_before = ethereum(&env).last_scraped_block;
 
-    // ten windows of 500 blocks behind
+    // ten logs calls' worth of blocks behind
     env.evm.advance(5_000);
     env.upgrade_gldt_swap(Some(BridgeUpgrade {
         config: None,
@@ -494,18 +509,178 @@ fn skip_to_head_catches_a_chain_up_in_one_scrape() {
 
     // after an upgrade Ethereum scrapes every 180 s; Base's interval starts once its 90 s
     // offset has passed, so its first scrape is 180 s after that
+    let calls = RefCell::new(Vec::new());
+    let serve = |env: &BridgeEnv| {
+        serve_outcalls(&env.pic, |r| {
+            calls.borrow_mut().push(rpc_method(r).to_string());
+            env.evm.answer(r)
+        })
+    };
+    env.pic.advance_time(Duration::from_secs(90));
+    serve(&env);
+    env.pic.advance_time(Duration::from_secs(180));
+    serve(&env);
+    // Base reads 6 blocks below the head, Ethereum 2; both move to 12 below that
+    assert_eq!(base(&env).last_scraped_block, env.evm.head - 6 - 12);
+    assert_eq!(base(&env).failed_ticks, 0);
+    assert_eq!(ethereum(&env).last_scraped_block, env.evm.head - 2 - 12);
+    // one EVM RPC call a scrape besides the head, which asks both providers
+    let calls = calls.into_inner();
+    assert!(
+        calls
+            .iter()
+            .all(|m| m == "eth_call" || m == "eth_blockNumber"),
+        "{calls:?}"
+    );
+    let eth_calls = calls.iter().filter(|m| *m == "eth_call").count();
+    let heads = calls.iter().filter(|m| *m == "eth_blockNumber").count();
+    assert_eq!(heads, 2, "{calls:?}");
+    assert_eq!(eth_calls, 2 * heads, "{calls:?}");
+}
+
+/// The fields of 2.1.2's `get_bridge_status` read here: 2.1.2 does not send every field of
+/// the current type.
+#[derive(CandidType, Deserialize)]
+struct StatusOf212 {
+    chains: Vec<ChainOf212>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+struct ChainOf212 {
+    chain: EvmChain,
+    start_block: Option<u64>,
+    last_scraped_block: u64,
+    next_burn_id: u64,
+    window: Option<WindowStatus>,
+}
+
+fn chains_on_2_1_2(env: &BridgeEnv) -> Vec<ChainOf212> {
+    let status: StatusOf212 = execute_query(
+        &env.pic,
+        env.controller,
+        env.gldt_swap_canister_id,
+        "get_bridge_status",
+        &(),
+    );
+    status.chains
+}
+
+fn base_on_2_1_2(env: &BridgeEnv) -> ChainOf212 {
+    chains_on_2_1_2(env)
+        .into_iter()
+        .find(|c| c.chain == EvmChain::Base)
+        .unwrap()
+}
+
+/// [start_all_chains] for gldt_swap 2.1.2.
+fn start_chains_on_2_1_2(env: &mut BridgeEnv) {
+    let (claims, admin) = wait_for_signers(env);
+    env.evm = MockEvm::new(
+        FIRST_HEAD,
+        &claims,
+        &admin,
+        &[FAKE_ETHEREUM_TOKEN, FAKE_BASE_TOKEN],
+    );
+    for _ in 0..5 {
+        serve_outcalls(&env.pic, |r| env.evm.answer(r));
+        if chains_on_2_1_2(env).iter().all(|c| c.start_block.is_some()) {
+            env.pic.advance_time(Duration::from_secs(90));
+            serve_outcalls(&env.pic, |r| env.evm.answer(r));
+            return;
+        }
+        env.pic.advance_time(Duration::from_secs(180));
+    }
+    panic!("2.1.2 did not start the chains");
+}
+
+/// The upgrade from 2.1.2, which reads burns by windows, with a window half saved: 2.1.2 saved
+/// burns 0 and 1 of 4, and its next batch failed. The new code drops the window and goes on
+/// from burn 2, so every burn is minted once.
+#[test]
+fn upgrade_from_2_1_2_mid_window_mints_each_burn_once() {
+    let mut base_config = chain_config(EvmChain::Base);
+    base_config.log_batch_size = 2;
+    let mut env = BridgeEnvBuilder::new()
+        .with_chains(vec![chain_config(EvmChain::Ethereum), base_config])
+        .with_gldt_swap_wasm(GLDT_SWAP_2_1_2.clone())
+        .build();
+    start_chains_on_2_1_2(&mut env);
+    let gldt_swap = env.gldt_swap_canister_id;
+    let user = env.user;
+    // the cursor moves past the start block, so the upgrade's move back shows
+    env.evm.advance(50);
+    env.pic.advance_time(Duration::from_secs(180));
+    serve_outcalls(&env.pic, |r| env.evm.answer(r));
+    let started = base_on_2_1_2(&env);
+    assert!(started.last_scraped_block >= started.start_block.unwrap() + 12);
+    bridge_out(
+        &env.pic,
+        env.gldt_ledger_canister_id,
+        gldt_swap,
+        user,
+        EvmChain::Base,
+        (10 * ONE) as u64,
+    );
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply = 10 * ONE;
+    env.evm.advance(1);
+    for _ in 0..4 {
+        env.evm.burn(FAKE_BASE_TOKEN, user, ONE);
+    }
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply = 6 * ONE;
+    env.evm.advance(20);
+    let balance_start = balance(&env);
+
+    env.pic.advance_time(Duration::from_secs(180));
+    serve_outcalls(&env.pic, |r| {
+        if rpc_method(r) == "eth_getLogs" && requested_burn_ids(r).contains(&2) {
+            node_error(r, "request timed out")
+        } else {
+            env.evm.answer(r)
+        }
+    });
+    let mid = base_on_2_1_2(&env);
+    assert_eq!(mid.next_burn_id, 2);
+    assert_eq!(mid.window.as_ref().map(|w| w.end_burn_id), Some(4));
+
+    env.tick_n(5);
+    assert!(env.pic.get_canister_http().is_empty());
+    env.upgrade_gldt_swap(None).expect("upgrade from 2.1.2");
+    let upgraded = base(&env);
+    assert_eq!(upgraded.window, None);
+    assert_eq!(upgraded.next_burn_id, 2);
+    assert_eq!(upgraded.last_scraped_block, mid.last_scraped_block - 12);
+    assert_eq!(upgraded.stopped, None);
+
+    let asked = RefCell::new(Vec::new());
     env.pic.advance_time(Duration::from_secs(90));
     serve_outcalls(&env.pic, |r| env.evm.answer(r));
     env.pic.advance_time(Duration::from_secs(180));
-    serve_outcalls(&env.pic, |r| env.evm.answer(r));
-    let confirmed_head = env.evm.head - 12;
-    assert_eq!(base(&env).last_scraped_block, confirmed_head);
-    assert!(base(&env).failed_ticks == 0);
-    assert_eq!(ethereum(&env).last_scraped_block, eth_before + 500);
+    serve_outcalls(&env.pic, |r| {
+        if rpc_method(r) == "eth_getLogs" {
+            asked.borrow_mut().push(requested_burn_ids(r));
+        }
+        env.evm.answer(r)
+    });
+    let asked = asked.into_inner();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|ids| ids == &vec![2, 3]), "{asked:?}");
+    let after = base(&env);
+    assert_eq!(after.next_burn_id, 4);
+    assert_eq!(after.failed_ticks, 0, "{:?}", after.last_error);
+    assert_eq!(
+        after.supply.map(|s| s.total_supply),
+        Some(Nat::from(6 * ONE))
+    );
 
-    // once: the next Base scrape reads a capped window again
-    env.evm.advance(5_000);
-    env.pic.advance_time(Duration::from_secs(180));
-    serve_outcalls(&env.pic, |r| env.evm.answer(r));
-    assert_eq!(base(&env).last_scraped_block, confirmed_head + 500);
+    env.pic.advance_time(Duration::from_secs(61));
+    tick_until(&env, "the last mint", || {
+        matches!(inbound_status(&env, 3), InboundStatus::Minted { .. })
+    });
+    for burn_id in 0..4 {
+        assert!(
+            matches!(inbound_status(&env, burn_id), InboundStatus::Minted { .. }),
+            "burn {burn_id}"
+        );
+    }
+    assert_eq!(balance(&env), balance_start + 4 * ONE);
 }

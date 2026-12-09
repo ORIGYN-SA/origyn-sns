@@ -71,9 +71,14 @@ pub struct ChainState {
     pub cursor_moved_at: Option<u64>,
     /// A stale cursor alert was raised since the cursor last moved.
     pub stale_alerted: bool,
-    /// Set by an upgrade's `skip_to_head`: the next window opens at the confirmed head, past
-    /// `max_window_blocks`, if the token shows no burn since the cursor. Cleared by that tick.
+    /// Set by an upgrade's `skip_to_head` up to 2.1.2. A scrape with no new burn moves the
+    /// cursor to the confirmed head anyway now, so the flag is cleared and unused.
     pub skip_to_head: bool,
+    /// Blocks added to the scrape margin after calls that asked too close to the newest block
+    /// failed (`scraper::raise_lag`).
+    pub lag_blocks: u64,
+    /// When `lag_blocks` was last raised or halved.
+    pub lag_raised_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]

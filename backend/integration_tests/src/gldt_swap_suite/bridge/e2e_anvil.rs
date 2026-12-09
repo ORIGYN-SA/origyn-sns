@@ -33,6 +33,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+/// The runtime code of Multicall3 on Ethereum and Base, from `cast code`.
+const MULTICALL3_RUNTIME: &str = include_str!("multicall3_runtime.hex");
+
 /// Anvil's public account 0, which deploys.
 const DEPLOYER: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 /// Anvil's public account 1, which claims the voucher and burns back to ICP.
@@ -68,13 +71,12 @@ impl Anvil {
         let anvil = Anvil { child, port };
         for _ in 0..100 {
             if anvil.post(&json_rpc_body("eth_chainId", json!([]))).is_ok() {
-                // anvil has no Multicall3: gldt_swap only calls its getBlockNumber(), so a
-                // contract that returns block.number to any call stands in for it
-                // (NUMBER PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN)
+                // anvil has no Multicall3: put the runtime code of Ethereum's and Base's
+                // (code hash 0xd5c15df6...0891) at its address
                 anvil
                     .post(&json_rpc_body(
                         "anvil_setCode",
-                        json!([MULTICALL3, "0x4360005260206000f3"]),
+                        json!([MULTICALL3, MULTICALL3_RUNTIME.trim()]),
                     ))
                     .expect("anvil_setCode");
                 return anvil;

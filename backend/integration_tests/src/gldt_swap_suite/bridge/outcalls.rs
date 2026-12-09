@@ -12,8 +12,14 @@ use pocket_ic::PocketIc;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Multicall3, whose `getBlockNumber()` gldt_swap calls to check that a block exists.
+/// Multicall3, whose `tryBlockAndAggregate` gldt_swap calls to read `bridgeInfo()` with the
+/// number of the block it ran in.
 pub const MULTICALL3: &str = "0xca11bde05977b3631167028862be2a173976ca11";
+
+/// `tryBlockAndAggregate(bool,(address,bytes)[])`.
+const TRY_BLOCK_AND_AGGREGATE: &str = "399542e9";
+/// `bridgeInfo()`.
+const BRIDGE_INFO: &str = "da95e659";
 
 /// `serve_outcalls` stops after this many rounds without a pending outcall.
 const IDLE_ROUNDS: usize = 10;
@@ -120,6 +126,9 @@ pub struct MockEvm {
     /// A call at a block after `chain_head` runs in `chain_head` instead of failing, as no node
     /// tested does.
     pub clamps_future_blocks: bool,
+    /// `eth_getLogs` misses the burns in the newest this many blocks, as a log index behind its
+    /// node's newest blocks does.
+    pub logs_lag_blocks: u64,
     /// The canister's addresses, set as each token's `icpSigner` and `adminSigner`.
     pub claims: String,
     pub admin: String,
@@ -134,6 +143,7 @@ impl MockEvm {
             head,
             chain_head: head,
             clamps_future_blocks: false,
+            logs_lag_blocks: 0,
             claims: claims.to_string(),
             admin: admin.to_string(),
             tokens: tokens
@@ -186,26 +196,23 @@ impl MockEvm {
                     block = self.chain_head;
                 }
                 let to = params[0]["to"].as_str().unwrap().to_lowercase();
+                let input = params[0]["input"]
+                    .as_str()
+                    .or_else(|| params[0]["data"].as_str())
+                    .unwrap_or("0x")
+                    .trim_start_matches("0x")
+                    .to_lowercase();
                 if to == MULTICALL3 {
-                    return rpc_result(id, json!(format!("0x{}", word(block as u128))));
+                    let (target, inner) = one_inner_call(&input);
+                    let inner_return = if inner.starts_with(BRIDGE_INFO) {
+                        self.bridge_info_at(&target, block).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    return rpc_result(id, json!(block_and_one_result(block, &inner_return)));
                 }
-                match self.tokens.get(&to) {
-                    // as at `block`: the burns of later blocks are not made yet
-                    Some(token) => {
-                        let later = token.burns.iter().filter(|b| b.block > block);
-                        let (count, amount) =
-                            later.fold((0u64, 0u128), |(n, a), b| (n + 1, a + b.amount));
-                        rpc_result(
-                            id,
-                            json!(bridge_info(
-                                token.next_burn_id.saturating_sub(count),
-                                token.total_supply + amount,
-                                &to,
-                                &self.admin,
-                                &self.claims
-                            )),
-                        )
-                    }
+                match self.bridge_info_at(&to, block) {
+                    Some(info) => rpc_result(id, json!(format!("0x{info}"))),
                     // no contract at this address
                     None => rpc_result(id, json!("0x")),
                 }
@@ -229,6 +236,7 @@ impl MockEvm {
                             .burns
                             .iter()
                             .filter(|b| ids.contains(&b.burn_id) && (from..=to).contains(&b.block))
+                            .filter(|b| b.block + self.logs_lag_blocks <= self.chain_head)
                             .map(|b| log_json(&address, b))
                             .collect()
                     })
@@ -238,6 +246,63 @@ impl MockEvm {
             other => panic!("unexpected JSON-RPC request {other:?}: {body}"),
         }
     }
+}
+
+impl MockEvm {
+    /// `bridgeInfo()` of `token` as at `block`, as hex without `0x`: the burns of later blocks
+    /// are not made yet, so they count neither as burns nor as burned supply.
+    fn bridge_info_at(&self, token: &str, block: u64) -> Option<String> {
+        let token_state = self.tokens.get(token)?;
+        let later = token_state.burns.iter().filter(|b| b.block > block);
+        let (count, amount) = later.fold((0u64, 0u128), |(n, a), b| (n + 1, a + b.amount));
+        let info = bridge_info(
+            token_state.next_burn_id.saturating_sub(count),
+            token_state.total_supply + amount,
+            token,
+            &self.admin,
+            &self.claims,
+        );
+        Some(info.trim_start_matches("0x").to_string())
+    }
+}
+
+/// The target and calldata of the one call in `tryBlockAndAggregate(bool, (address,bytes)[])`
+/// calldata, as hex without `0x`, following the ABI offsets.
+fn one_inner_call(input: &str) -> (String, String) {
+    assert!(
+        input.starts_with(TRY_BLOCK_AND_AGGREGATE),
+        "unexpected Multicall3 call {input}"
+    );
+    let args = &input[8..];
+    let word = |at: usize| &args[at * 64..(at + 1) * 64];
+    let number = |at: usize| usize::from_str_radix(word(at), 16).unwrap();
+    let array = number(1) / 32;
+    assert_eq!(number(array), 1, "one inner call");
+    let tuple = array + 1 + number(array + 1) / 32;
+    let target = format!("0x{}", &word(tuple)[24..]);
+    let bytes = tuple + number(tuple + 1) / 32;
+    let len = number(bytes);
+    let start = (bytes + 1) * 64;
+    (target, args[start..start + 2 * len].to_string())
+}
+
+/// `tryBlockAndAggregate`'s answer: `block`, a zero block hash (the EVM's `blockhash` of the
+/// current block), and one successful result returning `inner` (hex without `0x`).
+fn block_and_one_result(block: u64, inner: &str) -> String {
+    let len = inner.len() / 2;
+    let padded = format!("{inner:0<width$}", width = len.div_ceil(32) * 64);
+    format!(
+        "0x{}{}{}{}{}{}{}{}{}",
+        word(block as u128),
+        word(0),
+        word(0x60),
+        word(1),
+        word(0x20),
+        word(1),
+        word(0x40),
+        word(len as u128),
+        padded
+    )
 }
 
 fn quantity(n: u64) -> String {

@@ -147,15 +147,6 @@ fn validate_chain(chain: &ChainConfig) -> Result<(), String> {
             chain.max_window_blocks
         ));
     }
-    // a window with burns searches for logs from `confirmations` blocks below the cursor and
-    // spans `max_window_blocks` at most (scraper::burn_window_end): it must still move on at
-    // least `confirmations` blocks
-    if chain.confirmations.saturating_mul(2) > chain.max_window_blocks {
-        return Err(format!(
-            "max_window_blocks {} is below twice the {} confirmations",
-            chain.max_window_blocks, chain.confirmations
-        ));
-    }
     if chain.log_batch_size == 0 || chain.log_batch_size > MAX_LOG_BATCH_SIZE {
         return Err(format!(
             "log_batch_size {} is not in 1..={MAX_LOG_BATCH_SIZE}",
@@ -171,13 +162,12 @@ fn validate_chain(chain: &ChainConfig) -> Result<(), String> {
 ///   is new gets a fresh `ChainState`; the state of earlier deployments is kept.
 /// - A new `ecdsa_key_name` drops both loaded signers, so they are reloaded from the new key.
 /// - Each `ChainReset` applies to the chain's current deployment, only if that chain is
-///   stopped, or has an open window that failed at least [FAILED_TICKS_ALERT] ticks in a row
-///   (a window that can never pass its checks never stops by itself). It sets the cursor and
-///   clears the open window, the stop reason and the failed ticks. A chain stopped at its first
-///   tick has no start block, so it runs the first tick again.
-/// - Each chain in `skip_to_head` must be open (it has a start block). Its next window opens
-///   at the confirmed head, once, if the token shows no burn since the cursor (see
-///   `scraper::tick`).
+///   stopped, or failed at least [FAILED_TICKS_ALERT] scrapes in a row (logs that can never
+///   pass their checks never stop the chain by themselves). It sets the cursor and clears the
+///   stop reason and the failed scrapes. A chain stopped at its first tick has no start block,
+///   so it runs the first tick again.
+/// - Each chain in `skip_to_head` must be open (it has a start block). Nothing else happens:
+///   after 2.1.2 every scrape with no new burn moves the cursor to the confirmed head.
 pub fn apply_bridge_upgrade(state: &mut BridgeState, up: BridgeUpgrade) -> Result<(), String> {
     let mut next = state.clone();
 
@@ -209,11 +199,11 @@ pub fn apply_bridge_upgrade(state: &mut BridgeState, up: BridgeUpgrade) -> Resul
         let chain = next
             .chain_state_mut(reset.chain)
             .ok_or_else(|| format!("chain reset: {:?} is not configured", reset.chain))?;
-        let stuck_window = chain.window.is_some() && chain.failed_ticks >= FAILED_TICKS_ALERT;
-        if chain.stopped.is_none() && !stuck_window {
+        let stuck = chain.failed_ticks >= FAILED_TICKS_ALERT;
+        if chain.stopped.is_none() && !stuck {
             return Err(format!(
-                "chain reset: {:?} is not stopped and has no open window that failed \
-                 {FAILED_TICKS_ALERT} ticks in a row; only such a chain can be reset",
+                "chain reset: {:?} is not stopped and did not fail {FAILED_TICKS_ALERT} scrapes \
+                 in a row; only such a chain can be reset",
                 reset.chain
             ));
         }
@@ -236,7 +226,7 @@ pub fn apply_bridge_upgrade(state: &mut BridgeState, up: BridgeUpgrade) -> Resul
                 "skip to head: {chain:?} is not open yet, its first tick reads at the head anyway"
             ));
         }
-        state.skip_to_head = true;
+        state.skip_to_head = false;
     }
 
     *state = next;
@@ -315,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_to_head_marks_open_chains_only() {
+    fn skip_to_head_takes_open_chains_only_and_changes_nothing() {
         let skip = |chains: Vec<EvmChain>| BridgeUpgrade {
             config: None,
             chain_resets: vec![],
@@ -334,13 +324,9 @@ mod tests {
         assert!(err.contains("Ethereum is not open yet"), "{err}");
         assert_eq!(state, before);
 
+        // an open chain takes it, and nothing changes: scrapes skip to the head on their own
         apply_bridge_upgrade(&mut state, skip(vec![EvmChain::Base])).unwrap();
-        assert!(state.chain_state(EvmChain::Base).unwrap().skip_to_head);
-        assert!(!state.chain_state(EvmChain::Ethereum).unwrap().skip_to_head);
-
-        // no list leaves the flags alone
-        apply_bridge_upgrade(&mut state, upgrade(None, vec![])).unwrap();
-        assert!(state.chain_state(EvmChain::Base).unwrap().skip_to_head);
+        assert_eq!(state, before);
     }
 
     fn rejects(cfg: BridgeConfig, needle: &str) {
@@ -412,17 +398,6 @@ mod tests {
         let mut cfg = bridge_config();
         cfg.chains[0].max_window_blocks = 0;
         rejects(cfg, "max_window_blocks");
-
-        // a window with burns searches `confirmations` blocks below the cursor within the
-        // window cap: twice the confirmations must fit in it
-        let mut cfg = bridge_config();
-        cfg.chains[0].max_window_blocks = 500;
-        cfg.chains[0].confirmations = 251;
-        rejects(cfg, "max_window_blocks");
-        let mut cfg = bridge_config();
-        cfg.chains[0].max_window_blocks = 240;
-        cfg.chains[0].confirmations = 120;
-        assert_eq!(validate_config(&cfg), Ok(()));
 
         let mut cfg = bridge_config();
         cfg.chains[0].log_batch_size = 0;
@@ -660,10 +635,10 @@ mod tests {
         assert!(apply_bridge_upgrade(&mut state, upgrade(None, vec![reset])).is_err());
     }
 
-    /// A window that keeps failing its checks never stops by itself, so a reset reaches it
-    /// once it has failed FAILED_TICKS_ALERT ticks in a row.
+    /// Logs that keep failing their checks never stop the chain by themselves, so a reset
+    /// reaches it once it has failed FAILED_TICKS_ALERT scrapes in a row.
     #[test]
-    fn chain_reset_applies_to_open_window_that_keeps_failing() {
+    fn chain_reset_applies_to_a_chain_that_keeps_failing() {
         let mut state = configured_state();
         let base = state.deployment(EvmChain::Base).unwrap();
         {
@@ -679,27 +654,14 @@ mod tests {
             next_burn_id: 8,
         };
 
-        // failing ticks without an open window: refused
-        let before = state.clone();
-        assert!(apply_bridge_upgrade(&mut state, upgrade(None, vec![reset.clone()])).is_err());
-        assert_eq!(state, before);
-
-        // an open window one tick short of the alert: refused
-        {
-            let chain = state.chains.get_mut(&base).unwrap();
-            chain.window = Some(Window {
-                to_block: 2_400,
-                end_burn_id: 20,
-                total_supply: U256::from(5u8),
-            });
-            chain.failed_ticks = FAILED_TICKS_ALERT - 1;
-        }
+        // one scrape short of the alert: refused
+        state.chains.get_mut(&base).unwrap().failed_ticks = FAILED_TICKS_ALERT - 1;
         let before = state.clone();
         let err = apply_bridge_upgrade(&mut state, upgrade(None, vec![reset.clone()])).unwrap_err();
         assert!(err.contains("not stopped"), "{err}");
         assert_eq!(state, before);
 
-        // the window failed FAILED_TICKS_ALERT ticks in a row: the reset clears it
+        // FAILED_TICKS_ALERT failed scrapes in a row: the reset applies
         state.chains.get_mut(&base).unwrap().failed_ticks = FAILED_TICKS_ALERT;
         apply_bridge_upgrade(&mut state, upgrade(None, vec![reset])).unwrap();
         let chain = &state.chains[&base];

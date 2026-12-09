@@ -452,6 +452,7 @@ pub struct BridgeEnvBuilder {
     starts_now: bool,
     user_nfts: Option<usize>,
     unapproved_nfts: usize,
+    gldt_swap_wasm: Option<CanisterWasm>,
 }
 
 impl Default for BridgeEnvBuilder {
@@ -462,6 +463,7 @@ impl Default for BridgeEnvBuilder {
             starts_now: false,
             user_nfts: None,
             unapproved_nfts: 0,
+            gldt_swap_wasm: None,
         }
     }
 }
@@ -509,6 +511,13 @@ impl BridgeEnvBuilder {
     /// gldt_swap.
     pub fn with_unapproved_nfts(mut self, count: usize) -> Self {
         self.unapproved_nfts = count;
+        self
+    }
+
+    /// Installs `wasm`, such as an older release, instead of the wasm under test.
+    /// [BridgeEnv::upgrade_gldt_swap] still upgrades to the wasm under test.
+    pub fn with_gldt_swap_wasm(mut self, wasm: CanisterWasm) -> Self {
+        self.gldt_swap_wasm = Some(wasm);
         self
     }
 
@@ -611,7 +620,7 @@ impl BridgeEnvBuilder {
             controller,
             gldt_swap_canister_id,
             init_args,
-            GLDT_SWAP.clone(),
+            self.gldt_swap_wasm.unwrap_or_else(|| GLDT_SWAP.clone()),
         );
 
         BridgeEnv {

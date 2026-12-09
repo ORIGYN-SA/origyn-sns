@@ -91,12 +91,12 @@ thread_local! {
     static OUTBOUND_IN_FLIGHT: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// One bridge call per caller at a time, released on drop like [GuardNft].
 /// Whether a `bridge_to_evm` call is running: its burn may be in flight.
 pub fn bridge_calls_in_flight() -> bool {
     BRIDGE_CALLERS.with_borrow(|callers| !callers.is_empty())
 }
 
+/// One bridge call per caller at a time, released on drop like [GuardNft].
 #[must_use]
 pub struct BridgeCallerGuard {
     caller: Principal,

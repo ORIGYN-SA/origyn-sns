@@ -70,10 +70,10 @@ pub fn track_cursor(chain: &mut ChainState, before: (u64, u64), now: u64) {
     }
 }
 
-/// Alerts once when the cursor has not moved for [STALE_CURSOR_NANOS] although
-/// `confirmed_head`, a block the chain has confirmed, is past it, or while the cursor is past
-/// `confirmed_head`: the head endpoint lags, or a head reported too high moved the cursor
-/// over blocks the chain had not confirmed.
+/// Alerts once when the cursor has not moved for [STALE_CURSOR_NANOS]. A healthy chain moves it
+/// every scrape, so the head endpoint is stuck or lags, the margin grew, or the scrapes keep
+/// failing. `confirmed_head`, the block `confirmations` below the block a scrape reads, goes
+/// into the message.
 pub fn check_stale_cursor(state: &mut BridgeState, chain: EvmChain, confirmed_head: u64, now: u64) {
     let Some(c) = state.chain_state_mut(chain) else {
         return;
@@ -81,8 +81,7 @@ pub fn check_stale_cursor(state: &mut BridgeState, chain: EvmChain, confirmed_he
     let Some(moved_at) = c.cursor_moved_at else {
         return;
     };
-    let stale = confirmed_head != c.last_scraped_block
-        && now.saturating_sub(moved_at) >= STALE_CURSOR_NANOS;
+    let stale = now.saturating_sub(moved_at) >= STALE_CURSOR_NANOS;
     if !stale || c.stale_alerted {
         return;
     }
@@ -242,8 +241,6 @@ mod tests {
 
         // under 30 minutes
         check_stale_cursor(&mut state, EvmChain::Base, 900, 29 * MIN);
-        // 30 minutes, but the confirmed head is not past the cursor
-        check_stale_cursor(&mut state, EvmChain::Base, 500, 31 * MIN);
         assert!(state.alerts.is_empty());
 
         // 30 minutes and the head moved past the cursor
@@ -292,6 +289,23 @@ mod tests {
             "{}",
             alert.message
         );
+    }
+
+    /// A head endpoint stuck on an old block reports the cursor's block as the confirmed head
+    /// every scrape, and no scrape fails: the stale cursor alert is the one that tells.
+    #[test]
+    fn stale_cursor_alerts_after_30_minutes_with_the_head_stuck_at_the_cursor() {
+        let mut state = configured_state();
+        {
+            let c = state.chain_state_mut(EvmChain::Base).unwrap();
+            let before = (c.last_scraped_block, c.next_burn_id);
+            c.last_scraped_block = 500;
+            track_cursor(c, before, 0);
+        }
+        check_stale_cursor(&mut state, EvmChain::Base, 500, 29 * MIN);
+        assert!(state.alerts.is_empty());
+        check_stale_cursor(&mut state, EvmChain::Base, 500, 30 * MIN);
+        assert_eq!(state.alerts.len(), 1);
     }
 
     #[test]

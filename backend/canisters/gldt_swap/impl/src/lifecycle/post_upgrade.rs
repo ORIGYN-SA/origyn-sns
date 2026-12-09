@@ -1,5 +1,6 @@
 use super::init_canister;
 use crate::bridge::config::apply_bridge_upgrade;
+use crate::bridge::scraper::after_upgrade;
 use crate::model::settlement::migrate_legacy_swaps;
 use crate::state::replace_icrc3;
 use crate::state::start_default_archive_job;
@@ -75,6 +76,8 @@ fn post_upgrade(args: Args) {
             state.env.set_version(upgrade_args.version);
             state.env.set_commit_hash(upgrade_args.commit_hash);
 
+            // before the upgrade argument, so a ChainReset in it sets the cursor as given
+            after_upgrade(&mut state.data.bridge);
             if let Some(bridge) = upgrade_args.bridge {
                 if let Err(e) = apply_bridge_upgrade(&mut state.data.bridge, bridge) {
                     ic_cdk::trap(format!("invalid bridge upgrade argument: {e}"));

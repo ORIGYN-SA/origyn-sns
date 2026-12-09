@@ -56,7 +56,8 @@ pub struct ChainConfig {
     /// Exactly two distinct providers: both built-in for the chain id, or both `Custom`.
     pub providers: Vec<EvmProvider>,
     pub scrape_interval_secs: u64,
-    /// At most 500.
+    /// At most 500: the most blocks one `eth_getLogs` call spans. A scrape with new burns
+    /// further than this past the cursor reads them this far.
     pub max_window_blocks: u64,
     /// 1 to 50.
     pub log_batch_size: u32,
@@ -87,9 +88,8 @@ pub struct BridgeUpgrade {
     /// Replaces the whole config when present.
     pub config: Option<BridgeConfig>,
     pub chain_resets: Vec<ChainReset>,
-    /// Chains whose next scrape moves the cursor straight to the confirmed head, once, if the
-    /// token shows no burn since the cursor. With a burn in between, the chain scrapes on as
-    /// usual and keeps every burn.
+    /// Accepted for open chains and does nothing after 2.1.2: every scrape with no new burn
+    /// moves the cursor to the confirmed head.
     pub skip_to_head: Option<Vec<EvmChain>>,
 }
 
@@ -405,6 +405,7 @@ pub struct ChainStatus {
     pub start_block: Option<u64>,
     pub last_scraped_block: u64,
     pub next_burn_id: u64,
+    /// Always `None` after 2.1.2: burns are no longer read by windows.
     pub window: Option<WindowStatus>,
     pub supply: Option<SupplyReadingStatus>,
     pub failed_ticks: u32,
