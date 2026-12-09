@@ -177,7 +177,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Nothing executed: the record closes, and a withdrawal's `amount + fee` goes back to its
     /// owner. After InsufficientFunds on a withdrawal the DEX also pauses that token.
-    fn failed(
+    pub(super) fn failed(
         &self,
         record: &TransferRecord,
         reply: &LedgerReply,
@@ -305,16 +305,16 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 }
 
 /// An executed deposit record settled by the core rule, still to commit.
-struct SettledChanges {
-    kind: EventKind,
-    changes: Changes,
+pub(super) struct SettledChanges {
+    pub(super) kind: EventKind,
+    pub(super) changes: Changes,
     /// The withdrawal that sends a late deposit back, to send once committed.
-    refund: Option<TransferRecord>,
+    pub(super) refund: Option<TransferRecord>,
 }
 
 /// What settles the executed deposit `record`, by the core rule, made only while `record` is
 /// still the stored record. `None` when another call closed or changed the record.
-fn settle_changes(
+pub(super) fn settle_changes(
     store: &impl Store,
     record: &TransferRecord,
     block_index: u128,

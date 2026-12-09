@@ -5,7 +5,7 @@ use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use swapic_dex_api_canister::{
     Account as WireAccount, PauseSwitch as WirePauseSwitch, WithdrawalStatus,
 };
-use swapic_dex_core::journal::{deposit_memo, ErrorText, TransferKind};
+use swapic_dex_core::journal::{deposit_memo, ErrorText, FailCause, LedgerError, TransferKind};
 use swapic_dex_core::types::{LedgerKind, PauseState, TokenId};
 
 use super::*;
@@ -628,7 +628,7 @@ fn deposits_of_one_call_go_out_together_and_are_credited_by_its_commit() {
     let kind = EventKind::TransferStuck {
         transfer: TransferId(0),
     };
-    custody.commit_operation(kind, changes, &landed).unwrap();
+    custody.commit_operation(kind, changes, landed).unwrap();
     assert_eq!(log_len(), start + 1);
     assert!(waiting().is_empty());
     assert!(heap::open_counts().is_empty());
@@ -666,6 +666,18 @@ fn operation() -> EventKind {
     }
 }
 
+/// A second value for the same landed deposit, holding nothing. Only code inside custody can
+/// build one: `LandedDeposit` is not `Clone`.
+fn twin(landed: &LandedDeposit) -> LandedDeposit {
+    LandedDeposit {
+        attempt: landed.attempt,
+        call: landed.call,
+        block_index: landed.block_index,
+        duplicate: landed.duplicate,
+        hold: None,
+    }
+}
+
 #[test]
 fn a_slow_deposit_of_the_same_call_keeps_the_one_that_landed_from_the_timer() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
@@ -698,7 +710,7 @@ fn a_slow_deposit_of_the_same_call_keeps_the_one_that_landed_from_the_timer() {
     resend.send(executed_at(5)).unwrap();
     let landed = landed_only(sending.poll().unwrap());
     custody
-        .commit_operation(operation(), credits(&landed), &landed)
+        .commit_operation(operation(), credits(&landed), landed)
         .unwrap();
     assert_eq!(
         (balance(alice(), token), balance(alice(), other)),
@@ -725,9 +737,15 @@ fn a_commit_never_credits_a_deposit_the_timer_took() {
     env.run_due_timers();
     assert_eq!((waiting().len(), records().len()), (0, 1));
     let start = log_len();
+    let attempt = landed[0].attempt;
+    let unsaved = custody
+        .commit_operation(operation(), credits(&landed), landed)
+        .unwrap_err();
+    assert_eq!(unsaved.error, SaveError::NotWaiting(attempt));
     assert_eq!(
-        custody.commit_operation(operation(), credits(&landed), &landed),
-        Err(SaveError::NotWaiting(landed[0].attempt))
+        unsaved.landed.len(),
+        1,
+        "the deposit comes back to the call"
     );
     assert_eq!(log_len(), start);
     assert_eq!(balance(alice(), token), 0);
@@ -793,10 +811,22 @@ fn an_answer_after_the_timer_took_the_call_is_left_to_the_timer() {
     }
 }
 
+/// The journal record the deposit call was saved as in the events from `start` on.
+fn started_transfer(start: u64) -> TransferId {
+    events_since(start)
+        .into_iter()
+        .find_map(|kind| match kind {
+            EventKind::DepositStarted { transfer, .. } => Some(transfer),
+            _ => None,
+        })
+        .expect("a DepositStarted event")
+}
+
 #[test]
-fn a_deposit_the_timer_settled_already_is_named_without_a_record() {
+fn a_deposit_the_timer_settled_already_names_the_timers_transfer() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     let late = icrc.hold_transfer_from();
+    let start = log_len();
     let mut call = start_deposit(&custody, 300);
     icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
         duplicate_of: Nat::from(4u8),
@@ -804,12 +834,146 @@ fn a_deposit_the_timer_settled_already_is_named_without_a_record() {
     env.advance(Duration::from_secs(181));
     env.run_due_timers();
     assert_eq!(balance(alice(), token), 300);
+    assert!(records().is_empty());
+    // The call's own answer comes last. The deposit moved, so the reply must not say that
+    // nothing did: it names the transfer the timer saved and credited it under.
     late.send(executed_at(4)).unwrap();
-    let Some(Err(DepositError::LedgerCallFailed { message })) = call.poll() else {
-        panic!("the timer settled the deposit already");
+    let pending = DepositError::DepositPending {
+        transfer_id: started_transfer(start).0,
     };
-    assert!(message.contains("block 4"), "{message}");
+    assert_eq!(call.poll(), Some(Err(pending)));
     assert_eq!(balance(alice(), token), 300, "credited once");
+}
+
+#[test]
+fn a_call_saves_its_own_damaged_entry_after_the_timer_ran() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let late = icrc.hold_transfer_from();
+    let mut call = start_deposit(&custody, 300);
+    let [(attempt, _)] = waiting()[..] else {
+        panic!("one call waits");
+    };
+    with_waiting(|waiting| waiting.put_damaged(attempt));
+    // The answer comes after the hold ran out. The timer cannot read the entry, so it
+    // leaves it in place for the call, which still has the deposit in memory.
+    env.advance(Duration::from_secs(181));
+    env.run_due_timers();
+    assert!(with_waiting(|waiting| waiting.contains(attempt)));
+    assert!(records().is_empty());
+    late.send(executed_at(4)).unwrap();
+    let Some(Ok(saved)) = call.poll() else {
+        panic!("the call credits its own deposit");
+    };
+    assert_eq!(saved.block_index, Nat::from(4u8));
+    assert_eq!(balance(alice(), token), 300);
+    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert!(heap::open_counts().is_empty());
+    assert_log_reruns();
+}
+
+#[test]
+fn a_refund_sends_back_a_deposit_whose_entry_is_damaged() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(executed_at(4));
+    let landed = landed_only(run(custody.deposit_all(vec![request(
+        token,
+        300,
+        Purpose::Swap,
+    )])));
+    with_waiting(|waiting| waiting.put_damaged(landed[0].attempt));
+    // Past the hold's backstop the settle timer runs. It cannot read the entry, so it leaves
+    // it to the call, which still has the deposit in memory.
+    env.advance(Duration::from_secs(181));
+    env.run_due_timers();
+    icrc.reply_transfer(executed_at(5));
+    let reason = RefundReason::OperationFailed {
+        error: ErrorText::new("no"),
+    };
+    let refunds = run(custody.refund_deposits(Purpose::Swap, reason, landed)).unwrap();
+    assert!(refunds.taken.is_empty(), "never named as settled elsewhere");
+    assert_eq!(refunds.deliveries.len(), 1);
+    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert!(records().is_empty());
+    assert!(heap::open_counts().is_empty());
+    assert_eq!(balance(alice(), token), 0);
+    assert_log_reruns();
+}
+
+#[test]
+fn a_refusal_after_the_timer_took_the_call_closes_its_unsent_record() {
+    let (custody, env, icrc, _) = on_ledger(LedgerKind::Other);
+    let late = icrc.hold_transfer_from();
+    let mut call = start_deposit(&custody, 300);
+    // The answer comes after the hold ran out: the settle timer took the call over. On this
+    // ledger it never sends a call twice, so its record is Stuck at once.
+    env.advance(Duration::from_secs(181));
+    env.run_due_timers();
+    let [record] = &records()[..] else {
+        panic!("the timer saved the call as a record");
+    };
+    assert!(matches!(record.state, TransferState::Stuck { .. }));
+    // The refusal answers the only call ever sent with this memo: nothing executed, so the
+    // record closes as failed and the caller gets the ledger's own error.
+    let start = log_len();
+    late.send(refusal(TransferFromError::TemporarilyUnavailable))
+        .unwrap();
+    assert_eq!(
+        call.poll(),
+        Some(Err(DepositError::DepositFailed(
+            TransferFromError::TemporarilyUnavailable
+        )))
+    );
+    let failed = EventKind::TransferFailed {
+        transfer: record.id,
+        cause: FailCause::Reply(LedgerReply::Refused(LedgerError::TemporarilyUnavailable)),
+    };
+    assert_eq!(events_since(start), vec![failed]);
+    assert!(records().is_empty() && waiting().is_empty());
+    assert!(heap::open_counts().is_empty());
+    assert_eq!(icrc.calls().len(), 1, "nothing was sent again");
+    assert_log_reruns();
+}
+
+#[test]
+fn the_same_landed_deposit_is_never_credited_or_refunded_twice() {
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(executed_at(4));
+    let mut landed = landed_only(run(custody.deposit_all(vec![request(
+        token,
+        300,
+        Purpose::Swap,
+    )])));
+    let landed = landed.remove(0);
+    let attempt = landed.attempt;
+    // `LandedDeposit` is not `Clone`: outside custody no code can copy a landed deposit, as
+    // `landed.clone()` does not compile, so each one moves into one save, one refund or a
+    // drop. Only code inside custody can build a second value for the same call (`twin`);
+    // the runtime check refuses it before anything is written.
+    let start = (log_len(), dump());
+    let repeated = SaveError::RepeatedDeposit(attempt);
+    assert_eq!(
+        custody.commit_saving(operation(), Changes::default(), &[attempt, attempt]),
+        Err(repeated.clone())
+    );
+    let both = || vec![twin(&landed), twin(&landed)];
+    let unsaved = custody
+        .commit_operation(operation(), credits(&both()), both())
+        .unwrap_err();
+    assert_eq!(unsaved.error, repeated);
+    let reason = RefundReason::OperationFailed {
+        error: ErrorText::new("no"),
+    };
+    let refused = run(custody.refund_deposits(Purpose::Swap, reason.clone(), both()));
+    assert_eq!(refused, Err(repeated));
+    assert_eq!((log_len(), dump()), start);
+    assert_eq!(waiting().len(), 1);
+    // The deposit itself still goes back, once.
+    icrc.reply_transfer(executed_at(5));
+    let refunds = run(custody.refund_deposits(Purpose::Swap, reason, vec![landed])).unwrap();
+    assert_eq!(refunds.deliveries.len(), 1);
+    assert!(waiting().is_empty() && records().is_empty());
+    assert_eq!(balance(alice(), token), 0);
+    assert_log_reruns();
 }
 
 #[test]
@@ -841,9 +1005,11 @@ fn a_refund_leaves_a_deposit_the_timer_took_to_the_timer() {
     let reason = RefundReason::OperationFailed {
         error: ErrorText::new("the price moved"),
     };
-    let refunds = run(custody.refund_deposits(Purpose::Swap, reason, landed.clone())).unwrap();
+    let receipts: Vec<DepositReceipt> = landed.iter().map(LandedDeposit::receipt).collect();
+    let again = twin(&landed[0]);
+    let refunds = run(custody.refund_deposits(Purpose::Swap, reason, landed)).unwrap();
     let expected = TakenDeposit {
-        deposit: landed[0].receipt(),
+        deposit: receipts[0],
         transfer: Some(taken),
     };
     assert_eq!(refunds.taken, vec![expected]);
@@ -851,7 +1017,7 @@ fn a_refund_leaves_a_deposit_the_timer_took_to_the_timer() {
     let EventKind::DepositRefunded { deposits, .. } = &events_since(start)[0] else {
         panic!("one refund event");
     };
-    assert_eq!(deposits, &vec![landed[1].receipt()]);
+    assert_eq!(deposits, &vec![receipts[1]]);
     let sent: Vec<LedgerCall> = icrc
         .calls()
         .into_iter()
@@ -865,7 +1031,7 @@ fn a_refund_leaves_a_deposit_the_timer_took_to_the_timer() {
         RefundReason::OperationFailed {
             error: ErrorText::new("no"),
         },
-        vec![landed[0].clone()],
+        vec![again],
     ))
     .unwrap();
     assert_eq!((refunds.taken.len(), refunds.deliveries.len()), (1, 0));
@@ -893,7 +1059,8 @@ fn landed_deposits_a_call_cannot_use_go_back_to_their_wallets() {
     let reason = RefundReason::OperationFailed {
         error: ErrorText::new("the price moved"),
     };
-    let refunds = run(custody.refund_deposits(Purpose::Swap, reason.clone(), landed.clone()));
+    let receipts: Vec<DepositReceipt> = landed.iter().map(LandedDeposit::receipt).collect();
+    let refunds = run(custody.refund_deposits(Purpose::Swap, reason.clone(), landed));
     let Refunds { deliveries, taken } = refunds.unwrap();
     assert!(taken.is_empty());
     let WireDelivery::Wallet(sent) = &deliveries[0] else {
@@ -928,7 +1095,7 @@ fn landed_deposits_a_call_cannot_use_go_back_to_their_wallets() {
                 amount: 10,
             },
         ],
-        deposits: landed.iter().map(LandedDeposit::receipt).collect(),
+        deposits: receipts,
     };
     assert_eq!(events_since(start)[0], refunded);
     assert!(waiting().is_empty() && records().is_empty());
@@ -978,7 +1145,7 @@ fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
         error: ErrorText::new("no"),
     };
     fail_commits(0, 1);
-    let refused = run(custody.refund_deposits(Purpose::Swap, reason.clone(), vec![landed.clone()]));
+    let refused = run(custody.refund_deposits(Purpose::Swap, reason.clone(), vec![twin(&landed)]));
     assert_eq!(refused, Err(SaveError::Commit(CommitError::LogFull)));
     assert_eq!(waiting().len(), 1);
     let unknown = LandedDeposit {

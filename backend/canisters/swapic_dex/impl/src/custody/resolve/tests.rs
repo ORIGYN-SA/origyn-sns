@@ -1,5 +1,6 @@
 use candid::Nat;
 use swapic_dex_api_canister::{Args, UpgradeArgs};
+use swapic_dex_core::events::{Delivery, RefundReason};
 use swapic_dex_core::journal::{
     deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart,
     WithdrawalAmounts,
@@ -9,9 +10,9 @@ use swapic_dex_core::types::{EventId, TokenId};
 
 use super::*;
 use crate::custody::testkit::*;
-use crate::lifecycle::{upgrade, UpgradeError};
+use crate::lifecycle::{upgrade, UpgradeError, Upgraded};
 use crate::state::{mutate_state, read_state};
-use crate::testing::START;
+use crate::testing::{LedgerCall, START};
 
 const VERSION: BuildVersion = BuildVersion {
     major: 0,
@@ -80,8 +81,29 @@ fn deposit(token: TokenId, amount: u128) -> TransferRecord {
     call.record(TransferId(0), EventId(0))
 }
 
+/// Alice's deposit of `amount` that paid for `purpose`.
+fn deposit_for(token: TokenId, amount: u128, purpose: Purpose) -> TransferRecord {
+    TransferRecord {
+        purpose,
+        ..deposit(token, amount)
+    }
+}
+
 fn stuck(record: TransferRecord) -> TransferRecord {
     record.after_stuck(None, START)
+}
+
+/// An upgrade to `VERSION` that settles `resolutions`.
+fn resolving(resolutions: Vec<TransferResolution>) -> Args {
+    Args::Upgrade(UpgradeArgs {
+        version: bity_ic_types::BuildVersion {
+            major: 0,
+            minor: 2,
+            patch: 0,
+        },
+        commit_hash: "next".to_string(),
+        resolve_transfers: Some(resolutions),
+    })
 }
 
 fn check(resolutions: &[TransferResolution]) -> Result<Vec<Resolved>, ResolveError> {
@@ -175,25 +197,33 @@ fn each_resolution_settles_its_record_by_whether_it_executed() {
     ];
     let resolved = check(&resolutions).unwrap();
     let start = log_len();
-    mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION)).unwrap();
+    let refunds = mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION));
+    assert_eq!(refunds, Ok(Vec::new()));
     assert!(records().is_empty());
     // The unpaid withdrawal gives 510 back and the landed deposit credits 300.
     assert_eq!(balance(alice(), token), 2_000 - 1_020 + 510 + 300);
-    let expected: Vec<EventKind> = [
-        (paid, Some(11)),
-        (unpaid, None),
-        (landed, Some(12)),
-        (missed, None),
-    ]
-    .into_iter()
-    .map(|(record, block_index)| EventKind::TransferResolved {
-        transfer: record.id,
-        executed: block_index.is_some(),
-        block_index,
-        version: VERSION,
-    })
-    .collect();
+    let resolved =
+        |record: &TransferRecord, block_index: Option<u128>| EventKind::TransferResolved {
+            transfer: record.id,
+            executed: block_index.is_some(),
+            block_index,
+            version: VERSION,
+        };
+    // The landed deposit is credited by the core rule, with the settle timer's event.
+    let expected = vec![
+        resolved(&paid, Some(11)),
+        resolved(&unpaid, None),
+        resolved(&landed, Some(12)),
+        EventKind::TransferSettled {
+            transfer: landed.id,
+            block_index: 12,
+            duplicate: false,
+        },
+        resolved(&missed, None),
+    ];
     assert_eq!(events_since(start), expected);
+    assert_log_reruns();
+    assert_invariants();
 }
 
 #[test]
@@ -203,6 +233,7 @@ fn a_resolution_whose_credit_does_not_fit_is_refused() {
     let landed = save(&custody, stuck(deposit(token, 300)));
     fund(&env, alice(), token, u128::MAX - 1);
     let resolved = check(&[resolution(landed.id.0, true, Some(1))]).unwrap();
+    let start = log_len();
     let refused = mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION));
     assert_eq!(
         refused,
@@ -211,6 +242,7 @@ fn a_resolution_whose_credit_does_not_fit_is_refused() {
         })
     );
     assert_eq!(records().len(), 1);
+    assert_eq!(log_len(), start, "nothing is written for it");
 }
 
 #[test]
@@ -223,24 +255,13 @@ fn an_upgrade_settles_stuck_records_after_it_records_its_version() {
         message: ErrorText::new("lost"),
     };
     let open = save(&custody, withdrawal(token).after_unknown(&pending, START));
-    let args = |resolutions: Vec<TransferResolution>| {
-        Args::Upgrade(UpgradeArgs {
-            version: bity_ic_types::BuildVersion {
-                major: 0,
-                minor: 2,
-                patch: 0,
-            },
-            commit_hash: "next".to_string(),
-            resolve_transfers: Some(resolutions),
-        })
-    };
     // A resolution of a record that is not Stuck refuses the whole upgrade.
     let before = (dump(), log_len());
     let refused = mutate_state(|state| {
         upgrade(
             state,
             &env,
-            args(vec![
+            resolving(vec![
                 resolution(paid.id.0, true, Some(4)),
                 resolution(open.id.0, false, None),
             ]),
@@ -258,10 +279,14 @@ fn an_upgrade_settles_stuck_records_after_it_records_its_version() {
         upgrade(
             state,
             &env,
-            args(vec![resolution(paid.id.0, true, Some(4))]),
+            resolving(vec![resolution(paid.id.0, true, Some(4))]),
         )
     });
-    assert_eq!(upgraded, Ok(EventId(start)));
+    let nothing_to_send = Upgraded {
+        event: EventId(start),
+        refunds: Vec::new(),
+    };
+    assert_eq!(upgraded, Ok(nothing_to_send));
     let events = events_since(start);
     assert!(matches!(events[0], EventKind::Upgraded { .. }));
     let resolved = EventKind::TransferResolved {
@@ -275,4 +300,78 @@ fn an_upgrade_settles_stuck_records_after_it_records_its_version() {
         records(),
         vec![read_state(|state| state.store.transfer(open.id)).unwrap()]
     );
+}
+
+#[test]
+fn an_upgrade_sends_a_late_swap_deposit_back_as_the_settle_timer_does() {
+    let (custody, env, icrc) = setup();
+    let token = approve_other(&env, 1);
+    let swap = save(&custody, stuck(deposit_for(token, 300, Purpose::Swap)));
+    let start = log_len();
+    let upgraded = mutate_state(|state| {
+        upgrade(
+            state,
+            &env,
+            resolving(vec![resolution(swap.id.0, true, Some(12))]),
+        )
+    })
+    .unwrap();
+    // The swap ended long ago, so its deposit goes back to the wallet, less one fee, by the
+    // same rule and with the same event as when the settle timer finds it executed.
+    let refund = TransferId(swap.id.0 + 1);
+    assert_eq!(upgraded.refunds, vec![refund]);
+    let expected = vec![
+        EventKind::TransferResolved {
+            transfer: swap.id,
+            executed: true,
+            block_index: Some(12),
+            version: VERSION,
+        },
+        EventKind::DepositRefunded {
+            purpose: Purpose::Swap,
+            reason: RefundReason::LateSettle {
+                transfer: swap.id,
+                block_index: 12,
+                duplicate: false,
+            },
+            refunds: vec![Delivery::Wallet {
+                transfer: refund,
+                to: alice(),
+                token,
+                amount: 290,
+                fee: 10,
+            }],
+            deposits: Vec::new(),
+        },
+    ];
+    assert_eq!(events_since(start)[1..], expected);
+    assert_eq!(
+        balance(alice(), token),
+        0,
+        "nothing stays in the DEX balance"
+    );
+    // The upgrade cannot call the ledger: the refund goes out once it has finished. On this
+    // ledger a withdrawal is never sent twice, so the settle timer would only mark it Stuck.
+    custody.restore(upgraded.refunds);
+    assert!(icrc.calls().is_empty());
+    icrc.reply_transfer(executed_at(13));
+    assert_eq!(env.run_due_timers(), 1);
+    let [LedgerCall::Transfer { arg, .. }] = &icrc.calls()[..] else {
+        panic!("one withdrawal goes out");
+    };
+    assert_eq!(
+        (arg.amount.clone(), arg.fee.clone()),
+        (Nat::from(290u16), Some(Nat::from(10u8)))
+    );
+    assert_eq!(arg.to.owner, alice().owner);
+    assert!(records().is_empty());
+    assert!(matches!(
+        events_since(start).last(),
+        Some(EventKind::TransferSettled {
+            block_index: 13,
+            ..
+        })
+    ));
+    assert_log_reruns();
+    assert_invariants();
 }

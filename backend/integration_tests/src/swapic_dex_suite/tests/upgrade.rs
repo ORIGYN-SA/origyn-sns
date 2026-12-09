@@ -8,7 +8,7 @@ use swapic_dex_core::types::BuildVersion as StoredVersion;
 
 use crate::swapic_dex_suite::invariants::download_event_log;
 use crate::swapic_dex_suite::setup::custody::{
-    alice, bob, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
+    alice, bob, sub, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::{
@@ -275,5 +275,47 @@ fn an_upgrade_that_resolves_a_pending_transfer_fails_and_the_transfer_still_sett
         assert_eq!(c.transfer(id), None);
         assert_eq!(c.wallet(token, alice()), 1_000);
         assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+    });
+}
+
+#[test]
+fn an_upgrade_settles_an_executed_stuck_deposit_as_the_settle_timer_does() {
+    with_custody(|c| {
+        let token = c.fake_other;
+        let fake = c.fake_ledger(token);
+        c.ready_to_deposit(token, bob(), 2_000);
+        // The deposit executed at the block after this mint, and its answer was lost: on a
+        // ledger approved as other, Stuck at once.
+        let mark = fake.mint(sub(user(9), 9), 1);
+        let deposit = c.lost_deposit(bob(), token, 2_000);
+        assert_eq!(c.status_of(deposit), Open::Stuck);
+        let start = c.event_count();
+
+        c.dex
+            .propose_upgrade(&resolving_args(vec![TransferResolution {
+                transfer_id: deposit,
+                executed: true,
+                block_index: Some(mark + Nat::from(1u8)),
+            }]));
+
+        // The resolution is logged, then the deposit is credited by the same rule and with
+        // the same event as when the settle timer finds it executed.
+        assert_eq!(c.transfer(deposit), None);
+        assert_eq!(c.balance(bob(), token), 2_000);
+        let kinds = c.kinds_since(start);
+        assert!(
+            matches!(
+                kinds[..],
+                [
+                    EventKind::Upgraded { .. },
+                    EventKind::TransferResolved { executed: true, .. },
+                    EventKind::TransferSettled {
+                        duplicate: false,
+                        ..
+                    },
+                ]
+            ),
+            "{kinds:?}"
+        );
     });
 }

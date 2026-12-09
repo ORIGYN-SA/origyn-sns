@@ -12,6 +12,7 @@ use swapic_dex_core::types::{LedgerKind, PauseState, TokenId};
 use super::*;
 use crate::custody::testkit::*;
 use crate::custody::{DepositOutcome, DepositRequest};
+use crate::http::Runtime;
 use crate::testing::{ledger, LedgerCall, TestEnv, TestLedger, START};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -99,9 +100,11 @@ fn hardening_44_no_timer_runs_while_nothing_is_open() {
 }
 
 #[test]
-fn a_damaged_waiting_entry_is_deleted_and_keeps_no_run_going() {
+fn damaged_waiting_entries_stay_count_nowhere_and_keep_no_run_going() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
-    // Two calls counted as open whose entries no longer decode.
+    // Two calls counted as open whose entries no longer decode. Either may be a deposit the
+    // ledger executed, so nothing deletes them: an upgrade with code that reads them can
+    // still settle them.
     with_waiting(|waiting| {
         waiting.put_damaged(7);
         waiting.put_damaged(8);
@@ -110,32 +113,39 @@ fn a_damaged_waiting_entry_is_deleted_and_keeps_no_run_going() {
     heap::opened(token);
     lost_withdrawal(&custody, &icrc, 100);
     assert_eq!(heap::open_count(token), 3);
+    let damaged_stay = || with_waiting(|waiting| waiting.contains(7) && waiting.contains(8));
+    // Runs go on for the withdrawal. Each leaves the damaged entries in place and counts
+    // the open transfers without them.
+    for _ in 0..3 {
+        icrc.reply_transfer(lost());
+        assert_eq!(after(&env, MINUTE), 1);
+        assert!(damaged_stay());
+        assert_eq!(heap::open_count(token), 1, "only the withdrawal counts");
+    }
     icrc.reply_transfer(executed_at(1));
-    assert_eq!(after(&env, MINUTE * 4), 1);
-    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert_eq!(after(&env, MINUTE), 1);
     assert!(records().is_empty());
-    assert!(heap::open_counts().is_empty());
+    // With only damaged entries left, the next run stops the timer.
     assert_eq!(after(&env, MINUTE), 1);
     assert!(env.timer_times().is_empty());
-    // Damaged entries alone are no work either: the run deletes them and stops.
-    with_waiting(|waiting| waiting.put_damaged(9));
-    heap::opened(token);
-    custody.ensure_timer();
-    assert_eq!(after(&env, MINUTE), 1);
-    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert_eq!(after(&env, MINUTE * 10), 0);
+    assert!(damaged_stay());
     assert!(heap::open_counts().is_empty());
-    assert!(env.timer_times().is_empty());
-    // A damaged entry that a running call holds stays: that call saves it. Once the hold has
-    // run out, a run deletes it.
-    with_waiting(|waiting| waiting.put_damaged(10));
-    let _hold = heap::hold(Held::Waiting(10), env.now(), custody.stale_after()).unwrap();
-    custody.ensure_timer();
-    assert_eq!(after(&env, MINUTE), 1);
-    assert!(with_waiting(|waiting| waiting.contains(10)));
-    env.advance(MINUTE * 3);
-    custody.ensure_timer();
-    assert_eq!(after(&env, MINUTE), 1);
-    assert!(with_waiting(|waiting| waiting.is_empty()));
+    // They keep no token busy: with one open transfer allowed per token, a withdrawal starts.
+    set_limits(&env, |limits| limits.max_open_transfers_per_token = 1);
+    icrc.reply_transfer(executed_at(2));
+    assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_ok());
+    // After an upgrade they are counted nowhere either, and start no run.
+    heap::reset();
+    let upgraded_env = TestEnv::new();
+    let upgraded = TestCustody::new(upgraded_env.clone(), icrc.clone());
+    upgraded.restore(Vec::new());
+    assert!(heap::open_counts().is_empty());
+    assert!(upgraded_env.timer_times().is_empty());
+    assert!(damaged_stay());
+    // The metrics show how many there are.
+    let metrics = read_state(|state| crate::http::metrics(state, &Runtime::default()));
+    assert_eq!(metrics.damaged_waiting_deposits, 2);
 }
 
 #[test]
@@ -495,7 +505,7 @@ fn hardening_51_restore_counts_open_transfers_and_starts_the_timer_again() {
     let upgraded_env = TestEnv::new();
     upgraded_env.set_now(env.now() + 200_000_000_000);
     let upgraded = TestCustody::new(upgraded_env.clone(), icrc.clone());
-    upgraded.restore();
+    upgraded.restore(Vec::new());
     assert_eq!(heap::open_counts(), open);
     assert_eq!(upgraded_env.timer_times().len(), 1);
     icrc.reply_transfer(executed_at(1));
@@ -507,7 +517,7 @@ fn hardening_51_restore_counts_open_transfers_and_starts_the_timer_again() {
     assert!(upgraded_env.timer_times().is_empty());
     // With nothing open, a restore starts no timer.
     heap::reset();
-    upgraded.restore();
+    upgraded.restore(Vec::new());
     assert!(upgraded_env.timer_times().is_empty());
     assert!(heap::open_counts().is_empty());
 }

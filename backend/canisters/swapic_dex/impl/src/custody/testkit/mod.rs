@@ -239,6 +239,12 @@ pub fn assert_log_reruns() {
     assert_eq!(report.divergences, Vec::new());
 }
 
+/// The stored books keep every invariant the core checks.
+pub fn assert_invariants() {
+    let broken = read_state(|state| swapic_dex_core::invariants::check(&state.store));
+    assert_eq!(broken, Vec::new());
+}
+
 /// The whole stored state of the books as snapshot bytes.
 pub fn dump() -> Vec<u8> {
     read_state(|state| Snapshot::of(&state.store).encode())

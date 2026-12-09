@@ -56,6 +56,9 @@ pub enum SaveError {
     /// The deposit call waiting as this attempt no longer waits: the settle timer took it
     /// over and settles it, so this commit must not save its answer.
     NotWaiting(u64),
+    /// The deposit call waiting as this attempt was given twice: one landed deposit is
+    /// credited or sent back once.
+    RepeatedDeposit(u64),
     /// The core refused to credit or send back a landed deposit.
     Deposit(DepositFailure),
 }

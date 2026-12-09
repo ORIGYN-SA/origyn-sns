@@ -6,6 +6,11 @@
 //! a lost answer by the commit that writes its journal record, a refusal by removing the
 //! entry. A callback that traps after the call keeps its entry (the IC keeps state written
 //! before an await), and the settle timer later treats an old entry as a lost answer.
+//!
+//! An entry whose bytes no longer decode is never deleted by the DEX, as it may be a deposit
+//! the ledger executed: only the call that sent it, which still has the call in memory, saves
+//! and removes it. Otherwise it counts nowhere, the metrics show how many there are, and an
+//! upgrade with code that reads it can still settle it.
 
 use std::borrow::Cow;
 use std::num::NonZeroU128;
@@ -151,15 +156,14 @@ impl<M: Memory> WaitingList<M> {
             .any(|entry| entry.value().entry().is_some())
     }
 
-    /// Every entry whose bytes do not decode, with its bytes, by attempt number.
-    pub fn damaged(&self) -> Vec<(u64, Vec<u8>)> {
-        self.entries
+    /// How many entries have bytes that do not decode.
+    pub fn damaged_count(&self) -> u64 {
+        let damaged = self
+            .entries
             .iter()
-            .filter_map(|entry| {
-                let stored = entry.value();
-                stored.entry().is_none().then(|| (*entry.key(), stored.0))
-            })
-            .collect()
+            .filter(|entry| entry.value().entry().is_none())
+            .count();
+        u64::try_from(damaged).unwrap_or(u64::MAX)
     }
 
     /// The attempt number the next call gets.

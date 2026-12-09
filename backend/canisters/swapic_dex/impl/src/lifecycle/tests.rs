@@ -17,6 +17,14 @@ use crate::testing::{
 };
 use crate::wire::limits_to_wire;
 
+/// An upgrade whose `Upgraded` event is `event` and that has no refund to send.
+fn nothing_to_send(event: u64) -> Upgraded {
+    Upgraded {
+        event: EventId(event),
+        refunds: Vec::new(),
+    }
+}
+
 fn install_with(args: swapic_dex_api_canister::InitArgs) -> Result<EventId, InstallError> {
     let env = TestEnv::new();
     install(&mut fresh_state(), &env, Args::Init(args))
@@ -282,7 +290,7 @@ fn an_upgrade_records_the_new_version_and_keeps_everything_else() {
     env.set_caller(user(6));
     assert_eq!(
         upgrade(&mut upgraded, &env, Args::Upgrade(upgrade_args(7))),
-        Ok(EventId(2))
+        Ok(nothing_to_send(2))
     );
     let after = upgraded.store.config();
     assert_eq!(after.version.patch, 7);
@@ -453,7 +461,7 @@ fn an_upgrade_takes_a_commit_hash_of_up_to_64_bytes() {
     };
     assert_eq!(
         upgrade(&mut state, &env, Args::Upgrade(args)),
-        Ok(EventId(1))
+        Ok(nothing_to_send(1))
     );
     assert_eq!(state.store.config().commit_hash, "f".repeat(64));
 }
@@ -484,6 +492,6 @@ fn an_upgrade_refuses_resolutions_of_unknown_transfers_and_accepts_an_empty_list
     };
     assert_eq!(
         upgrade(&mut state, &env, Args::Upgrade(args)),
-        Ok(EventId(1))
+        Ok(nothing_to_send(1))
     );
 }

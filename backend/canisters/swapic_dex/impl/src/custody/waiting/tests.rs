@@ -114,13 +114,15 @@ fn damaged_bytes_read_as_no_entry() {
     list.put_damaged(9);
     list.put_damaged(12);
     assert!(list.contains(9) && !list.contains(10));
-    assert_eq!(list.damaged(), vec![(9, vec![0xFF]), (12, vec![0xFF])]);
+    assert_eq!(list.damaged_count(), 2);
     assert!(list.has_entries());
     list.remove(0).unwrap();
     assert!(!list.has_entries() && !list.is_empty());
+    assert_eq!(list.damaged_count(), 2);
     list.remove(9);
     list.remove(12);
-    assert!(list.is_empty() && list.damaged().is_empty());
+    assert!(list.is_empty());
+    assert_eq!(list.damaged_count(), 0);
 }
 
 #[test]

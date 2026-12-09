@@ -23,7 +23,7 @@ mod waiting;
 mod withdrawals;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use ic_stable_structures::DefaultMemoryImpl;
@@ -40,7 +40,7 @@ use crate::state::{self, read_state, CommitError};
 
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
-pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit};
+pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved};
 pub use resolve::{check_resolutions, resolve_transfers, ResolveError, Resolved, MAX_RESOLUTIONS};
 pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
 pub use withdrawals::{add_withdrawal, withdrawal_view, NewWithdrawal, SaveError};
@@ -145,8 +145,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Commits like `commit`, and in the same step removes the waiting deposits `saved`, whose
-    /// answers this commit saves. Exactly one path saves each answer: a deposit that no
-    /// longer waits was taken over by the settle timer, so the commit is refused. On an
+    /// answers this commit saves. Exactly one path saves each answer: a deposit named twice,
+    /// or one that no longer waits (the settle timer took it over), refuses the commit. On an
     /// error nothing changes.
     pub fn commit_saving(
         &self,
@@ -154,6 +154,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         changes: Changes,
         saved: &[u64],
     ) -> Result<EventId, SaveError> {
+        if let Some(attempt) = repeated(saved.iter().copied()) {
+            return Err(SaveError::RepeatedDeposit(attempt));
+        }
         let taken = with_waiting(|waiting| {
             saved
                 .iter()
@@ -169,6 +172,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
         Ok(id)
     }
+}
+
+/// The first attempt number that `attempts` names twice, if any.
+fn repeated(attempts: impl IntoIterator<Item = u64>) -> Option<u64> {
+    let mut seen = BTreeSet::new();
+    attempts.into_iter().find(|attempt| !seen.insert(*attempt))
+}
+
+/// The waiting entries whose bytes do not decode. They count nowhere and stay until an
+/// upgrade with code that reads them settles them.
+pub fn damaged_waiting_deposits() -> u64 {
+    with_waiting(|waiting| waiting.damaged_count())
 }
 
 /// Removes the waiting call `attempt` and closes its open count. `false` when it no longer

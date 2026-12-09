@@ -1,17 +1,20 @@
 //! What custody keeps on the heap: the open transfers of each token (journal records and
-//! waiting deposits), the holds of running calls on records and waiting entries, and the
-//! settle timer's state. All of it starts empty after an upgrade, when no call is in flight;
-//! `restore` counts the open transfers again from stable memory.
+//! waiting deposits), the holds of running calls on records and waiting entries, the waiting
+//! deposits the settle timer took over from calls that still run, and the settle timer's
+//! state. All of it starts empty after an upgrade, when no call is in flight; `restore`
+//! counts the open transfers again from stable memory.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use swapic_dex_core::journal::TransferRecord;
 use swapic_dex_core::types::{TokenId, TransferId};
 
 #[derive(Default)]
 struct Heap {
     open: BTreeMap<TokenId, u32>,
     holds: BTreeMap<Held, u64>,
+    taken: BTreeMap<u64, Taken>,
     timer_at: Option<u64>,
     cursor: Option<TransferId>,
 }
@@ -83,8 +86,53 @@ impl Drop for HoldGuard {
             if heap.holds.get(&self.key) == Some(&self.since.get()) {
                 heap.holds.remove(&self.key);
             }
+            // Only the call that sent a deposit holds its attempt, and it is done with it.
+            if let Held::Waiting(attempt) = self.key {
+                heap.taken.remove(&attempt);
+            }
         });
     }
+}
+
+/// A waiting deposit the settle timer saved as a journal record while the call that sent it
+/// still held it, its answer not saved yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The record the timer saved the call as.
+    pub transfer: TransferId,
+    /// That record as the timer saved it, until the timer sends its call again.
+    pub unsent: Option<TransferRecord>,
+}
+
+/// The settle timer saved the waiting deposit `attempt` as `record`. Kept only while a call
+/// holds `attempt`, and until that hold ends: the call's answer then names the record, also
+/// once it is closed.
+pub fn note_taken(attempt: u64, record: TransferRecord) {
+    HEAP.with_borrow_mut(|heap| {
+        if heap.holds.contains_key(&Held::Waiting(attempt)) {
+            let taken = Taken {
+                transfer: record.id,
+                unsent: Some(record),
+            };
+            heap.taken.insert(attempt, taken);
+        }
+    });
+}
+
+/// The settle timer sends the call of the record `transfer` again now.
+pub fn note_resend(transfer: TransferId) {
+    HEAP.with_borrow_mut(|heap| {
+        for taken in heap.taken.values_mut() {
+            if taken.transfer == transfer {
+                taken.unsent = None;
+            }
+        }
+    });
+}
+
+/// The record the settle timer saved the waiting deposit `attempt` as, while a call holds it.
+pub fn taken(attempt: u64) -> Option<Taken> {
+    HEAP.with_borrow(|heap| heap.taken.get(&attempt).cloned())
 }
 
 /// The open transfers of `token`.

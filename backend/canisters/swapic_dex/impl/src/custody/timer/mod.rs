@@ -7,7 +7,8 @@
 //! to `settle_batch` records that are due: it sends their identical calls again on DFINITY
 //! ledgers, or marks them Stuck on other ledgers. Pauses do not stop it: it only finishes
 //! transfers already started. Stuck records wait for an SNS upgrade, so they alone keep no
-//! run going.
+//! run going, and neither do waiting entries whose bytes do not decode, which it leaves in
+//! place.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -19,7 +20,6 @@ use swapic_dex_core::journal::{
 };
 use swapic_dex_core::store::{Store, StoreScan};
 use swapic_dex_core::types::{EventId, TokenId, TokenInfo, TransferId};
-use tracing::error;
 
 use super::answer::answer;
 use super::books::Closing;
@@ -77,7 +77,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             return;
         }
         heap::set_timer_at(None);
-        self.drop_damaged_deposits();
+        count_without_damaged();
         if !anything_open() {
             heap::set_cursor(None);
             return;
@@ -92,8 +92,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         .await;
     }
 
-    /// Saves waiting deposits whose callbacks never saved an answer (a trap after the call)
-    /// as journal records with a lost answer, at most `settle_batch` per run.
+    /// Saves waiting deposits whose callbacks never saved an answer (a trap after the call,
+    /// or an answer later than the hold) as journal records with a lost answer, at most
+    /// `settle_batch` per run. A call that still runs learns which record its deposit became.
     fn save_stale_deposits(&self) {
         let now = self.env.now();
         let stale_after = self.stale_after();
@@ -119,7 +120,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 Settlement::Stuck => probe.after_stuck(Some(&reply), now),
                 _ => probe.after_unknown(&reply, now),
             };
-            self.save_lost(attempt, &entry.call, &record, &reply);
+            if let Ok(saved) = self.save_deposit(attempt, &entry.call, &record, &reply) {
+                heap::note_taken(attempt, saved);
+            }
         }
     }
 
@@ -170,7 +173,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 self.stuck(record.after_stuck(None, now));
                 None
             }
-            Due::Resend(record) => self.resend(record, &token, &hold).await,
+            Due::Resend(record) => {
+                heap::note_resend(record.id);
+                self.resend(record, &token, &hold).await
+            }
         };
         drop(hold);
         if let Some(refund) = refund {
@@ -214,35 +220,49 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
     }
 
-    /// Deletes waiting entries that do not decode, with a log line each that keeps their
-    /// bytes. An entry a running call holds stays: that call has the call in memory and
-    /// saves it. The deleted entries name no token, so the open counts are counted again.
-    fn drop_damaged_deposits(&self) {
-        let now = self.env.now();
-        let stale_after = self.stale_after();
-        let damaged: Vec<(u64, Vec<u8>)> = with_waiting(|waiting| waiting.damaged())
-            .into_iter()
-            .filter(|(attempt, _)| !heap::is_held(Held::Waiting(*attempt), now, stale_after))
-            .collect();
-        if damaged.is_empty() {
-            return;
-        }
-        for (attempt, bytes) in &damaged {
-            with_waiting(|waiting| waiting.remove(*attempt));
-            error!(
-                "the waiting deposit call {attempt} does not decode and is deleted: {bytes:02x?}"
-            );
-        }
-        heap::set_open_counts(open_counts());
-    }
-
     /// After an upgrade: counts the open transfers of each token again from the journal and
-    /// the waiting list, and starts the settle timer if any is open.
-    pub fn restore(&self) {
+    /// the waiting list, and starts the settle timer if any is open. `refunds` are the late
+    /// deposits the upgrade's resolutions sent back, committed and not sent yet: an upgrade
+    /// cannot call a ledger, so they go out in a task of their own once it has finished, as
+    /// the settle timer sends a late deposit back in the run that settles it. A refund that
+    /// task never sends is left to the settle timer, as any withdrawal whose call trapped.
+    pub fn restore(&self, refunds: Vec<TransferId>) {
         heap::set_open_counts(open_counts());
         if anything_open() {
             self.schedule_run();
         }
+        if refunds.is_empty() {
+            return;
+        }
+        let custody = self.clone();
+        let send = async move { custody.send_refunds(refunds).await };
+        self.env.schedule(Duration::ZERO, Box::pin(send));
+    }
+
+    /// Sends the refund withdrawals `refunds` that are still open.
+    async fn send_refunds(&self, refunds: Vec<TransferId>) {
+        let records = read_state(|state| {
+            let store = &state.store;
+            refunds
+                .iter()
+                .filter_map(|id| {
+                    let record = store.transfer(*id)?;
+                    let token = store.token(record.token)?;
+                    Some((record, token))
+                })
+                .collect()
+        });
+        self.send_withdrawals(records).await;
+    }
+}
+
+/// Waiting entries whose bytes do not decode stay in place: such an entry may be a deposit
+/// the ledger executed, which an upgrade with code that reads it can still settle. It names
+/// no token, so it counts nowhere: while any exists, each run counts the open transfers
+/// again without it, should one have been counted before its bytes were damaged.
+fn count_without_damaged() {
+    if with_waiting(|waiting| waiting.damaged_count()) > 0 {
+        heap::set_open_counts(open_counts());
     }
 }
 

@@ -9,9 +9,10 @@ use crate::types::{
     TickSpacing, TokenId, TransferId,
 };
 
-/// What happened. The variant numbers are permanent and never reused, and a field added
-/// later is always an `Option`, so old events still decode. Number 11 is retired: it was
-/// written by no released version. Amounts are in the token's base units.
+/// What happened. The variant numbers are permanent and never reused. Until v1.0.0 is
+/// installed, fields may change freely, as no event log exists yet; after that, a new field
+/// is always an `Option`, so old events still decode. Number 11 is retired: it was written
+/// by no released version. Amounts are in the token's base units.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum EventKind {
     /// The canister was installed with this configuration.

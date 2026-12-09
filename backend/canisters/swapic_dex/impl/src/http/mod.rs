@@ -33,6 +33,9 @@ pub struct Metrics {
     pub pool_count: u32,
     pub positions_opened: u64,
     pub open_transfers: u64,
+    /// Waiting deposit calls whose stored bytes do not decode. Each may be a deposit the
+    /// ledger executed: they stay until an upgrade with code that reads them settles them.
+    pub damaged_waiting_deposits: u64,
     pub guardians: usize,
     pub paused_swaps: bool,
     pub paused_add_liquidity: bool,
@@ -41,6 +44,8 @@ pub struct Metrics {
     pub paused_withdrawals: bool,
 }
 
+/// The `/metrics` body: `state`, `runtime`, and custody's waiting list, which lives in its
+/// own stable memory outside `state`.
 pub fn metrics<M: Memory>(state: &State<M>, runtime: &Runtime) -> Metrics {
     let config = state.store.config();
     let counters = state.store.counters();
@@ -57,6 +62,7 @@ pub fn metrics<M: Memory>(state: &State<M>, runtime: &Runtime) -> Metrics {
         pool_count: counters.next_pool_id.0,
         positions_opened: counters.next_position_id.0,
         open_transfers: state.store.transfer_count(),
+        damaged_waiting_deposits: crate::custody::damaged_waiting_deposits(),
         guardians: config.guardians.len(),
         paused_swaps: config.paused.swaps,
         paused_add_liquidity: config.paused.add_liquidity,
