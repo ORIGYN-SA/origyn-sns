@@ -97,6 +97,27 @@ fn the_whole_dex_has_at_most_its_cap_of_calls_in_flight() {
     assert_eq!(in_flight(&user(4)), (0, 0));
 }
 
+/// A counted call is never refused, even past both caps, and other callers' caps see it in
+/// the total.
+#[test]
+fn a_counted_call_is_never_refused_and_counts_toward_the_total() {
+    let limits = limits(1, 1);
+    let user_call = InFlightGuard::new(user(1), &limits).unwrap();
+    let first = InFlightGuard::counted(GOVERNANCE);
+    let second = InFlightGuard::counted(GOVERNANCE);
+    assert_eq!(in_flight(&GOVERNANCE), (2, 3));
+    drop(user_call);
+    assert_eq!(
+        InFlightGuard::new(user(2), &limits).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    drop(first);
+    assert_eq!(in_flight(&GOVERNANCE), (1, 1));
+    drop(second);
+    assert_eq!(in_flight(&GOVERNANCE), (0, 0));
+    assert!(InFlightGuard::new(user(2), &limits).is_ok());
+}
+
 #[test]
 fn a_refused_call_counts_nothing() {
     let limits = limits(1, 10);

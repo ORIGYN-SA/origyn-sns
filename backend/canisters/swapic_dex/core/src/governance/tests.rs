@@ -252,6 +252,194 @@ fn the_symbol_must_fit_and_match() {
     );
 }
 
+/// An approval whose symbol, as stated and as the ledger answers it, is `symbol`.
+fn approve_symbol(symbol: &str) -> Change {
+    Change::ApproveToken {
+        approval: Approval {
+            symbol: symbol.to_owned(),
+            ..approval(ledger(3))
+        },
+        facts: Box::new(LedgerFacts {
+            symbol: symbol.to_owned(),
+            ..facts()
+        }),
+    }
+}
+
+/// A symbol with a newline adds a fake numbered line to the text voters read; a bidi override
+/// turns it around. A symbol with any hidden character is refused, before it is compared with
+/// the proposal's, so a ledger cannot slip one past voters either.
+#[test]
+fn a_symbol_with_a_hidden_character_is_refused() {
+    let store = base();
+    let hidden = [
+        ("X\n2. Pause swaps", '\n'),
+        ("ck\u{202E}CDSU", '\u{202E}'),
+        ("ck\u{2066}USDC", '\u{2066}'),
+        ("ck\u{200B}USDC", '\u{200B}'),
+        ("ck\u{2060}USDC", '\u{2060}'),
+        ("\u{FEFF}ckUSDC", '\u{FEFF}'),
+        ("ck\u{2028}USDC", '\u{2028}'),
+        ("ck\u{2029}USDC", '\u{2029}'),
+        ("ck\u{85}USDC", '\u{85}'),
+        ("ck\u{AD}USDC", '\u{AD}'),
+        ("ckUSDC\u{E0041}", '\u{E0041}'),
+        ("ck\tUSDC", '\t'),
+    ];
+    for (symbol, character) in hidden {
+        let expected = ActionError::SymbolHiddenCharacter { character };
+        assert_eq!(refused(&store, &approve_symbol(symbol)), expected);
+        let answered = LedgerFacts {
+            symbol: symbol.to_owned(),
+            ..facts()
+        };
+        assert_eq!(refused(&store, &approve(ledger(3), answered)), expected);
+    }
+    for symbol in [
+        "ckUSDC",
+        "\u{20AC}URC",
+        "\u{412}\u{422}\u{421}",
+        "x.y-z_1 2",
+    ] {
+        commit(&mut base(), &approve_symbol(symbol), 3).unwrap();
+    }
+}
+
+#[test]
+fn hidden_characters_are_control_and_format_characters_and_the_separators() {
+    let hidden = [
+        '\0',
+        '\t',
+        '\n',
+        '\r',
+        '\u{1B}',
+        '\u{7F}',
+        '\u{80}',
+        '\u{9F}',
+        '\u{AD}',
+        '\u{600}',
+        '\u{61C}',
+        '\u{180E}',
+        '\u{200B}',
+        '\u{200F}',
+        '\u{202A}',
+        '\u{202E}',
+        '\u{2060}',
+        '\u{2064}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{206F}',
+        '\u{FEFF}',
+        '\u{FFF9}',
+        '\u{13430}',
+        '\u{1D173}',
+        '\u{E0001}',
+        '\u{E0020}',
+        '\u{E007F}',
+        '\u{2028}',
+        '\u{2029}',
+    ];
+    for character in hidden {
+        assert!(is_hidden(character), "{character:?}");
+    }
+    let shown = [
+        ' ',
+        'a',
+        'Z',
+        '0',
+        '.',
+        '-',
+        '\u{20AC}',
+        '\u{412}',
+        '\u{A0}',
+        '\u{2065}',
+        '\u{2070}',
+        '\u{FFFD}',
+        '\u{E0080}',
+    ];
+    for character in shown {
+        assert!(!is_hidden(character), "{character:?}");
+    }
+}
+
+/// Only an approval, a fee tier and a token pause can find their target state already
+/// reached; every other change writes even what the state holds.
+#[test]
+fn only_a_target_state_already_reached_is_already_done() {
+    let mut store = base();
+    let same = Approval {
+        ledger: ledger(1),
+        symbol: "TKN".to_owned(),
+        decimals: 8,
+        fee: 10,
+        ledger_kind: LedgerKind::Dfinity,
+    };
+    let approving = |approval| Change::ApproveToken {
+        approval,
+        facts: Box::new(facts()),
+    };
+    assert!(already_done(&store, &approving(same.clone())));
+    let others = [
+        Approval {
+            symbol: "TKM".to_owned(),
+            ..same.clone()
+        },
+        Approval {
+            decimals: 6,
+            ..same.clone()
+        },
+        Approval {
+            fee: 11,
+            ..same.clone()
+        },
+        Approval {
+            ledger_kind: LedgerKind::Other,
+            ..same.clone()
+        },
+        Approval {
+            ledger: ledger(3),
+            ..same
+        },
+    ];
+    for other in others {
+        assert!(!already_done(&store, &approving(other)));
+    }
+    assert!(already_done(&store, &Change::AddFeeTier(tier(500, 10))));
+    assert!(!already_done(&store, &Change::AddFeeTier(tier(500, 20))));
+    assert!(!already_done(&store, &Change::AddFeeTier(tier(400, 10))));
+    let pause = |token, paused| Change::SetTokenPaused {
+        token,
+        paused,
+        by: TokenPauseBy::Guardian,
+    };
+    assert!(already_done(&store, &pause(TokenId(1), false)));
+    assert!(!already_done(&store, &pause(TokenId(1), true)));
+    assert!(!already_done(&store, &pause(TokenId(7), false)));
+    commit(&mut store, &pause(TokenId(1), true), 1).unwrap();
+    assert!(already_done(&store, &pause(TokenId(1), true)));
+    assert!(!already_done(&store, &pause(TokenId(1), false)));
+    let config = store.config();
+    let rewrites = [
+        Change::SetLimits(config.limits),
+        Change::SetProtocolFee {
+            divisor: config.protocol_fee_divisor,
+        },
+        Change::SetPaused {
+            paused: config.paused,
+            by: PauseBy::Sns,
+        },
+        Change::SetGuardians(config.guardians.clone()),
+        Change::UpdateTokenFee {
+            token: TokenId(0),
+            fee: 10,
+            by: TokenFeeBy::Sns,
+        },
+    ];
+    for change in rewrites {
+        assert!(!already_done(&store, &change), "{change:?}");
+    }
+}
+
 #[test]
 fn decimals_and_fee_must_match() {
     let store = base();

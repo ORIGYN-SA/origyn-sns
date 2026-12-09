@@ -34,6 +34,44 @@ pub const PROTOCOL_FEE_DIVISORS: RangeInclusive<u8> = 4..=10;
 /// The standards a ledger must list to be approved.
 pub const REQUIRED_STANDARDS: [&str; 2] = ["ICRC-1", "ICRC-2"];
 
+/// The format characters, Unicode category Cf (Unicode 17). They are invisible, and some turn
+/// the text around them (the bidi overrides and isolates).
+const FORMAT_CHARACTERS: [RangeInclusive<char>; 21] = [
+    '\u{00AD}'..='\u{00AD}',
+    '\u{0600}'..='\u{0605}',
+    '\u{061C}'..='\u{061C}',
+    '\u{06DD}'..='\u{06DD}',
+    '\u{070F}'..='\u{070F}',
+    '\u{0890}'..='\u{0891}',
+    '\u{08E2}'..='\u{08E2}',
+    '\u{180E}'..='\u{180E}',
+    '\u{200B}'..='\u{200F}',
+    '\u{202A}'..='\u{202E}',
+    '\u{2060}'..='\u{2064}',
+    '\u{2066}'..='\u{206F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFF9}'..='\u{FFFB}',
+    '\u{110BD}'..='\u{110BD}',
+    '\u{110CD}'..='\u{110CD}',
+    '\u{13430}'..='\u{1343F}',
+    '\u{1BCA0}'..='\u{1BCA3}',
+    '\u{1D173}'..='\u{1D17A}',
+    '\u{E0001}'..='\u{E0001}',
+    '\u{E0020}'..='\u{E007F}',
+];
+
+/// Whether `character` is hidden from a reader or changes how the text around it reads: a
+/// control character (Cc, the newline among them), a format character (Cf), or the line or
+/// paragraph separator (U+2028, U+2029). In a token symbol one could add a fake line to the
+/// text voters read, or turn it around.
+pub fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character, '\u{2028}' | '\u{2029}')
+        || FORMAT_CHARACTERS
+            .iter()
+            .any(|range| range.contains(&character))
+}
+
 /// The values an ApproveToken proposal states. The ledger must report the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
@@ -157,6 +195,10 @@ pub enum ActionError {
     SymbolTooLong {
         bytes: usize,
     },
+    /// The ledger's symbol holds `character`, which `is_hidden`.
+    SymbolHiddenCharacter {
+        character: char,
+    },
     /// The ledger's symbol is not the one the proposal states.
     SymbolMismatch {
         expected: String,
@@ -212,7 +254,8 @@ pub fn approved_token(
 }
 
 /// Checks a ledger's answers against an approval: ICRC-1 and ICRC-2 listed, a symbol of at
-/// most `MAX_SYMBOL_BYTES`, and exactly the symbol, decimals and fee the proposal states.
+/// most `MAX_SYMBOL_BYTES` with no hidden character, and exactly the symbol, decimals and fee
+/// the proposal states.
 pub fn check_ledger_facts(approval: &Approval, facts: &LedgerFacts) -> Result<(), ActionError> {
     if let Some(name) = REQUIRED_STANDARDS
         .into_iter()
@@ -224,6 +267,9 @@ pub fn check_ledger_facts(approval: &Approval, facts: &LedgerFacts) -> Result<()
         return Err(ActionError::SymbolTooLong {
             bytes: facts.symbol.len(),
         });
+    }
+    if let Some(character) = facts.symbol.chars().find(|character| is_hidden(*character)) {
+        return Err(ActionError::SymbolHiddenCharacter { character });
     }
     if facts.symbol != approval.symbol {
         return Err(ActionError::SymbolMismatch {
@@ -244,6 +290,35 @@ pub fn check_ledger_facts(approval: &Approval, facts: &LedgerFacts) -> Result<()
         });
     }
     Ok(())
+}
+
+/// Whether the state `store` shows already has what `change` would write: an approval of a
+/// ledger approved with the symbol, decimals, fee and kind it states, a fee tier that exists
+/// with its tick spacing, a token pause or unpause of a token already in that state. Every
+/// other change is written even when the state holds its values already.
+///
+/// An executor skips such a change: another proposal or a guardian key may have reached the
+/// state between submission and execution, and that must not fail the proposal.
+pub fn already_done(store: &impl Store, change: &Change) -> bool {
+    match change {
+        Change::ApproveToken { approval, .. } => {
+            approved_token(store, &approval.ledger).is_ok_and(|(_, row)| {
+                row.symbol == approval.symbol
+                    && row.decimals == approval.decimals
+                    && row.fee == approval.fee
+                    && row.ledger_kind == approval.ledger_kind
+            })
+        }
+        Change::AddFeeTier(tier) => store.config().fee_tier(tier.fee.pips()) == Some(*tier),
+        Change::SetTokenPaused { token, paused, .. } => {
+            store.token(*token).is_some_and(|row| row.paused == *paused)
+        }
+        Change::SetLimits(_)
+        | Change::SetProtocolFee { .. }
+        | Change::SetPaused { .. }
+        | Change::SetGuardians(_)
+        | Change::UpdateTokenFee { .. } => false,
+    }
 }
 
 /// Writes `change` into `overlay` after checking it against the state the overlay shows, and

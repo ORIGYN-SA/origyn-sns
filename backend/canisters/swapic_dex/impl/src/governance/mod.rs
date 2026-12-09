@@ -9,6 +9,11 @@
 //! An action that reads a ledger is planned twice: once on the values its proposal states,
 //! so every check that needs no ledger refuses before the DEX calls one, and once more after
 //! the last read, on the state the commit then writes to.
+//!
+//! An executor skips an action whose target state the DEX already has, with no event and no
+//! ledger read: a guardian key or another proposal may have reached it during the vote, and
+//! SNS never retries a failed proposal. A real conflict, such as a fee tier that now exists
+//! with another tick spacing, still fails the proposal.
 
 mod plan;
 mod reads;
@@ -31,7 +36,7 @@ use crate::guards::{check_guardian, check_sns_governance, InFlightGuard};
 use crate::ledger::{CallTimeout, LedgerClient};
 use crate::state::{read_state, CommitError};
 use crate::wire::{pause_state_to_wire, pause_switch_from_wire};
-use plan::{apply_step, Action, Context, Planned, Problem, Read, Refused, Step, Target};
+use plan::{apply_step, Action, Context, Planned, Problem, Read, Refused, Stage, Step, Target};
 use reads::Reader;
 
 /// The most actions one proposal may list.
@@ -161,7 +166,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     /// The text voters read, or why the proposal cannot pass. Changes nothing.
     async fn validate(&self, actions: &[Action<'_>]) -> Result<String, String> {
         let planned = self
-            .prepare(actions)
+            .prepare(actions, Stage::Validation)
             .await
             .map_err(|refusal| refusal.text())?;
         Ok(text::proposal(
@@ -174,7 +179,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     /// and its event says so; the proposal still ran.
     async fn execute(&self, actions: &[Action<'_>]) -> Result<(), String> {
         let refused = |refusal: Refusal| refusal.text();
-        let planned = self.prepare(actions).await.map_err(refused)?;
+        let planned = self
+            .prepare(actions, Stage::Execution)
+            .await
+            .map_err(refused)?;
         let steps: Vec<Step> = planned
             .into_iter()
             .flat_map(|planned| planned.steps)
@@ -187,8 +195,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     }
 
     /// Checks the caller and the list, plans it on the values the proposal states, reads the
-    /// ledgers the actions need, and plans it again with what they answered.
-    async fn prepare(&self, actions: &[Action<'_>]) -> Result<Vec<Planned>, Refusal> {
+    /// ledgers the actions need, and plans it again with what they answered. An action the
+    /// executor skips before the reads reads nothing and stays skipped; the plan after the
+    /// reads can skip more, since the state may change while the DEX waits for the ledgers.
+    async fn prepare(&self, actions: &[Action<'_>], stage: Stage) -> Result<Vec<Planned>, Refusal> {
         let caller = self.env().caller();
         read_state(|state| check_sns_governance(caller, &state.store.config()))
             .map_err(Refusal::Caller)?;
@@ -203,26 +213,38 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
             .iter()
             .map(|action| (*action, Read::Unread))
             .collect();
-        let planned = self.plan(&unread)?;
-        if actions.iter().all(|action| action.target().is_none()) {
+        let planned = self.plan(&unread, stage)?;
+        let skipped: Vec<bool> = planned.iter().map(Planned::is_skipped).collect();
+        if actions
+            .iter()
+            .zip(&skipped)
+            .all(|(action, skipped)| *skipped || action.target().is_none())
+        {
             return Ok(planned);
         }
-        let reads = join_all(actions.iter().map(|action| async move {
-            let read = match action.target() {
-                None => Read::Unread,
-                Some(target) => self.read(target).await,
-            };
-            (*action, read)
-        }))
+        let reads = join_all(
+            actions
+                .iter()
+                .zip(skipped)
+                .map(|(action, skipped)| async move {
+                    let read = match (skipped, action.target()) {
+                        (true, _) => Read::Skip,
+                        (false, None) => Read::Unread,
+                        (false, Some(target)) => self.read(target).await,
+                    };
+                    (*action, read)
+                }),
+        )
         .await;
-        self.plan(&reads)
+        self.plan(&reads, stage)
     }
 
-    fn plan(&self, actions: &[(Action<'_>, Read)]) -> Result<Vec<Planned>, Refusal> {
+    fn plan(&self, actions: &[(Action<'_>, Read)], stage: Stage) -> Result<Vec<Planned>, Refusal> {
         let context = Context {
             dex: self.env().canister_id(),
             first_event: self.custody.next_event(),
             now: self.env().now(),
+            stage,
         };
         read_state(|state| plan::plan(&state.store, context, actions)).map_err(|refused| {
             Refusal::Action {
@@ -249,7 +271,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     }
 
     /// The in-flight count of the withdrawals the steps open, when they open any: each
-    /// token's open transfers and the calls in flight must leave room for them.
+    /// token's open transfers must leave room for all of the withdrawals of that token. The
+    /// caps on calls in flight never refuse SNS governance, though the call is counted: SNS
+    /// does not retry a failed proposal.
     fn admit(&self, steps: &[Step]) -> Result<Option<InFlightGuard>, Refusal> {
         let tokens: Vec<(TokenId, Principal)> = read_state(|state| {
             steps
@@ -266,7 +290,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
         }
         let caller = self.env().caller();
         self.custody
-            .admit(caller, &tokens)
+            .admit_sns(caller, &tokens)
             .map(Some)
             .map_err(Refusal::Busy)
     }

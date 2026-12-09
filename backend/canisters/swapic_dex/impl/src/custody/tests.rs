@@ -9,7 +9,7 @@ use swapic_dex_core::types::TransferId;
 use super::*;
 use crate::guards::in_flight;
 use crate::ledger::LedgerOutcome;
-use crate::testing::{ledger, user, LedgerCall, START};
+use crate::testing::{ledger, user, LedgerCall, GOVERNANCE, START};
 use testkit::*;
 
 /// The IC client's source: every call it makes goes through `Call::bounded_wait` and
@@ -91,6 +91,61 @@ fn admit_checks_the_token_caps_then_the_call_caps() {
     drop(guard);
     assert_eq!(in_flight(&user(1)), (0, 0));
     assert!(custody.admit(user(1), &[(token, ledger(1))]).is_ok());
+}
+
+/// Each entry of `tokens` is one transfer the call opens, so a call that opens several of one
+/// token needs room for all of them.
+#[test]
+fn admit_counts_every_transfer_a_call_opens_for_each_token() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    set_limits(&env, |limits| limits.max_open_transfers_per_token = 2);
+    heap::opened(token);
+    let one = (token, ledger(1));
+    let two = (other, ledger(2));
+    assert!(custody.admit(user(1), &[one, two, two]).is_ok());
+    assert_eq!(
+        custody.admit(user(1), &[two, one, one]).unwrap_err(),
+        CommonError::TokenBusy { token: ledger(1) }
+    );
+    assert_eq!(
+        custody.admit(user(1), &[one, two, two, two]).unwrap_err(),
+        CommonError::TokenBusy { token: ledger(2) }
+    );
+    assert_eq!(in_flight(&user(1)), (0, 0));
+}
+
+/// The executors of SNS governance are refused only by the tokens' open transfers. The caps on
+/// calls in flight never refuse them, and they count toward the total all the same.
+#[test]
+fn admit_sns_checks_only_the_open_transfers_and_counts_the_call() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    set_limits(&env, |limits| {
+        limits.max_open_transfers_per_token = 1;
+        limits.max_in_flight_per_caller = 1;
+        limits.max_in_flight_total = 1;
+    });
+    let user_call = custody.admit(user(1), &[]).unwrap();
+    let first = custody.admit_sns(GOVERNANCE, &[]).unwrap();
+    let second = custody
+        .admit_sns(GOVERNANCE, &[(token, ledger(1))])
+        .unwrap();
+    assert_eq!(in_flight(&GOVERNANCE), (2, 3));
+    assert_eq!(
+        custody.admit(user(2), &[]).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    heap::opened(token);
+    assert_eq!(
+        custody
+            .admit_sns(GOVERNANCE, &[(token, ledger(1))])
+            .unwrap_err(),
+        CommonError::TokenBusy { token: ledger(1) }
+    );
+    drop((user_call, first, second));
+    assert_eq!(in_flight(&GOVERNANCE), (0, 0));
 }
 
 #[test]

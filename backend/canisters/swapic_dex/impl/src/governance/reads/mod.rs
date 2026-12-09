@@ -15,6 +15,7 @@ use swapic_dex_core::governance::LedgerFacts;
 use swapic_dex_core::journal::ErrorText;
 use swapic_dex_core::types::Account;
 
+use super::text::escaped;
 use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::wire::u128_from_nat;
 
@@ -209,7 +210,7 @@ impl ReadError {
     /// The refusal as voters and the SNS read it.
     pub fn text(&self) -> String {
         match self {
-            Self::NoAnswer { method, reason } => format!("{method}: {}", reason.as_str()),
+            Self::NoAnswer { method, reason } => format!("{method}: {}", escaped(reason.as_str())),
             Self::MissingMetadata { key } => format!("icrc1_metadata has no {key}"),
             Self::BadMetadata { key } => {
                 format!("icrc1_metadata holds {key} with a value no ICRC-1 ledger has")

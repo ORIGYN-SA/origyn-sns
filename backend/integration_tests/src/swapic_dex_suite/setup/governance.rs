@@ -11,7 +11,7 @@ use pocket_ic::RejectResponse;
 use serde::de::DeserializeOwned;
 use sns_governance_canister::types::manage_neuron_response;
 use sns_governance_canister::types::{
-    ExecuteGenericNervousSystemFunction, ManageNeuronResponse, ProposalData, Topic,
+    ExecuteGenericNervousSystemFunction, ManageNeuronResponse, ProposalData, ProposalId, Topic,
 };
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::{
@@ -166,6 +166,31 @@ impl DexEnv {
         self.make_proposal("Swapic DEX actions", execute(function_id, actions))
     }
 
+    /// Submits `actions` to `function_id` with the first neuron's vote only, in an SNS with
+    /// other neurons, so the proposal stays open until `pass`. `Err` when the validator refused
+    /// them, so no proposal was made.
+    pub fn open_actions<A: CandidType>(
+        &self,
+        function_id: u64,
+        actions: &[A],
+    ) -> Result<ProposalId, Refused> {
+        assert!(
+            !self.voters.is_empty(),
+            "alone, the first neuron adopts at once"
+        );
+        let id = made(self.submit("Swapic DEX actions", execute(function_id, actions)))?;
+        let open = self.proposal(id);
+        assert_eq!(open.decided_timestamp_seconds, 0, "{open:?}");
+        Ok(id)
+    }
+
+    /// The other neurons vote yes on the open proposal `id`, which passes; then waits until SNS
+    /// governance has executed it or failed it.
+    pub fn pass(&self, id: ProposalId) -> ProposalData {
+        self.vote_yes(id);
+        self.wait_for_outcome(id)
+    }
+
     /// Submits `actions` to `function_id` without running any round: the call to SNS
     /// governance that makes the proposal (and runs the validator) is left waiting.
     pub fn submit_actions<A: CandidType>(&self, function_id: u64, actions: &[A]) -> RawMessageId {
@@ -210,24 +235,25 @@ impl DexEnv {
     }
 
     fn make_proposal(&self, title: &str, action: DexAction) -> Result<ProposalData, Refused> {
+        self.proposal_made(self.submit(title, action))
+    }
+
+    /// Makes the proposal from the first neuron and returns SNS governance's answer.
+    fn submit(&self, title: &str, action: DexAction) -> ManageNeuronResponse {
         let reply = self.pic.borrow().update_call(
             self.sns.governance_id,
             self.neuron_owner,
             "manage_neuron",
             encode_one(self.request(title, action)).unwrap(),
         );
-        let reply = reply.expect("SNS governance rejected the call");
-        self.proposal_made(decode_one(&reply).unwrap())
+        decode_one(&reply.expect("SNS governance rejected the call")).unwrap()
     }
 
+    /// Has the other neurons vote yes on the proposal made, and waits for its outcome.
     fn proposal_made(&self, response: ManageNeuronResponse) -> Result<ProposalData, Refused> {
-        match response.command {
-            Some(manage_neuron_response::Command::MakeProposal(made)) => {
-                Ok(self.wait_for_outcome(made.proposal_id.expect("a new proposal has an id")))
-            }
-            Some(manage_neuron_response::Command::Error(error)) => Err(error.error_message),
-            other => panic!("unexpected answer to a proposal: {other:?}"),
-        }
+        let id = made(response)?;
+        self.vote_yes(id);
+        Ok(self.wait_for_outcome(id))
     }
 
     /// Calls a validator or executor of the DEX as `sender`, outside any proposal.
@@ -370,6 +396,17 @@ pub fn approve_token(
         decimals,
         fee: Nat::from(fee),
         ledger_kind: kind,
+    }
+}
+
+/// The id of the proposal SNS governance made, or why it refused to make one.
+fn made(response: ManageNeuronResponse) -> Result<ProposalId, Refused> {
+    match response.command {
+        Some(manage_neuron_response::Command::MakeProposal(made)) => {
+            Ok(made.proposal_id.expect("a new proposal has an id"))
+        }
+        Some(manage_neuron_response::Command::Error(error)) => Err(error.error_message),
+        other => panic!("unexpected answer to a proposal: {other:?}"),
     }
 }
 

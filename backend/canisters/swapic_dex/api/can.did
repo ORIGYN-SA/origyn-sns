@@ -510,7 +510,9 @@ type SafetyAction = variant {
 };
 // Actions of the normal settings vote.
 type SettingsAction = variant {
-  // Approves a ledger. Symbol, decimals and fee are the values the ledger must report.
+  // Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
+  // symbol has at most 32 bytes and no control or format character, and no line or
+  // paragraph separator.
   ApproveToken : record {
     fee : nat;
     decimals : nat8;

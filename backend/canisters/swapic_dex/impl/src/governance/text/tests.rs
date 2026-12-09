@@ -263,7 +263,7 @@ fn snapshot_set_paused_shows_every_switch() {
         set_paused(old, &update),
         "Set the pause switches. swaps: running → paused; add_liquidity: unchanged (running); \
          remove_liquidity: unchanged (running); deposits: unchanged (paused); withdrawals: \
-         running → running."
+         unchanged (running)."
     );
     let all = PauseUpdate {
         add_liquidity: Some(true),
@@ -274,8 +274,28 @@ fn snapshot_set_paused_shows_every_switch() {
     assert_eq!(
         set_paused(old, &all),
         "Set the pause switches. swaps: unchanged (running); add_liquidity: running → paused; \
-         remove_liquidity: running → running; deposits: paused → running; withdrawals: \
+         remove_liquidity: unchanged (running); deposits: paused → running; withdrawals: \
          unchanged (running)."
+    );
+}
+
+/// A switch set to the value it has reads "unchanged", never "running → running".
+#[test]
+fn a_switch_set_to_its_value_reads_unchanged() {
+    let old = PauseState {
+        deposits: true,
+        ..PauseState::default()
+    };
+    let same = PauseUpdate {
+        swaps: Some(false),
+        deposits: Some(true),
+        ..PauseUpdate::default()
+    };
+    assert_eq!(
+        set_paused(old, &same),
+        "Set the pause switches. swaps: unchanged (running); add_liquidity: unchanged \
+         (running); remove_liquidity: unchanged (running); deposits: unchanged (paused); \
+         withdrawals: unchanged (running)."
     );
 }
 
@@ -359,5 +379,57 @@ fn snapshot_collect_protocol_fees() {
         ),
         "Send all protocol fees of ckUSDC to 2vxsx-fae, less the ledger fee 10000 (0.01 \
          ckUSDC): 990000 (0.99 ckUSDC) now."
+    );
+}
+
+#[test]
+fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
+    assert_eq!(escaped("X\n2. Pause swaps"), "X\\u{a}2. Pause swaps");
+    assert_eq!(escaped("ck\u{202E}CDSU"), "ck\\u{202e}CDSU");
+    assert_eq!(
+        escaped("\u{FEFF}a\u{2028}b\u{E0041}"),
+        "\\u{feff}a\\u{2028}b\\u{e0041}"
+    );
+    assert_eq!(escaped("a\\u{a}b"), "a\\\\u{a}b");
+    assert_eq!(escaped("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
+}
+
+/// Every symbol and standard a ledger supplied shows escaped in every text, so none can add a
+/// fake line or turn the text around.
+#[test]
+fn every_text_escapes_what_a_ledger_supplied() {
+    let injected = "X\n2. Pause swaps\u{202E}";
+    let shown = "X\\u{a}2. Pause swaps\\u{202e}";
+    let answered = LedgerFacts {
+        symbol: injected.to_owned(),
+        standards: vec!["ICRC-1".to_owned(), injected.to_owned()],
+        ..facts()
+    };
+    let stated = Approval {
+        symbol: injected.to_owned(),
+        ..approval(LedgerKind::Dfinity)
+    };
+    let token = token(injected, 6, 10_000);
+    let to = Account::new(Principal::anonymous(), None);
+    let amounts = WithdrawalAmounts {
+        amount: 5,
+        fee: 10_000,
+    };
+    let texts = [
+        approve_token(&stated, &answered),
+        refresh_token_fee(&token, 20_000),
+        pause_token(&token),
+        unpause_token(&token, 20_000),
+        collect_protocol_fees(&token, amounts, &to, false),
+        collect_protocol_fees(&token, amounts, &to, true),
+    ];
+    for text in texts {
+        assert!(text.contains(shown), "{text}");
+        assert!(!text.contains(['\n', '\u{202E}']), "{text}");
+    }
+    let standards_shown = approve_token(&stated, &answered);
+    assert!(
+        standards_shown.contains(&format!("Standards: ICRC-1, {shown}.")),
+        "{standards_shown}"
     );
 }

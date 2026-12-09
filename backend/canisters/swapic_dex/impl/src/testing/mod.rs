@@ -576,6 +576,13 @@ impl TestLedger {
         self.0.fee.borrow_mut().push_back(ready(outcome));
     }
 
+    /// The next `icrc1_fee` waits until the test answers through the returned handle.
+    pub fn hold_fee(&self) -> Release<LedgerOutcome<Nat>> {
+        let (release, reply) = held();
+        self.0.fee.borrow_mut().push_back(reply);
+        release
+    }
+
     pub fn reply_balance_of(&self, outcome: LedgerOutcome<Nat>) {
         self.0.balance_of.borrow_mut().push_back(ready(outcome));
     }

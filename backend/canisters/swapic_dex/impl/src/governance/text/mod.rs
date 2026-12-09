@@ -1,10 +1,13 @@
 //! The texts voters read before they vote. Amounts show the raw nat first and whole tokens in
 //! brackets after it ("10000 (0.01 ckUSDC)"), fee tiers show percent and pips, accounts use
 //! the ICRC-1 text form. Every text a ledger supplied is cut short, so a hostile ledger
-//! cannot fill the proposal.
+//! cannot fill the proposal, and shown escaped, so it can add no line and turn no text
+//! around.
 
 use candid::Principal;
-use swapic_dex_core::governance::{Approval, LedgerFacts, PauseUpdate};
+use swapic_dex_core::governance::{
+    is_hidden, Approval, LedgerFacts, PauseUpdate, MAX_SYMBOL_BYTES,
+};
 use swapic_dex_core::journal::WithdrawalAmounts;
 use swapic_dex_core::types::{
     Account, FeeTier, LedgerKind, Limits, PauseState, PauseSwitch, TokenInfo, TokenPauseBy,
@@ -48,7 +51,11 @@ pub fn whole_tokens(raw: u128, decimals: u8) -> String {
 
 /// `raw` units of a token as the raw nat with whole tokens in brackets.
 pub fn amount(raw: u128, symbol: &str, decimals: u8) -> String {
-    format!("{raw} ({} {symbol})", whole_tokens(raw, decimals))
+    format!(
+        "{raw} ({} {})",
+        whole_tokens(raw, decimals),
+        shown_symbol(symbol)
+    )
 }
 
 fn token_amount(raw: u128, token: &TokenInfo) -> String {
@@ -95,11 +102,32 @@ fn cut(text: &str, max: usize) -> &str {
     text.get(..end).unwrap_or_default()
 }
 
+/// `text`, which a ledger supplied, with each hidden character (`is_hidden`) escaped as in
+/// Rust source and each backslash doubled: a newline shows as `\u{a}`, a right-to-left
+/// override as `\u{202e}`. So the text can add no line and turn nothing around in what
+/// voters and the SNS read.
+pub fn escaped(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => shown.push_str("\\\\"),
+            hidden if is_hidden(hidden) => shown.extend(hidden.escape_unicode()),
+            visible => shown.push(visible),
+        }
+    }
+    shown
+}
+
+/// A token symbol a ledger supplied, cut to `MAX_SYMBOL_BYTES` and escaped.
+fn shown_symbol(symbol: &str) -> String {
+    escaped(cut(symbol, MAX_SYMBOL_BYTES))
+}
+
 fn standards(names: &[String]) -> String {
-    let shown: Vec<&str> = names
+    let shown: Vec<String> = names
         .iter()
         .take(MAX_STANDARDS_SHOWN)
-        .map(|name| cut(name, MAX_STANDARD_BYTES))
+        .map(|name| escaped(cut(name, MAX_STANDARD_BYTES)))
         .collect();
     let more = names.len().saturating_sub(MAX_STANDARDS_SHOWN);
     match more {
@@ -110,7 +138,7 @@ fn standards(names: &[String]) -> String {
 
 /// ApproveToken: what the ledger answered, for voters to check before the vote.
 pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
-    let symbol = &facts.symbol;
+    let symbol = shown_symbol(&facts.symbol);
     let minting = facts
         .minting_account
         .as_ref()
@@ -135,7 +163,7 @@ pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
          anyone can create pools pairing {symbol} with any other approved token.",
         approval.ledger,
         facts.decimals,
-        amount(facts.fee, symbol, facts.decimals),
+        amount(facts.fee, &facts.symbol, facts.decimals),
         standards(&facts.standards),
         principals(&facts.controllers),
     )
@@ -155,7 +183,7 @@ pub fn add_fee_tier(tier: FeeTier) -> String {
 pub fn refresh_token_fee(token: &TokenInfo, fee: u128) -> String {
     format!(
         "Read the fee of {} again: its ledger says {} now; the DEX has {}.",
-        token.symbol,
+        shown_symbol(&token.symbol),
         token_amount(fee, token),
         token_amount(token.fee, token)
     )
@@ -219,17 +247,21 @@ fn running(paused: bool) -> &'static str {
     }
 }
 
-/// SetPaused: every switch, old state to new, or unchanged.
+/// SetPaused: every switch, old state to new, or unchanged when the action leaves it or sets
+/// the value it has.
 pub fn set_paused(old: PauseState, update: &PauseUpdate) -> String {
     let switches: Vec<String> = update
         .switches()
         .into_iter()
         .map(|(switch, value)| {
             let name = switch_name(switch);
-            let before = running(old.is_paused(switch));
+            let paused_now = old.is_paused(switch);
+            let before = running(paused_now);
             match value {
-                Some(paused) => format!("{name}: {before} → {}", running(paused)),
-                None => format!("{name}: unchanged ({before})"),
+                Some(paused) if paused != paused_now => {
+                    format!("{name}: {before} → {}", running(paused))
+                }
+                Some(_) | None => format!("{name}: unchanged ({before})"),
             }
         })
         .collect();
@@ -243,7 +275,7 @@ pub fn set_guardians(old: &[Principal], new: &[Principal]) -> String {
 
 /// SetTokenPaused, pause.
 pub fn pause_token(token: &TokenInfo) -> String {
-    let symbol = &token.symbol;
+    let symbol = shown_symbol(&token.symbol);
     format!(
         "Pause {symbol}: deposits and withdrawals of {symbol}, swaps and quotes through its \
          pools, and every liquidity action in its pools stop. Transfers already sent still \
@@ -270,7 +302,7 @@ pub fn unpause_token(token: &TokenInfo, fee: u128) -> String {
     format!(
         "Unpause {}{}. Its ledger's fee is {} now; the DEX has {} and stores the ledger's fee \
          first.",
-        token.symbol,
+        shown_symbol(&token.symbol),
         paused_by(token.paused_by),
         token_amount(fee, token),
         token_amount(token.fee, token)
@@ -284,7 +316,7 @@ pub fn collect_protocol_fees(
     to: &Account,
     all: bool,
 ) -> String {
-    let symbol = &token.symbol;
+    let symbol = shown_symbol(&token.symbol);
     let fee = token_amount(amounts.fee, token);
     let sent = token_amount(amounts.amount, token);
     if all {

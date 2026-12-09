@@ -23,11 +23,21 @@ fn state() -> TestState {
     state
 }
 
+/// A validator's context.
 fn context(first_event: u64) -> Context {
     Context {
         dex: DEX,
         first_event: EventId(first_event),
         now: START,
+        stage: Stage::Validation,
+    }
+}
+
+/// An executor's context.
+fn executing(first_event: u64) -> Context {
+    Context {
+        stage: Stage::Execution,
+        ..context(first_event)
     }
 }
 
@@ -767,11 +777,28 @@ fn every_rule_reads_as_text() {
             "the ledger's symbol has 40 bytes; at most 32 are allowed",
         ),
         (
+            ActionError::SymbolHiddenCharacter { character: '\n' },
+            "the ledger's symbol holds the hidden character U+000A",
+        ),
+        (
+            ActionError::SymbolHiddenCharacter {
+                character: '\u{E0041}',
+            },
+            "the ledger's symbol holds the hidden character U+E0041",
+        ),
+        (
             ActionError::SymbolMismatch {
                 expected: "ckUSDC".to_owned(),
                 found: "ckUSDT".to_owned(),
             },
             "the ledger's symbol is \"ckUSDT\", not \"ckUSDC\"",
+        ),
+        (
+            ActionError::SymbolMismatch {
+                expected: "X".to_owned(),
+                found: "X\n2. Pause swaps\u{202E}".to_owned(),
+            },
+            "the ledger's symbol is \"X\\n2. Pause swaps\\u{202e}\", not \"X\"",
         ),
         (
             ActionError::DecimalsMismatch {
@@ -802,11 +829,11 @@ fn every_rule_reads_as_text() {
         (ActionError::NoSwitchSet, "SetPaused sets no switch"),
         (
             ActionError::TokenPauseUnchanged { paused: true },
-            "the token is paused",
+            "the token is already paused",
         ),
         (
             ActionError::TokenPauseUnchanged { paused: false },
-            "the token runs",
+            "the token is already running",
         ),
         (ActionError::WithdrawalsPaused, "withdrawals are paused"),
         (ActionError::TokenPaused, "the token is paused"),
@@ -848,4 +875,77 @@ fn every_rule_reads_as_text() {
     for (error, text) in cases {
         assert_eq!(Problem::Rule(error).text(), text);
     }
+}
+
+/// A pause that changes nothing and a collection from a paused token are refused for
+/// different reasons, so they read differently.
+#[test]
+fn an_unchanged_token_pause_reads_apart_from_a_paused_token() {
+    let text = |error| Problem::Rule(error).text();
+    assert_eq!(
+        text(ActionError::TokenPauseUnchanged { paused: true }),
+        "the token is already paused"
+    );
+    assert_eq!(
+        text(ActionError::TokenPauseUnchanged { paused: false }),
+        "the token is already running"
+    );
+    assert_eq!(text(ActionError::TokenPaused), "the token is paused");
+}
+
+/// An executor's plan skips an action whose target state the DEX already has, where a
+/// validator's plan refuses it. A real conflict still fails, and an action skipped before the
+/// reads stays skipped after them.
+#[test]
+fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it() {
+    let state = state();
+    let (token, info) = token_of(&state.store, ledger(1));
+    let mut store = Overlay::new(&state.store);
+    store.set_token(token, info.with_pause(Some(TokenPauseBy::Guardian)));
+    let pause = SafetyAction::SetTokenPaused {
+        ledger: ledger(1),
+        paused: true,
+    };
+    let unpause = SafetyAction::SetTokenPaused {
+        ledger: ledger(2),
+        paused: false,
+    };
+    let same_tier = tier(500, 10);
+    let done = [safety(&pause), safety(&unpause), settings(&same_tier)];
+    let planned = plan(&store, executing(10), &done).unwrap();
+    assert_eq!(planned.len(), 3);
+    assert!(planned.iter().all(Planned::is_skipped));
+    let refused = plan(&store, context(10), &done).unwrap_err();
+    assert_eq!(
+        (refused.index, *refused.problem),
+        (
+            0,
+            Problem::Rule(ActionError::TokenPauseUnchanged { paused: true })
+        )
+    );
+    let other_spacing = tier(500, 20);
+    let conflict = plan(&store, executing(10), &[settings(&other_spacing)]).unwrap_err();
+    assert_eq!(
+        *conflict.problem,
+        Problem::Rule(ActionError::TierExists { pips: 500 })
+    );
+    let resume = SafetyAction::SetTokenPaused {
+        ledger: ledger(1),
+        paused: false,
+    };
+    let skipped = plan(
+        &store,
+        executing(10),
+        &[(Action::Safety(&resume), Read::Skip)],
+    );
+    assert!(skipped.unwrap()[0].is_skipped());
+    let read = (Action::Safety(&resume), Read::Fee(Ok(10)));
+    assert_eq!(
+        plan(&store, executing(10), &[read]).unwrap()[0].steps,
+        vec![Step::Change(Change::SetTokenPaused {
+            token,
+            paused: false,
+            by: TokenPauseBy::Sns
+        })]
+    );
 }

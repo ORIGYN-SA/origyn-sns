@@ -1087,6 +1087,33 @@ fn row_16_a_symbol_over_32_bytes_is_refused() {
     });
 }
 
+/// Row 16: a symbol with a newline would add a fake numbered line to the text voters read,
+/// and a bidi override would turn the text around. Refused when the proposal states it (before
+/// the DEX calls the ledger) and when the ledger reports it, and the refusal does not repeat
+/// the symbol.
+#[test]
+fn row_16_a_symbol_with_a_hidden_character_is_refused() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        for (symbol, code) in [
+            ("X\n2. Pause swaps", "U+000A"),
+            ("ck\u{202E}CDSU", "U+202E"),
+        ] {
+            let refusal = format!("the ledger's symbol holds the hidden character {code}");
+            let liar = install_liar(c, symbol, 8);
+            let stated = approve_token(liar.id, symbol, 8, FAKE_FEE, LedgerKind::Dfinity);
+            assert_refused(&c.dex.propose_settings(vec![stated]), &refusal);
+            assert!(liar.received_all().is_empty());
+            let plain = approve_token(liar.id, "X", 8, FAKE_FEE, LedgerKind::Dfinity);
+            let refused = c.dex.propose_settings(vec![plain]);
+            assert_refused(&refused, &refusal);
+            assert!(!refused.unwrap_err().contains(symbol));
+            assert_not_approved(c, liar.id);
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
 /// Row 16: metadata of 800 KB (a 400 KB symbol, and the same name). Refused without the
 /// symbol in the refusal, and the heap stays flat over three tries.
 #[test]

@@ -15,8 +15,9 @@ use swapic_dex_core::types::{
 use super::testkit::*;
 use super::*;
 use crate::custody::fail_commits;
+use crate::guards::in_flight;
 use crate::ledger::LedgerOutcome;
-use crate::state::config::default_limits;
+use crate::state::config::{default_limits, MAX_FEE_TIERS};
 use crate::testing::{ledger, user, LedgerCall, TestEnv, DEX, GOVERNANCE, GUARDIANS};
 
 fn tier(fee: u32, tick_spacing: i32) -> SettingsAction {
@@ -219,7 +220,8 @@ fn an_executor_commits_every_action_in_order_with_one_event_each() {
 }
 
 /// One refused action fails the whole list, before anything is written, and the refusal
-/// names it.
+/// names it. Each action sees the ones before it: the third finds the tier the second adds,
+/// with another tick spacing.
 #[test]
 fn a_refused_action_fails_the_whole_list() {
     let (governance, _, _) = setup();
@@ -227,7 +229,7 @@ fn a_refused_action_fails_the_whole_list() {
     let refused = run(governance.execute_settings(vec![
         SettingsAction::SetProtocolFee { divisor: 5 },
         tier(400, 8),
-        tier(400, 8),
+        tier(400, 16),
     ]));
     assert_eq!(
         refused,
@@ -763,28 +765,94 @@ fn a_collection_respects_the_pauses_and_the_recipient_rules() {
     assert_eq!(protocol_fees(token), 1_000);
 }
 
+/// SNS does not retry a failed proposal, so the caps on calls in flight never refuse a
+/// collection: not while another treasury proposal waits for its ledger, not while user calls
+/// fill the total. The collection still counts, and other callers see it in the total.
 #[test]
-fn a_collection_needs_room_in_flight() {
-    let (governance, env, _) = setup();
+fn the_in_flight_caps_never_refuse_sns_governance_but_count_its_calls() {
+    let (governance, env, test) = setup();
     let token = approve(&env, 1);
     give_protocol_fees(&env, token, 1_000);
     let limits = LimitsUpdate {
         max_in_flight_per_caller: Some(1),
+        max_in_flight_total: Some(2),
         ..LimitsUpdate::default()
     };
     assert_eq!(
         run(governance.execute_settings(vec![SettingsAction::SetLimits(limits)])),
         Ok(())
     );
-    let config = read_state(|state| state.store.config());
-    let held = InFlightGuard::new(GOVERNANCE, &config.limits).unwrap();
-    let before = (log_len(), dump());
+    let limits = read_state(|state| state.store.config().limits);
+    let earlier_proposal = InFlightGuard::new(GOVERNANCE, &limits).unwrap();
+    let user_call = InFlightGuard::new(user(7), &limits).unwrap();
+    assert_eq!(in_flight(&GOVERNANCE), (1, 2));
+
+    let release = test.hold_transfer();
+    let executor = governance.clone();
+    let mut running = start(async move {
+        executor
+            .execute_treasury(vec![collect(1, Some(400), user(5))])
+            .await
+    });
+    assert_eq!(running.poll(), None);
+    assert_eq!(in_flight(&GOVERNANCE), (2, 3));
     assert_eq!(
-        run(governance.execute_treasury(vec![collect(1, Some(400), user(5))])),
-        Err("the withdrawals cannot start now: TooManyInFlight".to_owned())
+        InFlightGuard::new(user(8), &limits).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    release.send(LedgerOutcome::Ok(Nat::from(3u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(in_flight(&GOVERNANCE), (1, 2));
+    assert_eq!(protocol_fees(token), 590);
+    drop((earlier_proposal, user_call));
+    assert_eq!(in_flight(&GOVERNANCE), (0, 0));
+}
+
+/// A treasury proposal counts every withdrawal it opens against the token's room: with room
+/// for two transfers, three collections of one token are refused before anything is written.
+#[test]
+fn a_treasury_proposal_opens_no_more_transfers_than_its_token_has_room_for() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    let other = approve(&env, 2);
+    give_protocol_fees(&env, token, 1_000);
+    give_protocol_fees(&env, other, 1_000);
+    let limits = LimitsUpdate {
+        max_open_transfers_per_token: Some(2),
+        ..LimitsUpdate::default()
+    };
+    assert_eq!(
+        run(governance.execute_settings(vec![SettingsAction::SetLimits(limits)])),
+        Ok(())
+    );
+    let before = (log_len(), dump());
+    let three_of_one_token = vec![
+        collect(1, Some(100), user(5)),
+        collect(2, Some(100), user(5)),
+        collect(1, Some(100), user(6)),
+        collect(1, Some(100), user(7)),
+    ];
+    assert_eq!(
+        run(governance.execute_treasury(three_of_one_token)),
+        Err(format!(
+            "the withdrawals cannot start now: {:?}",
+            CommonError::TokenBusy { token: ledger(1) }
+        ))
     );
     assert_eq!((log_len(), dump()), before);
-    drop(held);
+    assert!(test.calls().is_empty());
+
+    for block in 1..=3u8 {
+        test.reply_transfer(LedgerOutcome::Ok(Nat::from(block)));
+    }
+    let two_of_one_token = vec![
+        collect(1, Some(100), user(5)),
+        collect(2, Some(100), user(5)),
+        collect(1, Some(100), user(6)),
+    ];
+    assert_eq!(run(governance.execute_treasury(two_of_one_token)), Ok(()));
+    assert_eq!(protocol_fees(token), 780);
+    assert_eq!(protocol_fees(other), 890);
 }
 
 #[test]
@@ -977,5 +1045,242 @@ fn a_symbol_mismatch_fails_with_both_symbols() {
             "action 1 of 1 (ApproveToken): the ledger's symbol is \"ckUSDT\", not \"ckUSDC\""
                 .to_owned()
         )
+    );
+}
+
+/// The race of the fix round: a guardian pauses a token during the vote on [pause it, new
+/// guardians]. The executor skips the pause, writes no event for it, and still changes the
+/// guardians. The validator, which sees the state at submission, still refuses the pause.
+#[test]
+fn an_executor_skips_a_token_pause_a_guardian_made_during_the_vote() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    let actions = vec![
+        pause_token(1, true),
+        SafetyAction::SetGuardians {
+            guardians: vec![user(5)],
+        },
+    ];
+    assert!(run(governance.validate_safety(actions.clone())).is_ok());
+    env.set_caller(GUARDIANS[0]);
+    assert!(governance
+        .guardian_pause(vec![WirePauseTarget::Token(ledger(1))])
+        .is_ok());
+    env.set_caller(GOVERNANCE);
+    let start = log_len();
+    assert_eq!(run(governance.execute_safety(actions.clone())), Ok(()));
+    assert_eq!(
+        events_since(start),
+        vec![EventKind::GuardiansChanged {
+            guardians: vec![user(5)]
+        }]
+    );
+    assert_eq!(token_row(token).paused_by, Some(TokenPauseBy::Guardian));
+    assert_eq!(
+        run(governance.validate_safety(actions)),
+        Err("action 1 of 2 (SetTokenPaused): the token is already paused".to_owned())
+    );
+    assert!(test.calls().is_empty());
+    assert_log_rebuilds();
+}
+
+/// An unpause that finds its token running is skipped: no event, and no fee read. The rest of
+/// the list runs.
+#[test]
+fn an_executor_skips_an_unpause_of_a_running_token_and_reads_no_fee() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    self_pause(&env, token);
+    let actions = vec![pause_token(1, false), set_paused(Some(true), None)];
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert!(run(governance.validate_safety(actions.clone())).is_ok());
+    // Another proposal unpauses the token first.
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert_eq!(
+        run(governance.execute_safety(vec![pause_token(1, false)])),
+        Ok(())
+    );
+    let (calls, start) = (test.calls().len(), log_len());
+    assert_eq!(run(governance.execute_safety(actions)), Ok(()));
+    assert_eq!(test.calls().len(), calls);
+    assert_eq!(
+        events_since(start),
+        vec![EventKind::PauseChanged {
+            by: PauseBy::Sns,
+            paused: PauseState {
+                swaps: true,
+                ..PauseState::default()
+            }
+        }]
+    );
+    assert_eq!(token_row(token).paused_by, None);
+}
+
+/// A tier added meanwhile with the same tick spacing is skipped, even when the DEX has the
+/// most tiers. The same fee with another spacing is a real conflict and fails the list.
+#[test]
+fn an_executor_skips_a_fee_tier_added_meanwhile_but_not_one_with_another_spacing() {
+    let (governance, _, _) = setup();
+    assert_eq!(run(governance.execute_settings(vec![tier(400, 8)])), Ok(()));
+    let start = log_len();
+    let actions = vec![tier(400, 8), SettingsAction::SetProtocolFee { divisor: 5 }];
+    assert_eq!(run(governance.execute_settings(actions)), Ok(()));
+    assert_eq!(
+        events_since(start),
+        vec![EventKind::ProtocolFeeSet { divisor: 5 }]
+    );
+    let exists = "action 1 of 1 (AddFeeTier): the tier of 400 pips exists".to_owned();
+    assert_eq!(
+        run(governance.execute_settings(vec![tier(400, 16)])),
+        Err(exists.clone())
+    );
+    assert_eq!(
+        run(governance.validate_settings(vec![tier(400, 8)])),
+        Err(exists)
+    );
+
+    let count = read_state(|state| state.store.config().fee_tiers.len());
+    let fill: Vec<SettingsAction> = (401..)
+        .take(MAX_FEE_TIERS - count)
+        .map(|fee| tier(fee, 8))
+        .collect();
+    assert_eq!(run(governance.execute_settings(fill)), Ok(()));
+    let start = log_len();
+    assert_eq!(run(governance.execute_settings(vec![tier(400, 8)])), Ok(()));
+    assert_eq!(log_len(), start);
+    assert_eq!(
+        run(governance.execute_settings(vec![tier(999, 8)])),
+        Err("action 1 of 1 (AddFeeTier): the DEX has 16 fee tiers, the most".to_owned())
+    );
+}
+
+/// An approval of a ledger approved meanwhile with the same symbol, decimals, fee and kind is
+/// skipped without reading the ledger. Approved with other facts, it is a real conflict.
+#[test]
+fn an_executor_skips_an_approval_made_meanwhile_with_the_same_facts() {
+    let (governance, _, test) = setup();
+    honest(&test, "ckUSDC", 6, 10_000);
+    let approval = approve_token(9, "ckUSDC", 6, 10_000);
+    assert_eq!(
+        run(governance.execute_settings(vec![approval.clone()])),
+        Ok(())
+    );
+    let (calls, start) = (test.calls().len(), log_len());
+    let actions = vec![approval, SettingsAction::SetProtocolFee { divisor: 5 }];
+    assert_eq!(run(governance.execute_settings(actions)), Ok(()));
+    assert_eq!(
+        events_since(start),
+        vec![EventKind::ProtocolFeeSet { divisor: 5 }]
+    );
+    let other_fee = approve_token(9, "ckUSDC", 6, 20_000);
+    assert_eq!(
+        run(governance.execute_settings(vec![other_fee])),
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger {} is approved",
+            ledger(9)
+        ))
+    );
+    assert_eq!(test.calls().len(), calls);
+}
+
+/// A guardian pauses a token while the executor waits for another token's fee. The plan after
+/// the reads finds the pause done and skips it.
+#[test]
+fn a_pause_done_while_the_executor_reads_is_skipped() {
+    let (governance, env, test) = setup();
+    let first = approve(&env, 1);
+    let second = approve(&env, 2);
+    self_pause(&env, second);
+    let actions = vec![pause_token(1, true), pause_token(2, false)];
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_safety(actions).await });
+    assert_eq!(running.poll(), None);
+    env.set_caller(GUARDIANS[0]);
+    assert!(governance
+        .guardian_pause(vec![WirePauseTarget::Token(ledger(1))])
+        .is_ok());
+    env.set_caller(GOVERNANCE);
+    let after_guardian = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(
+        events_since(after_guardian),
+        vec![EventKind::TokenPauseChanged {
+            token: second,
+            paused: false,
+            by: TokenPauseBy::Sns
+        }]
+    );
+    assert_eq!(token_row(first).paused_by, Some(TokenPauseBy::Guardian));
+}
+
+/// An unpause found done before the reads stays skipped: a guardian pause of that token while
+/// the executor reads another token's fee stands, and the token's fee is never read.
+#[test]
+fn an_unpause_found_done_before_the_reads_stays_skipped() {
+    let (governance, env, test) = setup();
+    let first = approve(&env, 1);
+    let second = approve(&env, 2);
+    self_pause(&env, second);
+    let actions = vec![pause_token(1, false), pause_token(2, false)];
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_safety(actions).await });
+    assert_eq!(running.poll(), None);
+    env.set_caller(GUARDIANS[0]);
+    assert!(governance
+        .guardian_pause(vec![WirePauseTarget::Token(ledger(1))])
+        .is_ok());
+    env.set_caller(GOVERNANCE);
+    release.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(token_row(first).paused_by, Some(TokenPauseBy::Guardian));
+    assert_eq!(token_row(second).paused_by, None);
+    let fee_reads: Vec<Principal> = test
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::Fee { ledger, .. } => Some(ledger),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fee_reads, vec![ledger(2)]);
+}
+
+/// A symbol with a newline would add a fake numbered line to the text voters read, and a bidi
+/// override would turn the text around. Both are refused, whether the proposal states the
+/// symbol (before any ledger call) or the ledger answers it.
+#[test]
+fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
+    let (governance, _, test) = setup();
+    for (symbol, code) in [
+        ("X\n2. Pause swaps", "U+000A"),
+        ("ck\u{202E}CDSU", "U+202E"),
+    ] {
+        let refusal = format!(
+            "action 1 of 1 (ApproveToken): the ledger's symbol holds the hidden character \
+             {code}"
+        );
+        let calls = test.calls().len();
+        assert_eq!(
+            run(governance.validate_settings(vec![approve_token(9, symbol, 6, 10_000)])),
+            Err(refusal.clone())
+        );
+        assert_eq!(test.calls().len(), calls);
+        honest(&test, symbol, 6, 10_000);
+        assert_eq!(
+            run(governance.validate_settings(vec![approve_token(9, "X", 6, 10_000)])),
+            Err(refusal.clone())
+        );
+        honest(&test, symbol, 6, 10_000);
+        assert_eq!(
+            run(governance.execute_settings(vec![approve_token(9, "X", 6, 10_000)])),
+            Err(refusal)
+        );
+    }
+    assert_eq!(
+        read_state(|state| state.store.token_by_ledger(&ledger(9))),
+        None
     );
 }

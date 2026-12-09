@@ -20,11 +20,14 @@ use crate::swapic_dex_suite::setup::custody::{
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::governance::{
-    add_fee_tier, approve_token, assert_executed, assert_failed, assert_refused, set_switches,
-    set_token_paused, voter_text, FakeSpec, SETTINGS,
+    add_fee_tier, approve_token, assert_executed, assert_failed, assert_refused, failure,
+    set_switches, set_token_paused, voter_text, FakeSpec, SAFETY, SETTINGS,
 };
 use crate::swapic_dex_suite::setup::ledgers::install_icp_without_icrc2;
-use crate::swapic_dex_suite::setup::{guardian, upgrade_args, with_installed_dex, DexEnv};
+use crate::swapic_dex_suite::setup::{
+    executed, guardian, upgrade_args, with_installed_dex, with_installed_dex_and_two_neurons,
+    DexEnv,
+};
 use crate::utils::random_principal;
 
 const VALIDATORS: [&str; 3] = [
@@ -614,6 +617,53 @@ fn up_to_three_guardian_keys_each_can_pause_and_a_removed_key_cannot() {
             Err(GuardianError::TokenNotApproved { token: env.dex })
         );
         assert_eq!(env.config().paused, paused);
+    });
+}
+
+/// A guardian pauses a token while the SNS votes on [pause it, new guardians]. An adopted
+/// proposal must not fail only because its target state was reached during the vote: the
+/// executor skips the pause, with no event, and the guardians change. The token stays paused
+/// by the guardian.
+#[test]
+fn a_guardian_pause_during_the_vote_leaves_the_rest_of_the_proposal_to_run() {
+    with_installed_dex_and_two_neurons(|env| {
+        env.register_functions();
+        let fake = env.install_fake(random_principal(), &TEST_TOKEN);
+        let approval = approve_token(fake.id, "ckTEST", 6, 7, LedgerKind::Dfinity);
+        assert_executed(&env.propose_settings(vec![approval]));
+        let actions = [
+            set_token_paused(fake.id, true),
+            SafetyAction::SetGuardians {
+                guardians: vec![guardian(9)],
+            },
+        ];
+        let open = env.open_actions(SAFETY, &actions).unwrap();
+        assert!(env
+            .guardian_pause(guardian(1), pause_token(fake.id))
+            .is_ok());
+        let start = env.config().event_count;
+
+        let proposal = env.pass(open);
+        assert!(executed(&proposal), "{}", failure(&proposal));
+        assert_eq!(env.config().guardians, vec![guardian(9)]);
+        let view = env
+            .tokens()
+            .into_iter()
+            .find(|view| view.ledger == fake.id)
+            .unwrap();
+        assert_eq!(
+            (view.paused, view.paused_by),
+            (true, Some(swapic_dex_api_canister::TokenPauseBy::Guardian))
+        );
+        assert_eq!(
+            events_since(env, start),
+            vec![(
+                env.sns.governance_id,
+                EventKind::GuardiansChanged {
+                    guardians: vec![guardian(9)]
+                }
+            )]
+        );
     });
 }
 

@@ -5,13 +5,17 @@
 //! the ledger reads it runs on the values the proposal states (`Read::Unread`), so every
 //! check that needs no ledger refuses before the DEX calls one. A step is one state change
 //! with one event; the executor commits each step again on the stored state.
+//!
+//! A validator refuses an action whose target state the DEX already has. An executor skips
+//! it instead (`already_done`): a guardian key or another proposal may have reached that
+//! state during the vote, and the proposal's other actions must still run.
 
 use candid::Principal;
 use swapic_dex_api_canister::{LimitsUpdate, SafetyAction, SettingsAction, TreasuryAction};
 use swapic_dex_core::events::{EventKind, PauseBy, TokenFeeBy};
 use swapic_dex_core::governance::{
-    apply_change, approved_token, take_protocol_fees, ActionError, Approval, Change, LedgerFacts,
-    PauseUpdate, MAX_SYMBOL_BYTES, REQUIRED_STANDARDS,
+    already_done, apply_change, approved_token, take_protocol_fees, ActionError, Approval, Change,
+    LedgerFacts, PauseUpdate, MAX_SYMBOL_BYTES, REQUIRED_STANDARDS,
 };
 use swapic_dex_core::journal::{Owner, Purpose, RecipientError, TransferRecord, WithdrawalAmounts};
 use swapic_dex_core::store::{Overlay, OverlayError, Store};
@@ -53,6 +57,8 @@ pub enum Read {
     Unread,
     Facts(Result<LedgerFacts, ReadError>),
     Fee(Result<u128, ReadError>),
+    /// Nothing: the executor skipped the action before the reads, and it stays skipped.
+    Skip,
 }
 
 /// One state change of a proposal, committed with one event.
@@ -68,11 +74,26 @@ pub enum Step {
     },
 }
 
-/// The checked steps of one action, and the text voters read for it.
+/// The checked steps of one action, and the text voters read for it. An action the executor
+/// skips has no steps; every other action has at least one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Planned {
     pub steps: Vec<Step>,
     pub text: String,
+}
+
+impl Planned {
+    /// An action the executor skips: the DEX already has its target state.
+    fn skipped() -> Self {
+        Self {
+            steps: Vec::new(),
+            text: "Already done.".to_owned(),
+        }
+    }
+
+    pub fn is_skipped(&self) -> bool {
+        self.steps.is_empty()
+    }
 }
 
 /// What a step wrote: its event, and the withdrawal record of a collection.
@@ -82,13 +103,22 @@ pub struct Applied {
     pub record: Option<TransferRecord>,
 }
 
-/// The DEX and the moment a plan is made for.
+/// Who plans a list: a validator, which refuses an action whose target state the DEX already
+/// has, or an executor, which skips it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Validation,
+    Execution,
+}
+
+/// The DEX, the moment and the stage a plan is made for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     pub dex: Principal,
     /// The number the event of the first step gets.
     pub first_event: EventId,
     pub now: u64,
+    pub stage: Stage,
 }
 
 /// Why an action cannot be planned. Nothing is written.
@@ -268,7 +298,7 @@ fn read_fee(read: &Read, current: u128) -> Result<u128, Problem> {
     match read {
         Read::Unread => Ok(current),
         Read::Fee(fee) => fee.clone().map_err(Problem::Read),
-        Read::Facts(_) => Err(Problem::NotRead),
+        Read::Facts(_) | Read::Skip => Err(Problem::NotRead),
     }
 }
 
@@ -349,7 +379,16 @@ impl<S: Store> Planner<'_, S> {
         approved_token(&self.overlay, ledger).map_err(Problem::Rule)
     }
 
+    /// Whether the plan skips `change`: an executor's plan, and the DEX already has what
+    /// `change` would write.
+    fn skips(&self, change: &Change) -> bool {
+        self.context.stage == Stage::Execution && already_done(&self.overlay, change)
+    }
+
     fn action(&mut self, action: &Action<'_>, read: &Read) -> Result<Planned, Problem> {
+        if matches!(read, Read::Skip) {
+            return Ok(Planned::skipped());
+        }
         match action {
             Action::Settings(action) => self.settings(action, read),
             Action::Safety(action) => self.safety(action, read),
@@ -391,10 +430,14 @@ impl<S: Store> Planner<'_, S> {
             }
             SettingsAction::AddFeeTier(tier) => {
                 let tier = fee_tier_from_wire(tier).map_err(Problem::FeeTier)?;
+                let change = Change::AddFeeTier(tier);
+                if self.skips(&change) {
+                    return Ok(Planned::skipped());
+                }
                 if self.overlay.config().fee_tiers.len() >= MAX_FEE_TIERS {
                     return Err(Problem::TooManyTiers);
                 }
-                self.change(Change::AddFeeTier(tier), text::add_fee_tier(tier))
+                self.change(change, text::add_fee_tier(tier))
             }
             SettingsAction::RefreshTokenFee { ledger } => {
                 let (token, info) = self.token(ledger)?;
@@ -416,10 +459,17 @@ impl<S: Store> Planner<'_, S> {
     }
 
     fn approve_token(&mut self, approval: Approval, read: &Read) -> Result<Planned, Problem> {
+        let stated = Change::ApproveToken {
+            approval: approval.clone(),
+            facts: Box::new(expected_facts(&approval)),
+        };
+        if self.skips(&stated) {
+            return Ok(Planned::skipped());
+        }
         let facts = match read {
             Read::Unread => expected_facts(&approval),
             Read::Facts(facts) => facts.clone().map_err(Problem::Read)?,
-            Read::Fee(_) => return Err(Problem::NotRead),
+            Read::Fee(_) | Read::Skip => return Err(Problem::NotRead),
         };
         let text = text::approve_token(&approval, &facts);
         let facts = Box::new(facts);
@@ -476,7 +526,8 @@ impl<S: Store> Planner<'_, S> {
         }
     }
 
-    /// A pause, or an unpause that first stores the fee the ledger has now.
+    /// A pause, or an unpause that first stores the fee the ledger has now. An executor skips
+    /// either when the token is already in that state, and then reads no fee.
     fn set_token_paused(
         &mut self,
         ledger: &Principal,
@@ -485,8 +536,11 @@ impl<S: Store> Planner<'_, S> {
     ) -> Result<Planned, Problem> {
         let (token, info) = self.token(ledger)?;
         let by = TokenPauseBy::Sns;
+        let change = Change::SetTokenPaused { token, paused, by };
+        if self.skips(&change) {
+            return Ok(Planned::skipped());
+        }
         if paused {
-            let change = Change::SetTokenPaused { token, paused, by };
             return self.change(change, text::pause_token(&info));
         }
         let fee = read_fee(read, info.fee)?;
@@ -497,7 +551,7 @@ impl<S: Store> Planner<'_, S> {
         });
         let steps = refresh
             .into_iter()
-            .chain([Change::SetTokenPaused { token, paused, by }])
+            .chain([change])
             .map(Step::Change)
             .collect();
         self.steps(steps, text::unpause_token(&info, fee))
@@ -572,6 +626,10 @@ fn rule_text(error: &ActionError) -> String {
         ActionError::SymbolTooLong { bytes } => {
             format!("the ledger's symbol has {bytes} bytes; at most {MAX_SYMBOL_BYTES} are allowed")
         }
+        ActionError::SymbolHiddenCharacter { character } => format!(
+            "the ledger's symbol holds the hidden character U+{:04X}",
+            u32::from(*character)
+        ),
         ActionError::SymbolMismatch { expected, found } => {
             format!("the ledger's symbol is {found:?}, not {expected:?}")
         }
@@ -589,8 +647,12 @@ fn rule_text(error: &ActionError) -> String {
             format!("the protocol fee divisor must be 0 (off) or 4 to 10, not {divisor}")
         }
         ActionError::NoSwitchSet => "SetPaused sets no switch".to_owned(),
-        ActionError::TokenPauseUnchanged { paused: true } => "the token is paused".to_owned(),
-        ActionError::TokenPauseUnchanged { paused: false } => "the token runs".to_owned(),
+        ActionError::TokenPauseUnchanged { paused: true } => {
+            "the token is already paused".to_owned()
+        }
+        ActionError::TokenPauseUnchanged { paused: false } => {
+            "the token is already running".to_owned()
+        }
         ActionError::WithdrawalsPaused => "withdrawals are paused".to_owned(),
         ActionError::TokenPaused => "the token is paused".to_owned(),
         ActionError::RecipientNotAllowed(RecipientError::Anonymous) => {

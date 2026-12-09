@@ -357,3 +357,13 @@ fn a_long_reason_is_cut_short() {
     };
     assert!(reason.as_str().len() <= 256, "{}", reason.as_str().len());
 }
+
+/// A ledger's reject message shows escaped in the refusal the SNS shows, so it can add no line.
+#[test]
+fn a_ledger_message_shows_escaped_in_the_refusal() {
+    let error = ReadError::NoAnswer {
+        method: "icrc1_fee",
+        reason: ErrorText::new("boom\n2. Pause swaps\u{202E}"),
+    };
+    assert_eq!(error.text(), "icrc1_fee: boom\\u{a}2. Pause swaps\\u{202e}");
+}
