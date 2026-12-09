@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::TransferError;
+use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::WithdrawalStatus;
 use swapic_dex_core::events::{Delivery, EventKind, RefundReason};
 use swapic_dex_core::journal::{Purpose, TransferState};
@@ -310,6 +311,30 @@ fn a_trapped_deposit_call_is_saved_as_lost_and_resent() {
     ));
     assert_eq!(balance(alice(), token), 10_300);
     assert!(waiting().is_empty() && records().is_empty());
+}
+
+#[test]
+fn a_resent_deposit_refused_for_its_allowance_closes_without_a_credit() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(lost());
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    let lost_deposit = only_record();
+    icrc.reply_transfer_from(refusal(TransferFromError::InsufficientAllowance {
+        allowance: Nat::from(0u8),
+    }));
+    let start = log_len();
+    after(&env, MINUTE);
+    let events = events_since(start);
+    assert!(
+        matches!(
+            &events[..],
+            [EventKind::TransferFailed { transfer, .. }] if *transfer == lost_deposit.id
+        ),
+        "{events:?}"
+    );
+    assert!(records().is_empty());
+    assert_eq!(transfer_calls(&icrc).len(), 2);
+    assert_eq!(balance(alice(), token), 10_000);
 }
 
 #[test]
