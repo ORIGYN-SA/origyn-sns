@@ -7,6 +7,8 @@ use pocket_ic::common::rest::RawMessageId;
 use swapic_dex_api_canister::add_liquidity::{self, AddLiquidityArgs};
 use swapic_dex_api_canister::collect_fees::{self, CollectFeesArgs};
 use swapic_dex_api_canister::create_pool::{self, CreatePoolArgs};
+use swapic_dex_api_canister::get_pools::GetPoolsArgs;
+use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::open_position::{self, OpenPositionArgs};
 use swapic_dex_api_canister::remove_liquidity::{self, RemoveLiquidityArgs};
 use swapic_dex_api_canister::swap::{self, SwapArgs};
@@ -19,6 +21,7 @@ use swapic_dex_core::store::Snapshot;
 use swapic_dex_core::types::{Account as CoreAccount, TokenId};
 
 use crate::swapic_dex_suite::setup::custody::{user, wire, CustodyEnv, Token};
+use crate::swapic_dex_suite::setup::fake_ledger::FakeLedger;
 use crate::swapic_dex_suite::setup::ledgers::LedgerCode;
 
 /// The fee tiers `init_args` installs, in pips.
@@ -407,6 +410,21 @@ impl CustodyEnv {
         self.query("get_position", &id)
     }
 
+    /// Every pool, in id order.
+    pub fn pools(&self) -> Vec<PoolView> {
+        self.query("get_pools", &GetPoolsArgs::default())
+    }
+
+    /// The open positions of `owner`, in opening order.
+    pub fn positions_of(&self, owner: Account) -> Vec<PositionView> {
+        let args = GetPositionsArgs {
+            owner: wire(owner),
+            start_after: None,
+            limit: None,
+        };
+        self.query("get_positions", &args)
+    }
+
     /// Submits one call per argument, `BATCH` at a time, so a round runs many of them, and
     /// returns the replies in order.
     pub fn submit_all<A: CandidType, R: CandidType + serde::de::DeserializeOwned>(
@@ -481,6 +499,25 @@ impl CustodyEnv {
         let result = call();
         assert_eq!(self.event_count(), events, "the call wrote an event");
         assert!(self.dex.state_dump() == state, "the call changed the state");
+        result
+    }
+
+    /// Runs `call`, which must move nothing: no fake ledger gets a call, and the DEX's state
+    /// and event log stay as they were.
+    pub fn moves_nothing<R>(&self, call: impl FnOnce() -> R) -> R {
+        let ledgers = [
+            self.fake_ledger(self.fake),
+            self.fake_ledger(self.fake_other),
+        ];
+        let calls = |ledgers: &[FakeLedger]| -> Vec<usize> {
+            ledgers
+                .iter()
+                .map(|ledger| ledger.received().len())
+                .collect()
+        };
+        let before = calls(&ledgers);
+        let result = self.changes_nothing(call);
+        assert_eq!(calls(&ledgers), before, "a ledger was called");
         result
     }
 
