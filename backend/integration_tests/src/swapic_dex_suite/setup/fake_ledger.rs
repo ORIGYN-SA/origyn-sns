@@ -99,7 +99,23 @@ pub struct Received {
     pub arg: ReceivedArg,
 }
 
+/// The subaccount of the DEX that an approval's ICRC-2 check takes 0 tokens from.
+pub const APPROVAL_CHECK_SUBACCOUNT: [u8; 32] = [0xFF; 32];
+
 impl Received {
+    /// Whether this is the ICRC-2 check of an approval: a `icrc2_transfer_from` of 0 tokens
+    /// from the DEX's check subaccount to the DEX.
+    pub fn is_approval_check(&self) -> bool {
+        match &self.arg {
+            ReceivedArg::TransferFrom(arg) => {
+                arg.amount == 0u8
+                    && arg.from.owner == self.caller
+                    && arg.from.subaccount == Some(APPROVAL_CHECK_SUBACCOUNT)
+            }
+            ReceivedArg::Transfer(_) => false,
+        }
+    }
+
     /// The `created_at_time` the caller set.
     pub fn created_at_time(&self) -> Option<u64> {
         match &self.arg {
@@ -231,7 +247,26 @@ impl FakeLedger {
         self.update("call_as_ledger", &call)
     }
 
+    /// Every transfer call received, in order, except the ICRC-2 checks of approvals (see
+    /// `approval_checks`), so a test counts the calls of its deposits and withdrawals.
     pub fn received(&self) -> Vec<Received> {
+        self.received_all()
+            .into_iter()
+            .filter(|received| !received.is_approval_check())
+            .collect()
+    }
+
+    /// The ICRC-2 checks the DEX made when an approval proposal read this ledger: one in the
+    /// validator and one in the executor.
+    pub fn approval_checks(&self) -> Vec<Received> {
+        self.received_all()
+            .into_iter()
+            .filter(Received::is_approval_check)
+            .collect()
+    }
+
+    /// Every transfer call received, in order.
+    pub fn received_all(&self) -> Vec<Received> {
         self.query("received_calls")
     }
 

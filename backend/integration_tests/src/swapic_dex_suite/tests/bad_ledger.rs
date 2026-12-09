@@ -20,6 +20,9 @@ use crate::swapic_dex_suite::setup::custody::{
 use crate::swapic_dex_suite::setup::fake_ledger::{
     Method, Misbehaviour, OutgoingCall, Query, ReceivedArg,
 };
+use crate::swapic_dex_suite::setup::governance::{
+    approve_token, assert_failed, assert_refused, FakeSpec, SETTINGS,
+};
 use crate::swapic_dex_suite::setup::resolving_args;
 
 /// The ledger's duplicate window, in seconds.
@@ -964,6 +967,191 @@ fn row_15_a_deposit_refused_for_funds_after_a_lost_answer_closes_uncredited() {
                 LedgerKind::Other => settles_once_or_sticks(c, token, &[first, second]),
             }
         }
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// The ledger row 16 approves: it lists ICRC-1 and ICRC-2 and answers as `spec` says.
+fn install_liar(
+    c: &CustodyEnv,
+    symbol: &str,
+    decimals: u8,
+) -> crate::swapic_dex_suite::setup::fake_ledger::FakeLedger {
+    let spec = FakeSpec {
+        symbol,
+        decimals,
+        fee: FAKE_FEE,
+    };
+    c.dex.install_fake(c.minter, &spec)
+}
+
+/// The DEX still has its three tokens, and `ledger` is not one of them.
+fn assert_not_approved(c: &CustodyEnv, ledger: candid::Principal) {
+    assert_eq!(c.dex.config().token_count, 3);
+    assert!(c.dex.tokens().iter().all(|view| view.ledger != ledger));
+}
+
+/// Row 16: the ledger lists ICRC-2 but its `icrc2_transfer_from` fails. The validator refuses
+/// the approval; when only the executor's check fails, the proposal fails.
+#[test]
+fn row_16_a_ledger_that_lists_icrc2_without_a_working_transfer_from_is_refused() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let liar = install_liar(c, "LIAR", 8);
+        let approval = [approve_token(
+            liar.id,
+            "LIAR",
+            8,
+            FAKE_FEE,
+            LedgerKind::Dfinity,
+        )];
+
+        liar.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
+        assert_refused(
+            &c.dex.propose_settings(approval.to_vec()),
+            "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call \
+             (reject code 5)",
+        );
+
+        // The validator's check passes; the executor's traps.
+        liar.hold_next(1);
+        let call = c.dex.submit_actions(SETTINGS, &approval);
+        c.rounds(10);
+        liar.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
+        liar.release();
+        assert_failed(
+            &c.dex.await_actions(call),
+            "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call \
+             (reject code 5)",
+        );
+        assert_eq!(liar.approval_checks().len(), 3);
+        assert_not_approved(c, liar.id);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 16: decimals or a fee other than the proposal states, and a fee beyond 128 bits.
+#[test]
+fn row_16_a_ledger_that_reports_other_decimals_or_another_fee_is_refused() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let liar = install_liar(c, "LIAR", 18);
+        let approval = |decimals: u8, fee: u128| {
+            vec![approve_token(
+                liar.id,
+                "LIAR",
+                decimals,
+                fee,
+                LedgerKind::Other,
+            )]
+        };
+        assert_refused(
+            &c.dex.propose_settings(approval(8, FAKE_FEE)),
+            "the ledger has 18 decimals, not 8",
+        );
+        assert_refused(
+            &c.dex.propose_settings(approval(18, FAKE_FEE + 1)),
+            "the ledger's fee is 10, not 11",
+        );
+        liar.set_answer(Query::Fee, Some(beyond_128_bits()));
+        assert_refused(
+            &c.dex.propose_settings(approval(18, FAKE_FEE)),
+            "icrc1_fee is larger than 128 bits",
+        );
+        assert_not_approved(c, liar.id);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 16: a symbol over 32 bytes, stated in the proposal (refused before the DEX calls the
+/// ledger) or reported by the ledger.
+#[test]
+fn row_16_a_symbol_over_32_bytes_is_refused() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let long = "L".repeat(33);
+        let liar = install_liar(c, &long, 8);
+        let stated = approve_token(liar.id, &long, 8, FAKE_FEE, LedgerKind::Dfinity);
+        assert_refused(
+            &c.dex.propose_settings(vec![stated]),
+            "the symbol has 33 bytes; at most 32 are allowed",
+        );
+        assert!(liar.received_all().is_empty());
+        let short = approve_token(liar.id, "LIAR", 8, FAKE_FEE, LedgerKind::Dfinity);
+        assert_refused(
+            &c.dex.propose_settings(vec![short]),
+            "the ledger's symbol has 33 bytes; at most 32 are allowed",
+        );
+        assert_not_approved(c, liar.id);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 16: metadata of 800 KB (a 400 KB symbol, and the same name). Refused without the
+/// symbol in the refusal, and the heap stays flat over three tries.
+#[test]
+fn row_16_huge_metadata_is_refused_and_the_heap_stays_flat() {
+    const SYMBOL_BYTES: usize = 400_000;
+    with_custody(|c| {
+        c.bystander_deposits();
+        let liar = install_liar(c, &"H".repeat(SYMBOL_BYTES), 8);
+        let heap: Vec<u128> = (0..3)
+            .map(|_| {
+                let approval = approve_token(liar.id, "LIAR", 8, FAKE_FEE, LedgerKind::Dfinity);
+                let refused = c.dex.propose_settings(vec![approval]);
+                assert_refused(
+                    &refused,
+                    "the ledger's symbol has 400000 bytes; at most 32 are allowed",
+                );
+                assert!(refused.unwrap_err().len() < 1_000);
+                c.heap_bytes()
+            })
+            .collect();
+        assert!(
+            heap[2].saturating_sub(heap[0]) < SYMBOL_BYTES as u128,
+            "{heap:?}"
+        );
+        assert_not_approved(c, liar.id);
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Row 16: a ledger that never answers one of the reads, and a stopped ledger that answers
+/// none. The validator waits out its bounded wait and refuses; the other tokens keep working
+/// meanwhile.
+#[test]
+fn row_16_a_ledger_that_never_answers_the_reads_is_refused() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let liar = install_liar(c, "LIAR", 8);
+        let approval = [approve_token(
+            liar.id,
+            "LIAR",
+            8,
+            FAKE_FEE,
+            LedgerKind::Dfinity,
+        )];
+        liar.hold_next(1);
+        let call = c.dex.submit_actions(SETTINGS, &approval);
+        c.rounds(10);
+        c.deposit_ok(c.fake_other, bob(), 1_000);
+        c.pass_call_timeout();
+        assert_refused(
+            &c.dex.await_actions(call),
+            "action 1 of 1 (ApproveToken): icrc2_transfer_from: no reply before the wait ended \
+             (reject code 6)",
+        );
+        liar.release();
+
+        c.pic()
+            .stop_canister(liar.id, Some(c.minter))
+            .expect("the ledger did not stop");
+        assert_refused(
+            &c.dex.propose_settings(approval.to_vec()),
+            "action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call (reject \
+             code 5)",
+        );
+        assert_not_approved(c, liar.id);
         c.assert_bystander_unharmed();
     });
 }

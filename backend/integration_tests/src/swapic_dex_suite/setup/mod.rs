@@ -5,6 +5,7 @@
 
 pub mod custody;
 pub mod fake_ledger;
+pub mod governance;
 pub mod ledgers;
 
 use std::cell::RefCell;
