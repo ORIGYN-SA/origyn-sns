@@ -232,7 +232,9 @@ pub enum EventKind {
     },
     /// Deposited tokens went back to the wallet, or stayed in the DEX balance when they could
     /// not go back, because the call they paid for (`purpose`: a swap or a liquidity call)
-    /// could not use them.
+    /// could not use them. `deposits` are the deposits of the call that landed and are
+    /// credited by this event; a deposit that settled late is the journal record the reason
+    /// names instead.
     #[n(25)]
     DepositRefunded {
         #[n(0)]
@@ -241,6 +243,8 @@ pub enum EventKind {
         reason: RefundReason,
         #[n(2)]
         refunds: Vec<Delivery>,
+        #[n(3)]
+        deposits: Vec<DepositReceipt>,
     },
     /// A `deposit` call landed at ledger block `block_index`: `from`'s DEX balance got
     /// `amount`.
@@ -347,6 +351,22 @@ pub enum RefundReason {
         #[n(2)]
         duplicate: bool,
     },
+}
+
+/// A deposit the ledger executed at `block_index`: `amount` from the wallet account `from`,
+/// sent with `memo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct DepositReceipt {
+    #[n(0)]
+    pub token: TokenId,
+    #[n(1)]
+    pub from: Account,
+    #[cbor(n(2), with = "cbor::uint128")]
+    pub amount: u128,
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub memo: [u8; 16],
+    #[cbor(n(4), with = "cbor::uint128")]
+    pub block_index: u128,
 }
 
 /// Where an operation's input came from. The account is in the event.

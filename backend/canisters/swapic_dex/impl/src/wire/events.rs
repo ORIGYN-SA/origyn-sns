@@ -4,8 +4,8 @@
 use candid::Principal;
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, EventKind, FeesCollected, HopRecord, LiquidityAdded, LiquidityRemoved, Minimums,
-    PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{FailCause, LedgerError, LedgerReply, RetryReason};
 use swapic_dex_core::route::SwapMode;
@@ -213,10 +213,12 @@ pub fn event_kind_view(kind: &EventKind, store: &impl Store) -> Option<api::Even
             purpose,
             reason,
             refunds,
+            deposits,
         } => api::EventKindView::DepositRefunded {
             purpose: purpose_to_wire(*purpose),
             reason: names.refund_reason(reason)?,
             refunds: names.deliveries(refunds)?,
+            deposits: names.receipts(deposits)?,
         },
         EventKind::Deposited {
             token,
@@ -321,6 +323,21 @@ impl<S: Store> Names<'_, S> {
 
     fn deliveries(&self, deliveries: &[Delivery]) -> Option<Vec<api::DeliveryRecord>> {
         deliveries.iter().map(|d| self.delivery(d)).collect()
+    }
+
+    fn receipts(&self, receipts: &[DepositReceipt]) -> Option<Vec<api::DepositReceiptRecord>> {
+        receipts
+            .iter()
+            .map(|receipt| {
+                Some(api::DepositReceiptRecord {
+                    token: self.ledger(receipt.token)?,
+                    from: account_to_wire(&receipt.from),
+                    amount: nat_from_u128(receipt.amount),
+                    memo: receipt.memo.to_vec(),
+                    block_index: nat_from_u128(receipt.block_index),
+                })
+            })
+            .collect()
     }
 
     fn hop(&self, hop: &HopRecord) -> Option<api::HopRecord> {

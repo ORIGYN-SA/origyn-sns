@@ -123,6 +123,55 @@ fn memo_is_the_prefix_then_the_big_endian_id() {
 }
 
 #[test]
+fn deposit_memo_is_its_own_prefix_then_the_big_endian_attempt() {
+    assert_eq!(
+        &deposit_memo(0x0102_0304_0506_0708),
+        b"SWAPICDP\x01\x02\x03\x04\x05\x06\x07\x08"
+    );
+    assert_eq!(&deposit_memo(u64::MAX)[8..], &[0xFF; 8]);
+    assert_ne!(deposit_memo(1), deposit_memo(2));
+    // A deposit memo never equals a withdrawal memo, whatever the numbers.
+    assert_ne!(deposit_memo(5), memo(TransferId(5)));
+}
+
+fn deposit_call() -> DepositCall {
+    DepositCall {
+        token: TokenId(3),
+        from: alice(),
+        amount: 1_000,
+        purpose: Purpose::AddLiquidity,
+        memo: deposit_memo(77),
+        created_at_time: NOW - 3,
+    }
+}
+
+#[test]
+fn a_deposit_call_becomes_a_record_with_its_own_memo_and_time() {
+    let record = deposit_call().record(TransferId(41), EventId(8));
+    assert_eq!(record.memo, deposit_memo(77));
+    assert_eq!(record.created_at_time, NOW - 3);
+    assert_eq!(record.state, TransferState::InFlight { since: NOW - 3 });
+    assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
+    assert_eq!(record.owner, Owner::Account(alice()));
+    assert_eq!((record.id, record.token), (TransferId(41), TokenId(3)));
+    assert_eq!((record.amount, record.fee), (1_000, None));
+    assert_eq!(
+        (record.purpose, record.event),
+        (Purpose::AddLiquidity, EventId(8))
+    );
+    assert_eq!(record.in_transit(), None);
+}
+
+#[test]
+fn a_deposit_call_survives_its_encoding() {
+    let call = DepositCall {
+        amount: u128::MAX,
+        ..deposit_call()
+    };
+    assert_eq!(round_trip(&call), call);
+}
+
+#[test]
 fn deposit_records_hold_the_amount_without_a_fee() {
     let record = deposit();
     assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
@@ -921,6 +970,44 @@ fn late_deposit_stays_credited_when_it_cannot_go_back() {
         late_deposit(&withdrawal(), 10, false, false),
         LateDeposit::Keep
     );
+}
+
+#[test]
+fn only_swap_and_liquidity_deposits_go_back_when_late() {
+    let sent_back = [Purpose::Swap, Purpose::AddLiquidity];
+    for purpose in [
+        Purpose::Deposit,
+        Purpose::Withdraw,
+        Purpose::Swap,
+        Purpose::AddLiquidity,
+        Purpose::RemoveLiquidity,
+        Purpose::CollectFees,
+        Purpose::Refund,
+        Purpose::ProtocolFees,
+    ] {
+        assert_eq!(
+            purpose.refunds_late_deposit(),
+            sent_back.contains(&purpose),
+            "{purpose:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refund_lands_the_deposit_less_one_fee_or_nothing() {
+    let amounts = |amount, fee| Some(WithdrawalAmounts { amount, fee });
+    assert_eq!(refund_amounts(1_000, 10, false, false), amounts(990, 10));
+    assert_eq!(refund_amounts(1_000, 999, false, false), amounts(1, 999));
+    assert_eq!(refund_amounts(1_000, 0, false, false), amounts(1_000, 0));
+    // What leaves the books is exactly the deposit.
+    let total = refund_amounts(u128::MAX, 7, false, false).and_then(|a| a.total());
+    assert_eq!(total, Some(u128::MAX));
+    // Dust at or below the fee, a paused withdrawal switch or a paused token: nothing goes back.
+    for fee in [1_000, 1_001, u128::MAX] {
+        assert_eq!(refund_amounts(1_000, fee, false, false), None);
+    }
+    assert_eq!(refund_amounts(1_000, 10, true, false), None);
+    assert_eq!(refund_amounts(1_000, 10, false, true), None);
 }
 
 #[test]

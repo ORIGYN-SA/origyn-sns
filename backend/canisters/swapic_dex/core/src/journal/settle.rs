@@ -1,7 +1,7 @@
 use crate::types::{Account, LedgerKind, TokenId};
 
 use super::{
-    FailCause, LedgerError, LedgerReply, Owner, Purpose, RetryReason, TransferKind, TransferRecord,
+    FailCause, LedgerError, LedgerReply, Owner, RetryReason, TransferKind, TransferRecord,
     TransferState, WithdrawalAmounts,
 };
 
@@ -180,30 +180,40 @@ pub enum LateDeposit {
 }
 
 /// The rule for a deposit that the settle timer finds executed: the deposit of a swap or a
-/// liquidity call goes back to the wallet it came from, less one ledger fee, if it is above
-/// that fee and neither withdrawals nor the token are paused; anything else (a `deposit`
-/// call, dust, a paused withdrawal) stays credited.
+/// liquidity call goes back to the wallet it came from, by `refund_amounts`; anything else (a
+/// `deposit` call, dust, a paused withdrawal) stays credited.
 pub fn late_deposit(
     record: &TransferRecord,
     token_fee: u128,
     withdrawals_paused: bool,
     token_paused: bool,
 ) -> LateDeposit {
-    let refundable = matches!(record.purpose, Purpose::Swap | Purpose::AddLiquidity)
-        && !withdrawals_paused
-        && !token_paused;
-    match (record.kind, record.amount.checked_sub(token_fee)) {
-        (TransferKind::Deposit { from }, Some(amount)) if refundable && amount > 0 => {
-            LateDeposit::Refund {
-                to: from,
-                amounts: WithdrawalAmounts {
-                    amount,
-                    fee: token_fee,
-                },
-            }
+    let amounts = refund_amounts(record.amount, token_fee, withdrawals_paused, token_paused);
+    match (record.kind, amounts) {
+        (TransferKind::Deposit { from }, Some(amounts))
+            if record.purpose.refunds_late_deposit() =>
+        {
+            LateDeposit::Refund { to: from, amounts }
         }
         _ => LateDeposit::Keep,
     }
+}
+
+/// How `deposited` tokens go back to the wallet they came from: what lands is the deposit less
+/// one ledger fee, so the books pay exactly `deposited`. `None` when nothing would land (the
+/// deposit is at or below the fee) or when withdrawals or the token are paused: the tokens
+/// then stay in the payer's DEX balance.
+pub fn refund_amounts(
+    deposited: u128,
+    token_fee: u128,
+    withdrawals_paused: bool,
+    token_paused: bool,
+) -> Option<WithdrawalAmounts> {
+    let amount = deposited.checked_sub(token_fee)?;
+    (amount > 0 && !withdrawals_paused && !token_paused).then_some(WithdrawalAmounts {
+        amount,
+        fee: token_fee,
+    })
 }
 
 impl TransferRecord {

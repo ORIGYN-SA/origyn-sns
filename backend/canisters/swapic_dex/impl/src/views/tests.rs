@@ -719,6 +719,7 @@ fn state_with_wide_events(env: &TestEnv) -> TestState {
                 error: ErrorText::new("slippage"),
             },
             refunds: vec![refund; 1_000],
+            deposits: Vec::new(),
         };
         commit_kind(&mut state, env, kind);
     }

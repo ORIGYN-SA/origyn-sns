@@ -16,12 +16,15 @@ use crate::types::{cbor, Account, EventId, TokenId, TransferId};
 
 pub use reply::{ErrorText, FailCause, LedgerError, LedgerReply, RetryReason};
 pub use settle::{
-    late_deposit, on_reply, timer_step, Credit, CreditOverflow, LateDeposit, Settlement, TimerStep,
-    DEDUP_WINDOW_NANOS,
+    late_deposit, on_reply, refund_amounts, timer_step, Credit, CreditOverflow, LateDeposit,
+    Settlement, TimerStep, DEDUP_WINDOW_NANOS,
 };
 
-/// The first eight bytes of every memo.
+/// The first eight bytes of every withdrawal memo.
 pub const MEMO_PREFIX: [u8; 8] = *b"SWAPICDX";
+
+/// The first eight bytes of every deposit memo.
+pub const DEPOSIT_MEMO_PREFIX: [u8; 8] = *b"SWAPICDP";
 
 /// The direction of a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
@@ -81,6 +84,14 @@ pub enum Purpose {
     /// A collection of protocol fees.
     #[n(7)]
     ProtocolFees,
+}
+
+impl Purpose {
+    /// Whether a deposit for this purpose goes back to its wallet when it lands after its call
+    /// ended: the deposits of swaps and liquidity calls do; a `deposit` call's tokens stay.
+    pub fn refunds_late_deposit(self) -> bool {
+        matches!(self, Self::Swap | Self::AddLiquidity)
+    }
 }
 
 /// Where a transfer stands. Settled and failed transfers are deleted.
@@ -171,12 +182,23 @@ pub enum RecipientError {
     MintingAccount,
 }
 
-/// The memo of a transfer: `SWAPICDX`, then the transfer id as a big-endian u64. Unique per
-/// transfer, so two equal withdrawals are never mistaken for duplicates.
+/// The memo of a withdrawal: `SWAPICDX`, then the transfer id as a big-endian u64. Unique
+/// per transfer, so two equal withdrawals are never mistaken for duplicates.
 pub fn memo(id: TransferId) -> [u8; 16] {
+    memo_of(MEMO_PREFIX, id.0)
+}
+
+/// The memo of a deposit call: `SWAPICDP`, then the call's attempt number as a big-endian
+/// u64. The canister numbers its deposit calls and never reuses a number, so two equal
+/// deposits are never mistaken for duplicates.
+pub fn deposit_memo(attempt: u64) -> [u8; 16] {
+    memo_of(DEPOSIT_MEMO_PREFIX, attempt)
+}
+
+fn memo_of(prefix: [u8; 8], number: u64) -> [u8; 16] {
     let mut memo = [0u8; 16];
     memo.iter_mut()
-        .zip(MEMO_PREFIX.iter().chain(id.0.to_be_bytes().iter()))
+        .zip(prefix.iter().chain(number.to_be_bytes().iter()))
         .for_each(|(slot, byte)| *slot = *byte);
     memo
 }
@@ -210,6 +232,49 @@ impl WithdrawalAmounts {
     /// What leaves the books: `amount + fee`.
     pub fn total(&self) -> Option<u128> {
         self.amount.checked_add(self.fee)
+    }
+}
+
+/// The fixed arguments of one deposit call, chosen before the call and kept by every identical
+/// resend: `amount` from the wallet account `from` into the DEX, for `purpose`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct DepositCall {
+    #[n(0)]
+    pub token: TokenId,
+    #[n(1)]
+    pub from: Account,
+    #[cbor(n(2), with = "cbor::uint128")]
+    pub amount: u128,
+    #[n(3)]
+    pub purpose: Purpose,
+    #[cbor(n(4), with = "minicbor::bytes")]
+    pub memo: [u8; 16],
+    #[n(5)]
+    pub created_at_time: u64,
+}
+
+impl DepositCall {
+    /// The journal record of this call, written by the commit of event `event`. It keeps the
+    /// call's memo and time, so a resend is the identical call. The canister makes a call only
+    /// for an amount above zero.
+    pub fn record(&self, id: TransferId, event: EventId) -> TransferRecord {
+        let start = RecordStart {
+            purpose: self.purpose,
+            event,
+            now: self.created_at_time,
+        };
+        let from = self.from;
+        TransferRecord {
+            amount: self.amount,
+            memo: self.memo,
+            ..TransferRecord::fresh(
+                id,
+                self.token,
+                TransferKind::Deposit { from },
+                Owner::Account(from),
+                start,
+            )
+        }
     }
 }
 

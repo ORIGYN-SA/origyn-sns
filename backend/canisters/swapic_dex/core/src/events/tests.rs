@@ -269,6 +269,13 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
                 transfer: Some(TransferId(4)),
             },
             refunds: vec![wallet(12), credit(3)],
+            deposits: vec![DepositReceipt {
+                token: TokenId(1),
+                from: alice(),
+                amount: 3,
+                memo: [0xCD; 16],
+                block_index: u128::MAX,
+            }],
         },
         EventKind::Deposited {
             token: TokenId(2),
@@ -458,9 +465,10 @@ const GOLDEN_KINDS: [(u8, &str); 26] = [
     (
         25,
         concat!(
-            "821819838203808201820204828201850c82581d020202020202020202020202020202020202020202020202",
+            "821819848203808201820204828201850c82581d020202020202020202020202020202020202020202020202",
             "020202020258200303030303030303030303030303030303030303030303030303030303030303011903e80a",
-            "820083824a01010101010101010101400003",
+            "820083824a01010101010101010101400003818501824a01010101010101010101400350cdcdcdcdcdcdcdcd",
+            "cdcdcdcdcdcdcdcdc250ffffffffffffffffffffffffffffffff",
         ),
     ),
     (

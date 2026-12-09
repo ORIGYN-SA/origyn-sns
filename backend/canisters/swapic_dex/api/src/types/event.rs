@@ -106,6 +106,16 @@ pub enum DeliveryRecord {
     },
 }
 
+/// A deposit the ledger executed at `block_index`, sent with `memo`.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DepositReceiptRecord {
+    pub token: Principal,
+    pub from: Account,
+    pub amount: Nat,
+    pub memo: Vec<u8>,
+    pub block_index: Nat,
+}
+
 /// The smallest principal amounts the caller accepted.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Minimums {
@@ -379,11 +389,13 @@ pub enum EventKindView {
         by: TokenPauseBy,
     },
     /// Deposited tokens went back because the call they paid for (`purpose`) could not use
-    /// them; an amount at or below the ledger fee stays in the DEX balance.
+    /// them; an amount at or below the ledger fee stays in the DEX balance. `deposits` are the
+    /// call's deposits that landed and are credited by this event.
     DepositRefunded {
         purpose: TransferPurpose,
         reason: RefundReasonRecord,
         refunds: Vec<DeliveryRecord>,
+        deposits: Vec<DepositReceiptRecord>,
     },
     /// A `deposit` call landed at ledger block `block_index`.
     Deposited {

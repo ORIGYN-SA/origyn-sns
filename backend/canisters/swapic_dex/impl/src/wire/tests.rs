@@ -2,8 +2,8 @@ use alloy_primitives::U256;
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, EventKind, FeesCollected, HopRecord, LiquidityAdded, LiquidityRemoved, Minimums,
-    PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
+    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{
     ErrorText, FailCause, LedgerError, LedgerReply, Purpose, RetryReason,
@@ -1024,6 +1024,13 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     error: text("slippage"),
                 },
                 refunds: vec![to_wallet(0)],
+                deposits: vec![DepositReceipt {
+                    token: TokenId(1),
+                    from: account(3),
+                    amount: 1_000,
+                    memo: [7; 16],
+                    block_index: u128::MAX,
+                }],
             },
             V::DepositRefunded {
                 purpose: api::TransferPurpose::Swap,
@@ -1031,6 +1038,13 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     error: "slippage".to_string(),
                 },
                 refunds: vec![wallet_record(ledger(1))],
+                deposits: vec![api::DepositReceiptRecord {
+                    token: ledger(2),
+                    from: account_to_wire(&account(3)),
+                    amount: nat_from_u128(1_000),
+                    memo: vec![7; 16],
+                    block_index: nat_from_u128(u128::MAX),
+                }],
             },
         ),
         (
@@ -1041,6 +1055,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     transfer: Some(TransferId(3)),
                 },
                 refunds: Vec::new(),
+                deposits: Vec::new(),
             },
             V::DepositRefunded {
                 purpose: api::TransferPurpose::AddLiquidity,
@@ -1049,6 +1064,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     transfer: Some(3),
                 },
                 refunds: Vec::new(),
+                deposits: Vec::new(),
             },
         ),
         (
@@ -1059,6 +1075,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     transfer: None,
                 },
                 refunds: vec![to_wallet(1)],
+                deposits: Vec::new(),
             },
             V::DepositRefunded {
                 purpose: api::TransferPurpose::AddLiquidity,
@@ -1067,6 +1084,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     transfer: None,
                 },
                 refunds: vec![wallet_record(ledger(2))],
+                deposits: Vec::new(),
             },
         ),
         (
@@ -1078,6 +1096,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     duplicate: true,
                 },
                 refunds: vec![to_dex(1, 3)],
+                deposits: Vec::new(),
             },
             V::DepositRefunded {
                 purpose: api::TransferPurpose::Swap,
@@ -1087,6 +1106,7 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                     duplicate: true,
                 },
                 refunds: vec![dex_record(ledger(2), 3)],
+                deposits: Vec::new(),
             },
         ),
         (
@@ -1234,6 +1254,7 @@ fn a_kind_naming_a_token_or_pool_without_a_row_has_no_view() {
                 duplicate: false,
             },
             refunds: vec![to_dex(0, 1), to_wallet(9)],
+            deposits: Vec::new(),
         },
         EventKind::DepositRefunded {
             purpose: Purpose::AddLiquidity,
@@ -1242,6 +1263,21 @@ fn a_kind_naming_a_token_or_pool_without_a_row_has_no_view() {
                 transfer: None,
             },
             refunds: Vec::new(),
+            deposits: Vec::new(),
+        },
+        EventKind::DepositRefunded {
+            purpose: Purpose::Swap,
+            reason: RefundReason::OperationFailed {
+                error: text("slippage"),
+            },
+            refunds: Vec::new(),
+            deposits: vec![DepositReceipt {
+                token: TokenId(9),
+                from: account(1),
+                amount: 1,
+                memo: [0; 16],
+                block_index: 1,
+            }],
         },
         EventKind::Deposited {
             token: TokenId(9),
