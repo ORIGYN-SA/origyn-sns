@@ -11,6 +11,7 @@ use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::{Account, Config, PauseState, TokenId, TokenInfo};
 use tracing::error;
 
+use super::heap::HoldGuard;
 use super::withdrawals::{add_withdrawal, NewWithdrawal, SaveError};
 use super::Custody;
 use crate::env::Env;
@@ -41,18 +42,36 @@ pub enum Closing {
     Resend(TransferRecord),
 }
 
+/// Why a record did not close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotClosed {
+    /// Another call closed or changed the record since it was read: that call settles it.
+    Changed,
+    /// The closing credit does not fit 128 bits.
+    CreditOverflow,
+}
+
 impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
-    /// Settles `reply`, the answer to the call of `record` on `token`'s ledger, in a commit.
-    /// A record that is no longer in the journal was settled already and stays untouched.
+    /// Settles `reply`, the answer to the call of `record`, in a commit. The caller holds the
+    /// record with `hold`. The answer comes after an await, so the stored record and the
+    /// token row are read again here: a record another call closed or changed meanwhile
+    /// stays untouched.
     pub(super) async fn settle(
         &self,
         record: &TransferRecord,
-        token: &TokenInfo,
         reply: &LedgerReply,
+        hold: &HoldGuard,
     ) -> Closing {
-        if read_state(|state| state.store.transfer(record.id)).is_none() {
+        let token = read_state(|state| {
+            let store = &state.store;
+            still_open(store, record)
+                .then(|| store.token(record.token))
+                .flatten()
+        });
+        let Some(token) = token else {
             return Closing::Open;
-        }
+        };
+        let token = &token;
         let now = self.env.now();
         match on_reply(record, token.ledger_kind, reply, now) {
             Settlement::Settled {
@@ -87,7 +106,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     Closing::Open
                 }
             }
-            Settlement::RefreshFee => self.refresh_fee(record, token, reply).await,
+            Settlement::RefreshFee => self.refresh_fee(record, token, reply, hold).await,
         }
     }
 
@@ -193,7 +212,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// Deletes `record` in a commit of `kind`, with what it brings to the books: an executed
     /// deposit credits its payer, a withdrawal that did not execute gives `amount + fee` back.
     /// A credit that does not fit 128 bits leaves the record Stuck instead, never a smaller
-    /// credit. False when the record stays open.
+    /// credit. A record another call closed or changed is left to that call. False when this
+    /// call did not close the record.
     fn close(
         &self,
         record: &TransferRecord,
@@ -202,8 +222,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         kind: EventKind,
     ) -> bool {
         match read_state(|state| closing_changes(&state.store, record, executed)) {
-            Some(changes) => self.commit(kind, changes).is_ok(),
-            None => {
+            Ok(changes) => self.commit(kind, changes).is_ok(),
+            Err(NotClosed::Changed) => false,
+            Err(NotClosed::CreditOverflow) => {
                 self.stuck(record.after_stuck(Some(reply), self.env.now()));
                 false
             }
@@ -278,14 +299,17 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// BadFee on a withdrawal's first answer: the DEX reads the ledger's fee again (never the
     /// fee the error names), stores it, and fails the withdrawal. It is never sent again with
-    /// another fee, so what lands is never less than what the caller set.
+    /// another fee, so what lands is never less than what the caller set. The hold is renewed
+    /// for the fee read, so the settle timer leaves the record alone meanwhile.
     async fn refresh_fee(
         &self,
         record: &TransferRecord,
         token: &TokenInfo,
         reply: &LedgerReply,
+        hold: &HoldGuard,
     ) -> Closing {
         let old_fee = record.fee.unwrap_or_default();
+        hold.renew(self.env.now());
         let new_fee = match self.ledger.icrc1_fee(token.ledger, self.timeout()).await {
             LedgerOutcome::Ok(fee) => u128_from_nat(&fee),
             _ => None,
@@ -329,9 +353,31 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 }
 
+/// The changes that delete `record`, with its closing credit, made only while `record` is
+/// still the stored record: compare, then close.
+pub(super) fn closing_changes(
+    store: &impl Store,
+    record: &TransferRecord,
+    executed: bool,
+) -> Result<Changes, NotClosed> {
+    if !still_open(store, record) {
+        return Err(NotClosed::Changed);
+    }
+    deletion_changes(store, record, executed).ok_or(NotClosed::CreditOverflow)
+}
+
+/// Whether `record` is still the stored record, not closed or changed by another call since
+/// it was read. The settle timer's copy counts its last answer as lost only in memory, and
+/// every write of another call changes more than that, or deletes the record.
+fn still_open(store: &impl Store, record: &TransferRecord) -> bool {
+    store
+        .transfer(record.id)
+        .is_some_and(|stored| stored.presumed_unknown() == record.presumed_unknown())
+}
+
 /// The changes that delete `record`, with its closing credit. `None` when the credit does not
 /// fit 128 bits.
-pub(super) fn closing_changes(
+fn deletion_changes(
     store: &impl Store,
     record: &TransferRecord,
     executed: bool,

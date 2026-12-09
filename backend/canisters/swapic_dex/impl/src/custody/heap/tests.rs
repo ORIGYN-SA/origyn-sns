@@ -36,11 +36,11 @@ fn a_hold_older_than_the_backstop_no_longer_counts() {
 #[test]
 fn renewing_moves_the_backstop_of_the_holder_only() {
     let key = Held::Transfer(TransferId(9));
-    let mut guard = hold(key, NOW, BACKSTOP).unwrap();
+    let guard = hold(key, NOW, BACKSTOP).unwrap();
     guard.renew(NOW + 90);
     assert!(is_held(key, NOW + 150, BACKSTOP));
     // A hold taken over after the backstop is not renewed by the old guard.
-    let mut old = guard;
+    let old = guard;
     let new = hold(key, NOW + 300, BACKSTOP).unwrap();
     old.renew(NOW + 301);
     assert!(!is_held(key, NOW + 401, BACKSTOP));

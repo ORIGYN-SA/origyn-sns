@@ -6,7 +6,8 @@
 //! Each run turns waiting deposits whose answer was lost into journal records, then takes up
 //! to `settle_batch` records that are due: it sends their identical calls again on DFINITY
 //! ledgers, or marks them Stuck on other ledgers. Pauses do not stop it: it only finishes
-//! transfers already started.
+//! transfers already started. Stuck records wait for an SNS upgrade, so they alone keep no
+//! run going.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,10 +15,11 @@ use std::time::Duration;
 use futures::future::join_all;
 use swapic_dex_core::journal::{
     on_reply, timer_step, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
-    TransferRecord,
+    TransferRecord, TransferState,
 };
 use swapic_dex_core::store::{Store, StoreScan};
 use swapic_dex_core::types::{EventId, TokenId, TokenInfo, TransferId};
+use tracing::error;
 
 use super::answer::answer;
 use super::books::Closing;
@@ -75,6 +77,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             return;
         }
         heap::set_timer_at(None);
+        self.drop_damaged_deposits();
         if !anything_open() {
             heap::set_cursor(None);
             return;
@@ -159,7 +162,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let id = match &due {
             Due::MarkStuck(record) | Due::Resend(record) => record.id,
         };
-        let Some(mut hold) = heap::hold(Held::Transfer(id), now, self.stale_after()) else {
+        let Some(hold) = heap::hold(Held::Transfer(id), now, self.stale_after()) else {
             return;
         };
         let refund = match due {
@@ -167,7 +170,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 self.stuck(record.after_stuck(None, now));
                 None
             }
-            Due::Resend(record) => self.resend(record, &token, &mut hold).await,
+            Due::Resend(record) => self.resend(record, &token, &hold).await,
         };
         drop(hold);
         if let Some(refund) = refund {
@@ -181,7 +184,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         &self,
         record: TransferRecord,
         token: &TokenInfo,
-        hold: &mut HoldGuard,
+        hold: &HoldGuard,
     ) -> Option<TransferRecord> {
         match record.kind {
             TransferKind::Withdrawal { to } => {
@@ -203,7 +206,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     .icrc2_transfer_from(token.ledger, arg, self.timeout())
                     .await;
                 let reply = answer(outcome, token.ledger_kind).reply();
-                match self.settle(&record, token, &reply).await {
+                match self.settle(&record, &reply, hold).await {
                     Closing::Executed { refund, .. } => refund,
                     _ => None,
                 }
@@ -211,25 +214,53 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
     }
 
+    /// Deletes waiting entries that do not decode, with a log line each that keeps their
+    /// bytes. An entry a running call holds stays: that call has the call in memory and
+    /// saves it. The deleted entries name no token, so the open counts are counted again.
+    fn drop_damaged_deposits(&self) {
+        let now = self.env.now();
+        let stale_after = self.stale_after();
+        let damaged: Vec<(u64, Vec<u8>)> = with_waiting(|waiting| waiting.damaged())
+            .into_iter()
+            .filter(|(attempt, _)| !heap::is_held(Held::Waiting(*attempt), now, stale_after))
+            .collect();
+        if damaged.is_empty() {
+            return;
+        }
+        for (attempt, bytes) in &damaged {
+            with_waiting(|waiting| waiting.remove(*attempt));
+            error!(
+                "the waiting deposit call {attempt} does not decode and is deleted: {bytes:02x?}"
+            );
+        }
+        heap::set_open_counts(open_counts());
+    }
+
     /// After an upgrade: counts the open transfers of each token again from the journal and
     /// the waiting list, and starts the settle timer if any is open.
     pub fn restore(&self) {
-        let records = read_state(|state| state.store.scan_transfers());
-        let waiting = with_waiting(|waiting| waiting.entries());
-        let tokens = records
-            .iter()
-            .map(|(_, record)| record.token)
-            .chain(waiting.iter().map(|(_, entry)| entry.call.token));
-        let mut counts: BTreeMap<TokenId, u32> = BTreeMap::new();
-        for token in tokens {
-            let count = counts.entry(token).or_insert(0);
-            *count = count.saturating_add(1);
-        }
-        heap::set_open_counts(counts);
+        heap::set_open_counts(open_counts());
         if anything_open() {
             self.schedule_run();
         }
     }
+}
+
+/// The open transfers of each token: every journal record, Stuck ones included, and every
+/// waiting deposit call that decodes.
+pub(super) fn open_counts() -> BTreeMap<TokenId, u32> {
+    let records = read_state(|state| state.store.scan_transfers());
+    let waiting = with_waiting(|waiting| waiting.entries());
+    let tokens = records
+        .iter()
+        .map(|(_, record)| record.token)
+        .chain(waiting.iter().map(|(_, entry)| entry.call.token));
+    let mut counts: BTreeMap<TokenId, u32> = BTreeMap::new();
+    for token in tokens {
+        let count = counts.entry(token).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    counts
 }
 
 /// What the timer does with a record now, if anything.
@@ -241,10 +272,28 @@ fn due_now(record: TransferRecord, step: TimerStep) -> Option<Due> {
     }
 }
 
-/// Whether any transfer is open: a journal record or a waiting deposit.
+/// Whether the timer has work: a waiting deposit call that decodes, or a journal record that
+/// is not Stuck.
 fn anything_open() -> bool {
-    read_state(|state| state.store.transfer_count() > 0)
-        || !with_waiting(|waiting| waiting.is_empty())
+    with_waiting(|waiting| waiting.has_entries()) || any_record_to_settle()
+}
+
+/// Whether any journal record is not Stuck, read a page at a time.
+fn any_record_to_settle() -> bool {
+    let mut after = None;
+    loop {
+        let page = read_state(|state| state.store.transfers_after(after, SCAN_PER_RUN));
+        if page
+            .iter()
+            .any(|record| !matches!(record.state, TransferState::Stuck { .. }))
+        {
+            return true;
+        }
+        if page.len() < SCAN_PER_RUN {
+            return false;
+        }
+        after = page.last().map(|record| record.id);
+    }
 }
 
 #[cfg(test)]

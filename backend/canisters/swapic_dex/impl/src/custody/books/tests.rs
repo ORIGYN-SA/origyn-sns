@@ -1,4 +1,8 @@
+use std::time::Duration;
+
 use candid::Nat;
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use swapic_dex_api_canister::WithdrawalStatus;
 use swapic_dex_core::journal::{
     deposit_memo, DepositCall, LedgerError, RetryReason, TransferState, DEDUP_WINDOW_NANOS,
 };
@@ -7,6 +11,7 @@ use swapic_dex_core::types::{LedgerKind, TransferId};
 
 use super::*;
 use crate::custody::fail_commits;
+use crate::custody::heap::{self, Held};
 use crate::custody::testkit::*;
 use crate::ledger::CallTimeout;
 use crate::state::mutate_state;
@@ -95,9 +100,21 @@ fn open_deposit(
     record
 }
 
+/// Settles `reply` for `record` as the call that holds the record does.
+fn settle<L: LedgerClient + Clone + 'static>(
+    custody: &Custody<TestEnv, L>,
+    record: &TransferRecord,
+    reply: &LedgerReply,
+) -> Closing {
+    let now = custody.env().now();
+    let hold = heap::hold(Held::Transfer(record.id), now, custody.stale_after())
+        .expect("no other call holds the record");
+    run(custody.settle(record, reply, &hold))
+}
+
 /// The record after a lost answer, as stored.
-fn lose(custody: &TestCustody, record: &TransferRecord, token: TokenId) -> TransferRecord {
-    let closing = run(custody.settle(record, &token_row(token), &lost_reply()));
+fn lose(custody: &TestCustody, record: &TransferRecord) -> TransferRecord {
+    let closing = settle(custody, record, &lost_reply());
     assert_eq!(closing, Closing::Open);
     only_record()
 }
@@ -128,7 +145,7 @@ fn an_executed_withdrawal_closes_on_both_ledger_kinds_after_any_answers() {
                         record
                     };
                     let start = log_len();
-                    let closing = run(custody.settle(&record, &token_row(token), &reply));
+                    let closing = settle(&custody, &record, &reply);
                     assert_eq!(
                         closing,
                         Closing::Executed {
@@ -168,7 +185,7 @@ fn a_definite_refusal_of_a_first_answer_gives_amount_and_fee_back_on_both_kinds(
             fresh(move || {
                 let (custody, _, _, token, record) = withdrawal_on(kind);
                 let start = log_len();
-                let closing = run(custody.settle(&record, &token_row(token), &reply));
+                let closing = settle(&custody, &record, &reply);
                 let cause = FailCause::Reply(reply);
                 assert_eq!(closing, Closing::Failed(cause.clone()));
                 assert_eq!(balance(alice(), token), 1_000);
@@ -191,7 +208,7 @@ fn a_lost_first_answer_waits_on_dfinity_ledgers_and_is_stuck_on_others() {
         let (custody, env, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
         env.advance(std::time::Duration::from_secs(3));
         let start = log_len();
-        let closing = run(custody.settle(&record, &token_row(token), &reply));
+        let closing = settle(&custody, &record, &reply);
         assert_eq!(closing, Closing::Open);
         let stored = only_record();
         assert_eq!(stored.state, TransferState::Unknown { since: env.now() });
@@ -205,7 +222,7 @@ fn a_lost_first_answer_waits_on_dfinity_ledgers_and_is_stuck_on_others() {
         assert_eq!(events_since(start), vec![pending]);
         // A second loss keeps the time of the first.
         env.advance(std::time::Duration::from_secs(3));
-        run(custody.settle(&stored, &token_row(token), &reply));
+        settle(&custody, &stored, &reply);
         let again = only_record();
         assert_eq!(again.state, stored.state);
         assert_eq!(again.attempts, 2);
@@ -214,7 +231,7 @@ fn a_lost_first_answer_waits_on_dfinity_ledgers_and_is_stuck_on_others() {
     fresh(|| {
         let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Other);
         let start = log_len();
-        let closing = run(custody.settle(&record, &token_row(token), &lost_reply()));
+        let closing = settle(&custody, &record, &lost_reply());
         assert_eq!(closing, Closing::Open);
         let stored = only_record();
         assert_eq!(stored.state, TransferState::Stuck { since: START });
@@ -253,8 +270,8 @@ fn after_a_lost_answer_only_proof_closes_a_dfinity_withdrawal() {
     for (reply, open, stuck) in cases {
         fresh(move || {
             let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
-            let lost = lose(&custody, &record, token);
-            let closing = run(custody.settle(&lost, &token_row(token), &reply));
+            let lost = lose(&custody, &record);
+            let closing = settle(&custody, &lost, &reply);
             if open {
                 assert_eq!(closing, Closing::Open, "{reply:?}");
                 let state = only_record().state;
@@ -274,14 +291,14 @@ fn after_a_lost_answer_only_proof_closes_a_dfinity_withdrawal() {
 
 #[test]
 fn a_withdrawal_whose_answers_stay_lost_for_a_day_is_stuck() {
-    let (custody, env, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
-    let lost = lose(&custody, &record, token);
+    let (custody, env, _, _, record) = withdrawal_on(LedgerKind::Dfinity);
+    let lost = lose(&custody, &record);
     env.set_now(START + DEDUP_WINDOW_NANOS - 1);
-    run(custody.settle(&lost, &token_row(token), &lost_reply()));
+    settle(&custody, &lost, &lost_reply());
     assert!(matches!(only_record().state, TransferState::Unknown { .. }));
     env.set_now(START + DEDUP_WINDOW_NANOS);
     let start = log_len();
-    run(custody.settle(&only_record(), &token_row(token), &lost_reply()));
+    settle(&custody, &only_record(), &lost_reply());
     assert_eq!(
         only_record().state,
         TransferState::Stuck {
@@ -307,7 +324,7 @@ fn on_other_ledgers_a_withdrawal_with_a_lost_answer_never_fails() {
         fresh(move || {
             let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Other);
             let lost = record.presumed_unknown();
-            let closing = run(custody.settle(&lost, &token_row(token), &reply));
+            let closing = settle(&custody, &lost, &reply);
             assert_eq!(closing, Closing::Open);
             assert!(matches!(only_record().state, TransferState::Stuck { .. }));
             assert_eq!(balance(alice(), token), 490);
@@ -330,8 +347,7 @@ fn a_refused_time_rebuilds_the_withdrawal_once() {
             let now = env.now();
             let start = log_len();
             let reply = refused(error);
-            let Closing::Resend(rebuilt) = run(custody.settle(&record, &token_row(token), &reply))
-            else {
+            let Closing::Resend(rebuilt) = settle(&custody, &record, &reply) else {
                 panic!("a refused time sends the call again");
             };
             assert_eq!(rebuilt.created_at_time, now);
@@ -345,7 +361,7 @@ fn a_refused_time_rebuilds_the_withdrawal_once() {
             };
             assert_eq!(events_since(start), vec![retried]);
             // The rebuilt call gets no second rebuild.
-            let closing = run(custody.settle(&rebuilt, &token_row(token), &reply));
+            let closing = settle(&custody, &rebuilt, &reply);
             assert_eq!(closing, Closing::Failed(FailCause::Reply(reply)));
             assert_eq!(balance(alice(), token), 1_000);
         });
@@ -360,7 +376,7 @@ fn hardening_9_insufficient_funds_gives_the_withdrawal_back_and_pauses_withdrawa
             let second = open_withdrawal(&custody, token, 100);
             let start = log_len();
             let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             assert_eq!(closing, Closing::Failed(FailCause::Reply(reply.clone())));
             assert_eq!(balance(alice(), token), 1_000 - 110);
             let paused = PauseState {
@@ -384,7 +400,7 @@ fn hardening_9_insufficient_funds_gives_the_withdrawal_back_and_pauses_withdrawa
             assert_eq!(events_since(start), expected);
             // Already paused: the next refusal pauses nothing again.
             let start = log_len();
-            run(custody.settle(&second, &token_row(token), &reply));
+            settle(&custody, &second, &reply);
             assert_eq!(events_since(start).len(), 1);
             assert_eq!(balance(alice(), token), 1_000);
         });
@@ -400,7 +416,7 @@ fn finding_10_badfee_rereads_fee_and_stores_the_fee_it_read() {
             let start = log_len();
             // The fee the error names is never used.
             let reply = refused(LedgerError::BadFee { expected_fee: 0 });
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             let cause = FailCause::FeeChanged {
                 old_fee: 10,
                 new_fee: Some(15),
@@ -425,6 +441,115 @@ fn finding_10_badfee_rereads_fee_and_stores_the_fee_it_read() {
 }
 
 #[test]
+fn a_slow_fee_read_after_badfee_keeps_the_timer_off_the_withdrawal() {
+    let (_, env, icrc, token, record) = withdrawal_on(LedgerKind::Dfinity);
+    let ledger = FeeHoldLedger::new(icrc.clone());
+    let custody = Custody::new(env.clone(), ledger.clone());
+    let answer = icrc.hold_transfer();
+    let mut sending = {
+        let custody = custody.clone();
+        start(async move { custody.send_withdrawal(record, &token_row(token)).await })
+    };
+    // BadFee comes after 110 seconds, and the fee read then hangs.
+    env.advance(Duration::from_secs(110));
+    let fee = ledger.hold_fee();
+    let bad_fee = || {
+        refusal(TransferError::BadFee {
+            expected_fee: Nat::from(0u8),
+        })
+    };
+    answer.send(bad_fee()).unwrap();
+    assert!(sending.poll().is_none());
+    // At 190 seconds the settle timer finds the withdrawal still held and sends nothing.
+    // Were it to send the call again, these would be the answers.
+    icrc.reply_transfer(bad_fee());
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(15u8)));
+    env.advance(Duration::from_secs(80));
+    env.run_due_timers();
+    fee.send(LedgerOutcome::Ok(Nat::from(15u8))).unwrap();
+    assert!(matches!(
+        sending.poll(),
+        Some(WithdrawalStatus::FeeChanged { .. })
+    ));
+    let sent = icrc
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, LedgerCall::Transfer { .. }))
+        .count();
+    assert_eq!(sent, 1, "the timer sent nothing");
+    assert_eq!(
+        balance(alice(), token),
+        1_000,
+        "amount and fee came back once"
+    );
+    assert!(records().is_empty());
+}
+
+#[test]
+fn a_withdrawal_closed_during_the_fee_read_gets_no_second_refund() {
+    let (plain, env, icrc, token, record) = withdrawal_on(LedgerKind::Dfinity);
+    let ledger = FeeHoldLedger::new(icrc);
+    let custody = Custody::new(env.clone(), ledger.clone());
+    let fee = ledger.hold_fee();
+    let mut first = {
+        let (custody, record) = (custody.clone(), record.clone());
+        start(async move {
+            let now = custody.env().now();
+            let hold = heap::hold(Held::Transfer(record.id), now, custody.stale_after()).unwrap();
+            let reply = refused(LedgerError::BadFee { expected_fee: 0 });
+            custody.settle(&record, &reply, &hold).await
+        })
+    };
+    // The fee read outlasts its hold, and another call closes the record meanwhile.
+    env.advance(Duration::from_secs(181));
+    let executed = LedgerReply::Executed { block_index: 3 };
+    assert!(matches!(
+        settle(&plain, &record, &executed),
+        Closing::Executed { .. }
+    ));
+    fee.send(LedgerOutcome::Ok(Nat::from(15u8))).unwrap();
+    assert_eq!(first.poll(), Some(Closing::Open));
+    assert_eq!(
+        balance(alice(), token),
+        490,
+        "the executed withdrawal gives nothing back"
+    );
+    assert!(records().is_empty());
+}
+
+#[test]
+fn a_record_closed_or_changed_since_it_was_read_does_not_close_again() {
+    let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
+    read_state(|state| {
+        let store = &state.store;
+        assert!(super::closing_changes(store, &record, false).is_ok());
+        // The settle timer's copy counts its last answer as lost only in memory.
+        assert!(super::closing_changes(store, &record.presumed_unknown(), false).is_ok());
+        let changed = record.after_unknown(&lost_reply(), START);
+        assert_eq!(
+            super::closing_changes(store, &changed, false),
+            Err(NotClosed::Changed)
+        );
+        let gone = TransferRecord {
+            id: TransferId(99),
+            ..record.clone()
+        };
+        assert_eq!(
+            super::closing_changes(store, &gone, false),
+            Err(NotClosed::Changed)
+        );
+    });
+    // An answer to a copy read before another call wrote the record leaves it untouched.
+    let stored = lose(&custody, &record);
+    let start = log_len();
+    let reply = refused(LedgerError::InsufficientFunds { balance: 3 });
+    assert_eq!(settle(&custody, &record, &reply), Closing::Open);
+    assert_eq!(log_len(), start);
+    assert_eq!(only_record(), stored);
+    assert_eq!(balance(alice(), token), 490);
+}
+
+#[test]
 fn a_fee_that_cannot_be_read_or_did_not_change_is_not_stored() {
     // (the answer to the fee read, the fee read back)
     let cases = [
@@ -441,7 +566,7 @@ fn a_fee_that_cannot_be_read_or_did_not_change_is_not_stored() {
             icrc.reply_fee(outcome);
             let start = log_len();
             let reply = refused(LedgerError::BadFee { expected_fee: 99 });
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             let cause = FailCause::FeeChanged {
                 old_fee: 10,
                 new_fee,
@@ -470,7 +595,7 @@ fn hardening_28_a_fee_refresh_writes_only_the_token_row_and_touches_no_pool() {
     let start = log_len();
     let reply = refused(LedgerError::BadFee { expected_fee: 20 });
     let before = token_row(token);
-    run(custody.settle(&record, &before, &reply));
+    settle(&custody, &record, &reply);
     let expected = Changes {
         tokens: vec![(token, TokenInfo { fee: 15, ..before })],
         ..Changes::default()
@@ -501,7 +626,7 @@ fn an_executed_deposit_record_credits_its_payer() {
             let token = approve(&env, 1);
             let record = open_deposit(&custody, token, 300, Purpose::Deposit);
             let start = log_len();
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             assert_eq!(
                 closing,
                 Closing::Executed {
@@ -533,7 +658,7 @@ fn a_late_swap_or_liquidity_deposit_goes_back_to_its_wallet() {
             let Closing::Executed {
                 block_index: 9,
                 refund: Some(refund),
-            } = run(custody.settle(&record, &token_row(token), &reply))
+            } = settle(&custody, &record, &reply)
             else {
                 panic!("a late deposit is sent back");
             };
@@ -569,6 +694,58 @@ fn a_late_swap_or_liquidity_deposit_goes_back_to_its_wallet() {
 }
 
 #[test]
+fn a_late_deposit_follows_its_token_row_as_it_is_after_the_answer() {
+    for case in ["paused", "fee"] {
+        fresh(move || {
+            let (custody, env, icrc) = setup();
+            let token = approve(&env, 1);
+            open_deposit(&custody, token, 300, Purpose::Swap);
+            // The settle timer sends the lost swap deposit again, and the token row changes
+            // while the call is out.
+            let resend = icrc.hold_transfer_from();
+            env.advance(Duration::from_secs(181));
+            env.run_due_timers();
+            if case == "paused" {
+                pause_token(&env, token, true);
+            } else {
+                custody.update_fee(token, 15);
+            }
+            icrc.reply_transfer(executed_at(9));
+            let start = log_len();
+            resend.send(executed_at(4)).unwrap();
+            env.run_started();
+            let EventKind::DepositRefunded { refunds, .. } = &events_since(start)[0] else {
+                panic!("{case}: the late deposit is refunded");
+            };
+            let sent = icrc
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, LedgerCall::Transfer { .. }))
+                .count();
+            if case == "paused" {
+                let kept = Delivery::DexBalance {
+                    account: alice(),
+                    token,
+                    amount: 300,
+                };
+                assert_eq!(refunds, &vec![kept]);
+                assert_eq!(sent, 0, "nothing goes to a paused token's ledger");
+                assert_eq!(balance(alice(), token), 300);
+            } else {
+                let [Delivery::Wallet { amount, fee, .. }] = refunds[..] else {
+                    panic!("the deposit goes back to its wallet");
+                };
+                assert_eq!(
+                    (amount, fee, sent),
+                    (285, 15, 1),
+                    "the fee read after the answer"
+                );
+            }
+        });
+    }
+}
+
+#[test]
 fn a_late_deposit_that_cannot_go_back_stays_in_the_payer_balance() {
     // (amount, withdrawals paused, token paused)
     for (amount, withdrawals, token_paused) in
@@ -588,7 +765,7 @@ fn a_late_deposit_that_cannot_go_back_stays_in_the_payer_balance() {
             pause_token(&env, token, token_paused);
             let start = log_len();
             let reply = refused(LedgerError::Duplicate { duplicate_of: 4 });
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             assert_eq!(
                 closing,
                 Closing::Executed {
@@ -627,7 +804,7 @@ fn a_deposit_proven_not_executed_closes_without_credit() {
             let (custody, env, _) = setup();
             let token = approve(&env, 1);
             let record = open_deposit(&custody, token, 300, Purpose::Deposit);
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             assert_eq!(closing, Closing::Failed(FailCause::Reply(reply)));
             assert_eq!(balance(alice(), token), 0);
             assert!(records().is_empty());
@@ -646,7 +823,7 @@ fn hardening_37_a_credit_that_does_not_fit_leaves_the_record_stuck() {
     fund(&env, alice(), token, u128::MAX - 299);
     let start = log_len();
     let reply = LedgerReply::Executed { block_index: 1 };
-    let closing = run(custody.settle(&record, &token_row(token), &reply));
+    let closing = settle(&custody, &record, &reply);
     assert_eq!(closing, Closing::Open);
     let stuck = only_record();
     assert!(matches!(stuck.state, TransferState::Stuck { .. }));
@@ -660,7 +837,7 @@ fn hardening_37_a_credit_that_does_not_fit_leaves_the_record_stuck() {
         let (custody, env, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
         fund(&env, alice(), token, u128::MAX - 490);
         let reply = refused(LedgerError::TemporarilyUnavailable);
-        let closing = run(custody.settle(&record, &token_row(token), &reply));
+        let closing = settle(&custody, &record, &reply);
         assert_eq!(closing, Closing::Open);
         assert!(matches!(only_record().state, TransferState::Stuck { .. }));
         assert_eq!(balance(alice(), token), u128::MAX);
@@ -671,9 +848,9 @@ fn hardening_37_a_credit_that_does_not_fit_leaves_the_record_stuck() {
 fn a_record_settled_already_stays_untouched() {
     let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
     let reply = LedgerReply::Executed { block_index: 2 };
-    run(custody.settle(&record, &token_row(token), &reply));
+    settle(&custody, &record, &reply);
     let start = log_len();
-    let again = run(custody.settle(&record, &token_row(token), &reply));
+    let again = settle(&custody, &record, &reply);
     assert_eq!(again, Closing::Open);
     assert_eq!(log_len(), start);
     assert_eq!(balance(alice(), token), 490);
@@ -692,7 +869,7 @@ fn a_failed_commit_leaves_the_record_as_it_was() {
             let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
             let start = log_len();
             fail_commits(0, 1);
-            let closing = run(custody.settle(&record, &token_row(token), &reply));
+            let closing = settle(&custody, &record, &reply);
             assert_eq!(closing, Closing::Open, "{reply:?}");
             assert_eq!(only_record(), record);
             assert_eq!(log_len(), start);
@@ -706,7 +883,7 @@ fn a_failed_commit_leaves_the_record_as_it_was() {
         let record = open_deposit(&custody, token, 300, Purpose::Swap);
         fail_commits(0, 1);
         let reply = LedgerReply::Executed { block_index: 3 };
-        let closing = run(custody.settle(&record, &token_row(token), &reply));
+        let closing = settle(&custody, &record, &reply);
         assert_eq!(closing, Closing::Open);
         assert_eq!(only_record(), record);
     });
@@ -717,7 +894,7 @@ fn a_pause_or_fee_that_cannot_be_saved_still_settles_the_withdrawal() {
     let (custody, _, _, token, record) = withdrawal_on(LedgerKind::Dfinity);
     fail_commits(1, 1);
     let reply = refused(LedgerError::InsufficientFunds { balance: 0 });
-    let closing = run(custody.settle(&record, &token_row(token), &reply));
+    let closing = settle(&custody, &record, &reply);
     assert_eq!(closing, Closing::Failed(FailCause::Reply(reply)));
     assert!(!config().paused.withdrawals);
     assert_eq!(balance(alice(), token), 1_000);
@@ -726,7 +903,7 @@ fn a_pause_or_fee_that_cannot_be_saved_still_settles_the_withdrawal() {
         icrc.reply_fee(LedgerOutcome::Ok(Nat::from(15u8)));
         fail_commits(0, 1);
         let reply = refused(LedgerError::BadFee { expected_fee: 15 });
-        let closing = run(custody.settle(&record, &token_row(token), &reply));
+        let closing = settle(&custody, &record, &reply);
         let cause = FailCause::FeeChanged {
             old_fee: 10,
             new_fee: Some(15),
@@ -751,21 +928,21 @@ fn the_closing_credit_follows_the_record_kind_and_the_answer() {
     };
     read_state(|state| {
         let store = &state.store;
-        let back = super::closing_changes(store, &withdrawal, false).unwrap();
+        let back = super::deletion_changes(store, &withdrawal, false).unwrap();
         assert_eq!(back.balances, vec![(alice(), token, 1_000)]);
-        let none = super::closing_changes(store, &withdrawal, true).unwrap();
+        let none = super::deletion_changes(store, &withdrawal, true).unwrap();
         assert!(none.balances.is_empty());
-        let credit = super::closing_changes(store, &deposit, true).unwrap();
+        let credit = super::deletion_changes(store, &deposit, true).unwrap();
         assert_eq!(credit.balances, vec![(alice(), token, 790)]);
-        let nothing = super::closing_changes(store, &deposit, false).unwrap();
+        let nothing = super::deletion_changes(store, &deposit, false).unwrap();
         assert!(nothing.balances.is_empty());
-        let fees = super::closing_changes(store, &protocol, false).unwrap();
+        let fees = super::deletion_changes(store, &protocol, false).unwrap();
         assert_eq!(fees.protocol_fees, vec![(token, 510)]);
         let huge = TransferRecord {
             amount: u128::MAX,
             ..withdrawal.clone()
         };
-        assert_eq!(super::closing_changes(store, &huge, false), None);
+        assert_eq!(super::deletion_changes(store, &huge, false), None);
     });
     assert_eq!(protocol_fees(token), 0);
 }

@@ -115,8 +115,8 @@ pub struct TransferView {
     pub memo: Vec<u8>,
     pub created_at_time: u64,
     pub purpose: TransferPurpose,
-    /// The event of the operation it belongs to, once committed.
-    pub event_id: Option<u64>,
+    /// The event of the commit that wrote it: the operation it belongs to.
+    pub event_id: u64,
     pub status: OpenTransferStatus,
     pub attempts: u32,
     pub last_error: Option<String>,

@@ -68,9 +68,13 @@ fn a_resend_replaces_the_entry_under_the_same_number() {
         },
         sent_at: START + 9,
     };
-    list.put(attempt, &resent);
+    assert!(list.replace(attempt, &resent));
     assert_eq!(list.get(attempt), Some(resent));
     assert_eq!(list.entries().len(), 1);
+    // A call that no longer waits is not written back.
+    list.remove(attempt).unwrap();
+    assert!(!list.replace(attempt, &resent));
+    assert!(list.is_empty());
 }
 
 #[test]
@@ -106,6 +110,17 @@ fn damaged_bytes_read_as_no_entry() {
     assert_eq!(list.entries().len(), 1);
     assert!(!list.is_empty());
     assert_eq!(list.remove(9), None);
+    // A damaged entry still waits: only its bytes are lost.
+    list.put_damaged(9);
+    list.put_damaged(12);
+    assert!(list.contains(9) && !list.contains(10));
+    assert_eq!(list.damaged(), vec![(9, vec![0xFF]), (12, vec![0xFF])]);
+    assert!(list.has_entries());
+    list.remove(0).unwrap();
+    assert!(!list.has_entries() && !list.is_empty());
+    list.remove(9);
+    list.remove(12);
+    assert!(list.is_empty() && list.damaged().is_empty());
 }
 
 #[test]

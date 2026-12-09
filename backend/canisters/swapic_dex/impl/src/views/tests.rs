@@ -454,7 +454,7 @@ fn the_transfer_view_shows_every_field_and_variant() {
             memo: vec![7; 16],
             created_at_time: START,
             purpose: TransferPurpose::Deposit,
-            event_id: Some(3),
+            event_id: 3,
             status: OpenTransferStatus::InFlight { since: START },
             attempts: 1,
             last_error: None,

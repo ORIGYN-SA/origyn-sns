@@ -4,8 +4,15 @@
 //! deposit then leaves no trace. A landed deposit is credited by one commit, the caller's own
 //! when the deposit pays for an operation. A lost answer becomes a journal record for the
 //! settle timer.
+//!
+//! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
+//! new ledger call of any of its deposits and until it saves them, so the settle timer takes
+//! none of them over meanwhile. Should the timer still take one (an answer that came after
+//! the hold ran out), the call's own save is refused and the timer's record settles it.
 
+use std::cell::RefCell;
 use std::num::NonZeroU128;
+use std::rc::{Rc, Weak};
 
 use candid::{Nat, Principal};
 use futures::future::join_all;
@@ -17,32 +24,34 @@ use swapic_dex_api_canister::deposit::{
 use swapic_dex_api_canister::{CommonError, Credit, Delivery as WireDelivery, Withdrawal};
 use swapic_dex_core::events::{Delivery, DepositReceipt, EventKind, RefundReason};
 use swapic_dex_core::journal::{
-    on_reply, refund_amounts, DepositCall, LedgerReply, Owner, Purpose, Settlement, TransferRecord,
-    TransferState,
+    on_reply, refund_amounts, DepositCall, LedgerReply, Owner, Purpose, Settlement, TransferKind,
+    TransferRecord, TransferState,
 };
 use swapic_dex_core::store::{Changes, Overlay, OverlayError, Store};
 use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenInfo, TransferId};
 
 use super::answer::{answer, Answer};
-use super::heap::{self, Held};
+use super::heap::{self, Held, HoldGuard};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::{add_withdrawal, NewWithdrawal, SaveError};
-use super::{icrc_account, usable_token, with_waiting, Custody};
+use super::{icrc_account, remove_waiting, usable_token, with_waiting, Custody};
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
-use crate::state::{read_state, CommitError};
+use crate::state::read_state;
 use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat};
 
 /// A deposit the ledger executed, not saved yet: the commit of the call it pays for credits
-/// it, or `refund_deposits` sends it back. Until then its call waits in the waiting list, so
-/// a commit that never happens leaves it to the settle timer.
+/// it, or `refund_deposits` sends it back. Until then its call waits in the waiting list,
+/// held for the call, so a commit that never happens leaves it to the settle timer once the
+/// hold runs out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandedDeposit {
     attempt: u64,
     call: DepositCall,
     block_index: u128,
     duplicate: bool,
+    hold: Option<Rc<HoldGuard>>,
 }
 
 impl LandedDeposit {
@@ -72,6 +81,44 @@ impl LandedDeposit {
     }
 }
 
+/// A landed deposit the settle timer took over before the call saved it: the timer's
+/// journal record settles it, so the call neither credits it nor sends it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TakenDeposit {
+    pub deposit: DepositReceipt,
+    /// The timer's record while it is open; `None` once the timer settled the deposit.
+    pub transfer: Option<TransferId>,
+}
+
+/// Where `refund_deposits` put the landed deposits of a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refunds {
+    /// The deposits sent back to their wallets or kept in the payers' DEX balances, in order.
+    pub deliveries: Vec<WireDelivery>,
+    /// The deposits the settle timer took over, in order.
+    pub taken: Vec<TakenDeposit>,
+}
+
+/// The holds of one call's deposit calls. Each new ledger call of any of them renews every
+/// hold still kept, landed deposits included, so the settle timer takes none of them over
+/// while the call goes on.
+#[derive(Default)]
+struct DepositHolds(RefCell<Vec<Weak<HoldGuard>>>);
+
+impl DepositHolds {
+    fn add(&self, hold: Option<HoldGuard>) -> Option<Rc<HoldGuard>> {
+        let hold = Rc::new(hold?);
+        self.0.borrow_mut().push(Rc::downgrade(&hold));
+        Some(hold)
+    }
+
+    fn renew(&self, now: u64) {
+        for hold in self.0.borrow().iter().filter_map(Weak::upgrade) {
+            hold.renew(now);
+        }
+    }
+}
+
 /// What became of one deposit call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DepositOutcome {
@@ -80,9 +127,11 @@ pub enum DepositOutcome {
     /// The ledger refused it, with its own error. Nothing was saved.
     Refused(TransferFromError),
     /// The ledger could not be called, or did not run the call. Nothing was saved, except a
-    /// deposit whose answer could not be saved: the settle timer finds its call later.
+    /// deposit whose answer could not be saved: the settle timer finds its call later. Also a
+    /// deposit the settle timer took over and settled already.
     CallFailed { message: String },
-    /// The answer was lost: the journal record waits for the settle timer.
+    /// The answer was lost, or came after the settle timer took the call over: the journal
+    /// record waits for the settle timer.
     Pending(TransferId),
 }
 
@@ -92,7 +141,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     pub async fn deposit(&self, args: DepositArgs) -> DepositResponse {
         let (request, ledger, _guard) =
             self.start_deposit(&args).map_err(DepositError::Rejected)?;
-        match self.deposit_one(request).await {
+        match self.deposit_one(request, &DepositHolds::default()).await {
             DepositOutcome::Landed(landed) => self.save_deposited(&landed, ledger),
             DepositOutcome::Refused(error) => Err(DepositError::DepositFailed(error)),
             DepositOutcome::CallFailed { message } => {
@@ -139,7 +188,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Credits a landed `deposit` call in one commit. A credit that no longer fits leaves the
-    /// deposit Stuck; a failed commit leaves it to the settle timer.
+    /// deposit Stuck; a failed commit leaves it to the settle timer, and so does a call the
+    /// timer took over.
     fn save_deposited(&self, landed: &LandedDeposit, ledger: Principal) -> DepositResponse {
         let call = landed.call;
         let credited = read_state(|state| {
@@ -167,9 +217,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             memo: call.memo,
             block_index: landed.block_index,
         };
-        let event = self
-            .commit_saving(kind, changes, &[landed.attempt])
-            .map_err(|_| not_saved(landed))?;
+        let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
+            Ok(event) => event,
+            Err(SaveError::NotWaiting(_)) => {
+                return match taken_over(&call) {
+                    DepositOutcome::Pending(id) => {
+                        Err(DepositError::DepositPending { transfer_id: id.0 })
+                    }
+                    _ => Err(not_saved(landed)),
+                }
+            }
+            Err(_) => return Err(not_saved(landed)),
+        };
         let balance_after = read_state(|state| state.store.balance(&call.from, call.token));
         Ok(DepositOk {
             credit: credit_view(&call.from, ledger, call.amount, balance_after),
@@ -180,31 +239,37 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Sends wallet deposits for one call, all at once, and returns what became of each, in
     /// order. Landed deposits are not saved: credit them in the call's commit
-    /// (`commit_operation`) or send them back (`refund_deposits`).
+    /// (`commit_operation`) or send them back (`refund_deposits`). They stay held for the
+    /// call until then, counted from when the last deposit answered.
     pub async fn deposit_all(&self, requests: Vec<DepositRequest>) -> Vec<DepositOutcome> {
-        join_all(
+        let holds = DepositHolds::default();
+        let outcomes = join_all(
             requests
                 .into_iter()
-                .map(|request| self.deposit_one(request)),
+                .map(|request| self.deposit_one(request, &holds)),
         )
-        .await
+        .await;
+        holds.renew(self.env.now());
+        outcomes
     }
 
     /// Commits an operation together with the credits of its landed deposits, which
     /// `changes` must hold (`LandedDeposit::credit`), and drops their waiting entries in the
-    /// same step.
+    /// same step. `SaveError::NotWaiting` when the settle timer took one of them over:
+    /// nothing is saved, and `refund_deposits` then sends the others back and names the
+    /// taken ones.
     pub fn commit_operation(
         &self,
         kind: EventKind,
         changes: Changes,
         landed: &[LandedDeposit],
-    ) -> Result<EventId, CommitError> {
+    ) -> Result<EventId, SaveError> {
         let attempts: Vec<u64> = landed.iter().map(|deposit| deposit.attempt).collect();
         self.commit_saving(kind, changes, &attempts)
     }
 
-    /// Sends one deposit call and settles nothing but a lost answer.
-    async fn deposit_one(&self, request: DepositRequest) -> DepositOutcome {
+    /// Sends one deposit call and settles nothing but a lost answer. Its hold joins `holds`.
+    async fn deposit_one(&self, request: DepositRequest, holds: &DepositHolds) -> DepositOutcome {
         let now = self.env.now();
         let Some(token) = read_state(|state| state.store.token(request.token)) else {
             return DepositOutcome::CallFailed {
@@ -218,7 +283,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         heap::opened(call.token);
         self.ensure_timer();
-        let mut hold = heap::hold(Held::Waiting(attempt), now, self.stale_after());
+        let hold = holds.add(heap::hold(Held::Waiting(attempt), now, self.stale_after()));
         let mut probe = call.record(TransferId(0), EventId(0));
         loop {
             let arg = transfer_from_arg(&call, self.env.canister_id());
@@ -239,10 +304,13 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                         call,
                         block_index,
                         duplicate,
+                        hold,
                     })
                 }
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
-                    self.forget(attempt);
+                    if !self.forget(attempt) {
+                        return taken_over(&call);
+                    }
                     return refused(answered);
                 }
                 Settlement::Unknown => {
@@ -257,10 +325,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     probe = probe.rebuilt(&reply, now);
                     call.created_at_time = now;
                     let entry = WaitingDeposit { call, sent_at: now };
-                    with_waiting(|waiting| waiting.put(attempt, &entry));
-                    if let Some(hold) = hold.as_mut() {
-                        hold.renew(now);
+                    if !with_waiting(|waiting| waiting.replace(attempt, &entry)) {
+                        return taken_over(&call);
                     }
+                    holds.renew(now);
                 }
             }
         }
@@ -278,6 +346,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     ) -> DepositOutcome {
         match self.save_deposit(attempt, call, record, reply) {
             Ok(id) => DepositOutcome::Pending(id),
+            Err(SaveError::NotWaiting(_)) => taken_over(call),
             Err(failure) => DepositOutcome::CallFailed {
                 message: format!(
                     "the deposit's answer was lost and could not be saved ({failure:?}); \
@@ -317,8 +386,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             created_at_time: call.created_at_time,
             reply: reply.clone(),
         };
-        self.commit_saving(kind, changes, &[attempt])
-            .map_err(SaveError::Commit)?;
+        self.commit_saving(kind, changes, &[attempt])?;
         if matches!(record.state, TransferState::Stuck { .. }) {
             let stuck = EventKind::TransferStuck { transfer: id };
             // The record is saved either way; only the marker event can be missing.
@@ -327,25 +395,41 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         Ok(id)
     }
 
-    /// Drops the waiting entry of a deposit whose answer saved nothing.
-    fn forget(&self, attempt: u64) {
-        if let Some(entry) = with_waiting(|waiting| waiting.remove(attempt)) {
-            heap::closed(entry.call.token);
-        }
+    /// Drops the waiting entry of a deposit whose answer saved nothing. `false` when the
+    /// settle timer took the call over first.
+    fn forget(&self, attempt: u64) -> bool {
+        remove_waiting(attempt)
     }
 
     /// Sends landed deposits of a call that could not use them back to the wallets they came
     /// from, in one commit (event DepositRefunded with `purpose` and `reason`), then sends
     /// those withdrawals and returns where each deposit went. What lands is the deposit less
     /// one ledger fee; a deposit at or below the fee, or of a paused token, or while
-    /// withdrawals are paused, stays in the payer's DEX balance. On an error nothing is saved
-    /// and the deposits stay waiting: the settle timer finds them and sends them back later.
+    /// withdrawals are paused, stays in the payer's DEX balance. A deposit the settle timer
+    /// took over is left to the timer and named in `taken`. On an error nothing is saved and
+    /// the deposits stay waiting: the settle timer finds them and sends them back later.
     pub async fn refund_deposits(
         &self,
         purpose: Purpose,
         reason: RefundReason,
         landed: Vec<LandedDeposit>,
-    ) -> Result<Vec<WireDelivery>, SaveError> {
+    ) -> Result<Refunds, SaveError> {
+        let (landed, taken): (Vec<LandedDeposit>, Vec<LandedDeposit>) = landed
+            .into_iter()
+            .partition(|deposit| with_waiting(|waiting| waiting.contains(deposit.attempt)));
+        let taken = taken
+            .iter()
+            .map(|deposit| TakenDeposit {
+                deposit: deposit.receipt(),
+                transfer: deposit_record(&deposit.call),
+            })
+            .collect();
+        if landed.is_empty() {
+            return Ok(Refunds {
+                deliveries: Vec::new(),
+                taken,
+            });
+        }
         let event = self.next_event();
         let now = self.env.now();
         let (changes, refunds, sends) =
@@ -356,13 +440,13 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             refunds: refunds.clone(),
             deposits: landed.iter().map(LandedDeposit::receipt).collect(),
         };
-        self.commit_operation(kind, changes, &landed)
-            .map_err(SaveError::Commit)?;
+        self.commit_operation(kind, changes, &landed)?;
         let mut sent = self.send_withdrawals(sends).await.into_iter();
-        Ok(refunds
+        let deliveries = refunds
             .iter()
             .filter_map(|delivery| self.delivery_view(delivery, &mut sent))
-            .collect())
+            .collect();
+        Ok(Refunds { deliveries, taken })
     }
 
     /// The public view of a delivery of `refund_deposits`; wallet deliveries take their views
@@ -443,6 +527,34 @@ fn plan_refunds(
         }
     }
     Ok((overlay.into_changes(), refunds, sends))
+}
+
+/// The outcome of a deposit call whose answer came after the settle timer took the call over:
+/// the timer's record settles it. Once that record is closed, the deposit is settled already.
+fn taken_over(call: &DepositCall) -> DepositOutcome {
+    match deposit_record(call) {
+        Some(id) => DepositOutcome::Pending(id),
+        None => DepositOutcome::CallFailed {
+            message: "the DEX settled this deposit separately; its events show the result"
+                .to_string(),
+        },
+    }
+}
+
+/// The open journal record of the deposit `call`, found by its payer and memo.
+fn deposit_record(call: &DepositCall) -> Option<TransferId> {
+    read_state(|state| {
+        let store = &state.store;
+        store
+            .transfer_ids_of(&call.from.owner)
+            .into_iter()
+            .find(|id| {
+                store.transfer(*id).is_some_and(|record| {
+                    record.memo == call.memo
+                        && record.kind == TransferKind::Deposit { from: call.from }
+                })
+            })
+    })
 }
 
 /// The answer of a deposit that executed nothing.

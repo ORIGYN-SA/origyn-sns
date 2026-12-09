@@ -684,5 +684,16 @@ fn hardening_44_no_timer_runs_while_no_transfer_is_open() {
         assert!(c.custody().open.iter().all(|(_, count)| *count == 0));
         c.advance(10 * SETTLE_SECONDS);
         assert_eq!(c.custody().timer_at, None);
+
+        // A Stuck transfer waits for an SNS upgrade: alone, it keeps no timer running.
+        c.deposit_ok(c.fake_other, alice(), 10_000);
+        let stuck = c.lost_withdrawal(alice(), c.fake_other, 1_000);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
+        assert!(c.custody().timer_at.is_some());
+        c.run_settle_timer();
+        assert_eq!(c.custody().timer_at, None);
+        c.advance(10 * SETTLE_SECONDS);
+        assert_eq!(c.custody().timer_at, None);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
     });
 }

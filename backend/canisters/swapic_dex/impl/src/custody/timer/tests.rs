@@ -78,6 +78,64 @@ fn hardening_44_no_timer_runs_while_nothing_is_open() {
     assert!(env.timer_times().is_empty());
     assert_eq!((heap::timer_at(), heap::cursor()), (None, None));
     assert_eq!(after(&env, MINUTE * 10), 0);
+    // A Stuck record waits for an SNS upgrade: alone, it keeps no run going.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+        trapped_withdrawal(&custody, &icrc, 100);
+        after(&env, MINUTE * 4);
+        assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+        assert_eq!(after(&env, MINUTE), 1);
+        assert!(env.timer_times().is_empty());
+        assert_eq!(after(&env, MINUTE * 10), 0);
+        assert_eq!(
+            heap::open_count(token),
+            1,
+            "the Stuck record still counts as open"
+        );
+        // A new transfer starts the timer again.
+        lost_withdrawal(&custody, &icrc, 100);
+        assert_eq!(env.timer_times().len(), 1);
+    });
+}
+
+#[test]
+fn a_damaged_waiting_entry_is_deleted_and_keeps_no_run_going() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    // Two calls counted as open whose entries no longer decode.
+    with_waiting(|waiting| {
+        waiting.put_damaged(7);
+        waiting.put_damaged(8);
+    });
+    heap::opened(token);
+    heap::opened(token);
+    lost_withdrawal(&custody, &icrc, 100);
+    assert_eq!(heap::open_count(token), 3);
+    icrc.reply_transfer(executed_at(1));
+    assert_eq!(after(&env, MINUTE * 4), 1);
+    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert!(records().is_empty());
+    assert!(heap::open_counts().is_empty());
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(env.timer_times().is_empty());
+    // Damaged entries alone are no work either: the run deletes them and stops.
+    with_waiting(|waiting| waiting.put_damaged(9));
+    heap::opened(token);
+    custody.ensure_timer();
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(with_waiting(|waiting| waiting.is_empty()));
+    assert!(heap::open_counts().is_empty());
+    assert!(env.timer_times().is_empty());
+    // A damaged entry that a running call holds stays: that call saves it. Once the hold has
+    // run out, a run deletes it.
+    with_waiting(|waiting| waiting.put_damaged(10));
+    let _hold = heap::hold(Held::Waiting(10), env.now(), custody.stale_after()).unwrap();
+    custody.ensure_timer();
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(with_waiting(|waiting| waiting.contains(10)));
+    env.advance(MINUTE * 3);
+    custody.ensure_timer();
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(with_waiting(|waiting| waiting.is_empty()));
 }
 
 #[test]

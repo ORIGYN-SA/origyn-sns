@@ -12,7 +12,7 @@ use swapic_dex_core::journal::{TransferRecord, TransferState};
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{BuildVersion, TransferId};
 
-use super::books::closing_changes;
+use super::books::{closing_changes, NotClosed};
 use crate::env::Env;
 use crate::state::{CommitError, State};
 use crate::wire::u128_from_nat;
@@ -122,8 +122,11 @@ pub fn resolve_transfers<M: Memory>(
     } in resolved
     {
         let transfer_id = record.id.0;
-        let changes = closing_changes(&state.store, &record, executed)
-            .ok_or(ResolveError::CreditOverflow { transfer_id })?;
+        let changes =
+            closing_changes(&state.store, &record, executed).map_err(|failure| match failure {
+                NotClosed::Changed => ResolveError::NotFound { transfer_id },
+                NotClosed::CreditOverflow => ResolveError::CreditOverflow { transfer_id },
+            })?;
         let kind = EventKind::TransferResolved {
             transfer: record.id,
             executed,

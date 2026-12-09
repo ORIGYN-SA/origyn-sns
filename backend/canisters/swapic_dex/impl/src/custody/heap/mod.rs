@@ -3,7 +3,7 @@
 //! settle timer's state. All of it starts empty after an upgrade, when no call is in flight;
 //! `restore` counts the open transfers again from stable memory.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use swapic_dex_core::types::{TokenId, TransferId};
@@ -31,11 +31,11 @@ pub enum Held {
 /// A running call's hold on a journal record or a waiting entry, so no second call for it
 /// starts. Dropping the guard ends the hold, also when a callback traps and ic-cdk drops the
 /// call's future. A hold older than the backstop no longer counts.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct HoldGuard {
     key: Held,
-    since: u64,
+    since: Cell<u64>,
 }
 
 /// Takes the hold on `key` at `now`, unless a hold taken at most `backstop` nanoseconds ago is
@@ -46,7 +46,10 @@ pub fn hold(key: Held, now: u64, backstop: u64) -> Option<HoldGuard> {
             return None;
         }
         heap.holds.insert(key, now);
-        Some(HoldGuard { key, since: now })
+        Some(HoldGuard {
+            key,
+            since: Cell::new(now),
+        })
     })
 }
 
@@ -64,11 +67,11 @@ fn held_at(heap: &Heap, key: Held, now: u64, backstop: u64) -> bool {
 impl HoldGuard {
     /// A new call for the same key starts at `now`: the backstop counts from it. A hold that
     /// another call took over stays with that call.
-    pub fn renew(&mut self, now: u64) {
+    pub fn renew(&self, now: u64) {
         HEAP.with_borrow_mut(|heap| {
-            if heap.holds.get(&self.key) == Some(&self.since) {
+            if heap.holds.get(&self.key) == Some(&self.since.get()) {
                 heap.holds.insert(self.key, now);
-                self.since = now;
+                self.since.set(now);
             }
         });
     }
@@ -77,7 +80,7 @@ impl HoldGuard {
 impl Drop for HoldGuard {
     fn drop(&mut self) {
         HEAP.with_borrow_mut(|heap| {
-            if heap.holds.get(&self.key) == Some(&self.since) {
+            if heap.holds.get(&self.key) == Some(&self.since.get()) {
                 heap.holds.remove(&self.key);
             }
         });

@@ -105,9 +105,24 @@ impl<M: Memory> WaitingList<M> {
         self.entries.get(&attempt).and_then(|stored| stored.entry())
     }
 
+    /// Whether the call `attempt` still waits, its bytes decoding or not.
+    pub fn contains(&self, attempt: u64) -> bool {
+        self.entries.contains_key(&attempt)
+    }
+
     /// Writes `entry` under `attempt`: a new call, or the same call sent again.
-    pub fn put(&mut self, attempt: u64, entry: &WaitingDeposit) {
+    fn put(&mut self, attempt: u64, entry: &WaitingDeposit) {
         self.entries.insert(attempt, StoredEntry::new(entry));
+    }
+
+    /// Writes `entry` over the call waiting as `attempt`, sent again. `false`, writing
+    /// nothing, once that call no longer waits: the settle timer took it over.
+    pub fn replace(&mut self, attempt: u64, entry: &WaitingDeposit) -> bool {
+        let waiting = self.contains(attempt);
+        if waiting {
+            self.put(attempt, entry);
+        }
+        waiting
     }
 
     /// Removes the entry of `attempt` and returns it, if it was there.
@@ -127,6 +142,24 @@ impl<M: Memory> WaitingList<M> {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Whether any entry decodes. Damaged bytes are no entry.
+    pub fn has_entries(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.value().entry().is_some())
+    }
+
+    /// Every entry whose bytes do not decode, with its bytes, by attempt number.
+    pub fn damaged(&self) -> Vec<(u64, Vec<u8>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let stored = entry.value();
+                stored.entry().is_none().then(|| (*entry.key(), stored.0))
+            })
+            .collect()
     }
 
     /// The attempt number the next call gets.

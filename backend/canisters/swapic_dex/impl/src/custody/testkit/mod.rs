@@ -5,12 +5,18 @@
 //! in its own thread, so each test starts from an empty canister.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
 
 use candid::{Nat, Principal};
+use futures::channel::oneshot;
 use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
+use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
+use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
+use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::deposit::DepositArgs;
 use swapic_dex_api_canister::withdraw::WithdrawArgs;
 use swapic_dex_api_canister::Args;
@@ -22,7 +28,7 @@ use swapic_dex_core::types::{
 };
 
 use super::{with_waiting, Custody, WaitingDeposit};
-use crate::ledger::LedgerOutcome;
+use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome, StandardRecord};
 use crate::lifecycle::install;
 use crate::state::{mutate_state, read_state};
 use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger};
@@ -318,4 +324,89 @@ impl<T> Running<T> {
 /// Runs a future whose ledger replies are all queued.
 pub fn run<T>(future: impl Future<Output = T>) -> T {
     futures::executor::block_on(future)
+}
+
+/// A `TestLedger` whose fee reads can also be held. Every other call goes to the test ledger.
+#[derive(Clone)]
+pub struct FeeHoldLedger {
+    ledger: TestLedger,
+    held_fees: Rc<RefCell<VecDeque<oneshot::Receiver<LedgerOutcome<Nat>>>>>,
+}
+
+impl FeeHoldLedger {
+    pub fn new(ledger: TestLedger) -> Self {
+        Self {
+            ledger,
+            held_fees: Rc::default(),
+        }
+    }
+
+    /// The next `icrc1_fee` waits until the test answers through the returned handle. The
+    /// test ledger does not record it among its calls.
+    pub fn hold_fee(&self) -> oneshot::Sender<LedgerOutcome<Nat>> {
+        let (release, reply) = oneshot::channel();
+        self.held_fees.borrow_mut().push_back(reply);
+        release
+    }
+}
+
+impl LedgerClient for FeeHoldLedger {
+    async fn icrc1_transfer(
+        &self,
+        ledger: Principal,
+        arg: TransferArg,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Nat, TransferError> {
+        self.ledger.icrc1_transfer(ledger, arg, timeout).await
+    }
+
+    async fn icrc2_transfer_from(
+        &self,
+        ledger: Principal,
+        arg: TransferFromArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Nat, TransferFromError> {
+        self.ledger.icrc2_transfer_from(ledger, arg, timeout).await
+    }
+
+    async fn icrc1_fee(&self, ledger: Principal, timeout: CallTimeout) -> LedgerOutcome<Nat> {
+        let held = self.held_fees.borrow_mut().pop_front();
+        match held {
+            Some(reply) => reply.await.unwrap_or_else(|_| lost()),
+            None => self.ledger.icrc1_fee(ledger, timeout).await,
+        }
+    }
+
+    async fn icrc1_balance_of(
+        &self,
+        ledger: Principal,
+        account: IcrcAccount,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Nat> {
+        self.ledger.icrc1_balance_of(ledger, account, timeout).await
+    }
+
+    async fn icrc1_metadata(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Vec<(String, MetadataValue)>> {
+        self.ledger.icrc1_metadata(ledger, timeout).await
+    }
+
+    async fn icrc1_supported_standards(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Vec<StandardRecord>> {
+        self.ledger.icrc1_supported_standards(ledger, timeout).await
+    }
+
+    async fn icrc1_minting_account(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Option<IcrcAccount>> {
+        self.ledger.icrc1_minting_account(ledger, timeout).await
+    }
 }

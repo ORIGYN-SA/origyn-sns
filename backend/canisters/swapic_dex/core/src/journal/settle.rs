@@ -83,8 +83,12 @@ fn by_table(record: &TransferRecord, reply: &LedgerReply) -> Settlement {
             block_index: *duplicate_of,
             duplicate: true,
         },
-        // Proof that no attempt executed, even after a lost reply. For a withdrawal it also
-        // means the DEX's own account is short.
+        // Proof that no attempt executed, even after a lost reply, now or later. An attempt
+        // whose reply was lost is the identical call (same memo and time), and the IC starts
+        // two calls from one canister to another in the order they were sent, bounded waits
+        // included: it starts before this one or never. Had it executed, this one would
+        // answer Duplicate, as DFINITY's ledger checks duplicates before balances and
+        // allowances. For a withdrawal it also means the DEX's own account is short.
         LedgerReply::Refused(LedgerError::InsufficientFunds { .. }) => failed(withdrawal),
         LedgerReply::Refused(LedgerError::InsufficientAllowance { .. }) if !withdrawal => {
             failed(false)

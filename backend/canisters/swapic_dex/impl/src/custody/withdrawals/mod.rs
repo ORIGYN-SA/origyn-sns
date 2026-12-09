@@ -52,6 +52,9 @@ pub enum SaveError {
     Commit(CommitError),
     /// A record names a token that has no row.
     UnknownToken(TokenId),
+    /// The deposit call waiting as this attempt no longer waits: the settle timer took it
+    /// over and settles it, so this commit must not save its answer.
+    NotWaiting(u64),
 }
 
 /// Writes the record of `withdrawal` into `overlay`, for the commit of event `event` at
@@ -208,10 +211,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             self.env.now(),
             self.stale_after(),
         );
-        let (Some(mut hold), TransferKind::Withdrawal { to }) = (hold, record.kind) else {
+        let (Some(hold), TransferKind::Withdrawal { to }) = (hold, record.kind) else {
             return WithdrawalStatus::Pending;
         };
-        self.withdrawal_attempts(record, token, to, &mut hold).await
+        self.withdrawal_attempts(record, token, to, &hold).await
     }
 
     /// Sends the call of a withdrawal `record` to `to` and settles the answer; after a refused
@@ -221,7 +224,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         mut record: TransferRecord,
         token: &TokenInfo,
         to: Account,
-        hold: &mut HoldGuard,
+        hold: &HoldGuard,
     ) -> WithdrawalStatus {
         loop {
             let arg = transfer_arg(&record, &to);
@@ -230,7 +233,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .icrc1_transfer(token.ledger, arg, self.timeout())
                 .await;
             let answered = answer(outcome, token.ledger_kind);
-            match self.settle(&record, token, &answered.reply()).await {
+            match self.settle(&record, &answered.reply(), hold).await {
                 Closing::Executed { block_index, .. } => {
                     return WithdrawalStatus::Completed {
                         block_index: nat_from_u128(block_index),

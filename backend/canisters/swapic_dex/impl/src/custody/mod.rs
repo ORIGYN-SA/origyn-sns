@@ -40,7 +40,7 @@ use crate::state::{self, read_state, CommitError};
 
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
-pub use deposits::{DepositOutcome, LandedDeposit};
+pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit};
 pub use resolve::{check_resolutions, resolve_transfers, ResolveError, Resolved, MAX_RESOLUTIONS};
 pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
 pub use withdrawals::{add_withdrawal, withdrawal_view, NewWithdrawal, SaveError};
@@ -145,22 +145,44 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Commits like `commit`, and in the same step removes the waiting deposits `saved`, whose
-    /// answers this commit saves. On an error nothing changes and the entries stay for the
-    /// timer.
+    /// answers this commit saves. Exactly one path saves each answer: a deposit that no
+    /// longer waits was taken over by the settle timer, so the commit is refused. On an
+    /// error nothing changes.
     pub fn commit_saving(
         &self,
         kind: EventKind,
         changes: Changes,
         saved: &[u64],
-    ) -> Result<EventId, CommitError> {
-        let id = self.commit(kind, changes)?;
+    ) -> Result<EventId, SaveError> {
+        let taken = with_waiting(|waiting| {
+            saved
+                .iter()
+                .copied()
+                .find(|attempt| !waiting.contains(*attempt))
+        });
+        if let Some(attempt) = taken {
+            return Err(SaveError::NotWaiting(attempt));
+        }
+        let id = self.commit(kind, changes).map_err(SaveError::Commit)?;
         for attempt in saved {
-            if let Some(entry) = with_waiting(|waiting| waiting.remove(*attempt)) {
-                heap::closed(entry.call.token);
-            }
+            remove_waiting(*attempt);
         }
         Ok(id)
     }
+}
+
+/// Removes the waiting call `attempt` and closes its open count. `false` when it no longer
+/// waited. An entry whose bytes do not decode names no token, so the counts are counted
+/// again.
+fn remove_waiting(attempt: u64) -> bool {
+    let (waited, entry) =
+        with_waiting(|waiting| (waiting.contains(attempt), waiting.remove(attempt)));
+    match entry {
+        Some(entry) => heap::closed(entry.call.token),
+        None if waited => heap::set_open_counts(timer::open_counts()),
+        None => {}
+    }
+    waited
 }
 
 /// What custody keeps outside the books, for the integration tests.

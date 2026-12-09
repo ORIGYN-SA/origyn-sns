@@ -162,7 +162,7 @@ pub fn transfer_view(record: &TransferRecord, store: &impl Store) -> Option<Tran
         memo: record.memo.to_vec(),
         created_at_time: record.created_at_time,
         purpose: purpose_to_wire(record.purpose),
-        event_id: Some(record.event.0),
+        event_id: record.event.0,
         status: match record.state {
             TransferState::InFlight { since } => OpenTransferStatus::InFlight { since },
             TransferState::Unknown { since } => OpenTransferStatus::Pending { since },

@@ -583,8 +583,8 @@ type TransferView = record {
   kind : TransferKind;
   memo : blob;
   attempts : nat32;
-  // The event of the operation it belongs to, once committed.
-  event_id : opt nat64;
+  // The event of the commit that wrote it: the operation it belongs to.
+  event_id : nat64;
   created_at_time : nat64;
   // What lands.
   amount : nat;

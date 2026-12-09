@@ -150,11 +150,18 @@ fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
     fail_commits(0, 1);
     assert_eq!(
         custody.commit_saving(kind(), Changes::default(), &[first]),
-        Err(CommitError::LogFull)
+        Err(SaveError::Commit(CommitError::LogFull))
     );
     assert_eq!(waiting().len(), 2);
+    // A call that no longer waits refuses the whole commit.
+    let start = log_len();
+    assert_eq!(
+        custody.commit_saving(kind(), Changes::default(), &[first, 99]),
+        Err(SaveError::NotWaiting(99))
+    );
+    assert_eq!((log_len(), waiting().len()), (start, 2));
     custody
-        .commit_saving(kind(), Changes::default(), &[first, 99])
+        .commit_saving(kind(), Changes::default(), &[first])
         .unwrap();
     assert_eq!(waiting().len(), 1);
     assert_eq!(heap::open_count(token), 1);
@@ -163,6 +170,15 @@ fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
     assert_eq!(shown.waiting[0].0, second);
     assert_eq!(shown.open.get(&token), Some(&1));
     assert_eq!(shown.timer_at, None);
+    // A damaged entry still waits: the call that saves it has the call in memory. Its
+    // token is unknown, so the counts are counted again.
+    with_waiting(|waiting| waiting.put_damaged(50));
+    heap::opened(token);
+    custody
+        .commit_saving(kind(), Changes::default(), &[50])
+        .unwrap();
+    assert!(!with_waiting(|waiting| waiting.contains(50)));
+    assert_eq!(heap::open_count(token), 1);
 }
 
 #[test]
