@@ -67,4 +67,17 @@ pub enum AddLiquidityError {
         error: LiquidityFailure,
         refunds: Vec<Delivery>,
     },
+    /// Your deposits landed, but the DEX could not save them or their refunds; nothing was
+    /// added. The settle timer sends each back to your wallet when it settles it.
+    DepositNotSaved {
+        landed: Vec<DepositBlock>,
+        message: String,
+    },
+}
+
+/// A wallet deposit that landed: its token and the ledger block that holds it.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DepositBlock {
+    pub token: Principal,
+    pub block_index: Nat,
 }

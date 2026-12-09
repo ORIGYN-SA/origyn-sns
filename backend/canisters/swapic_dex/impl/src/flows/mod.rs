@@ -1,1 +1,188 @@
-//! User operations: deposit, withdraw, swap, quote, create_pool, the liquidity calls and wallet refunds.
+//! The trading calls: `create_pool`, `swap`, `quote`, `quote_many` and the liquidity calls,
+//! built on custody's deposits and withdrawals and on core's operations.
+//!
+//! A call that changes state runs its checks and its core operation on a throwaway overlay
+//! before anything moves, then the caps, then its wallet deposits, all at once. Then, with no
+//! await in between, it runs the operation again on fresh state and makes one commit, which
+//! also credits the landed deposits. Its withdrawals go out after that commit. Landed
+//! deposits a call cannot use go back in one refund commit.
+
+pub mod checks;
+mod deliveries;
+mod liquidity;
+mod pools;
+mod quote;
+mod swap;
+#[cfg(test)]
+mod testkit;
+
+use std::fmt::Debug;
+use std::num::NonZeroU128;
+
+use candid::Principal;
+use swapic_dex_api_canister::open_position::DepositBlock;
+use swapic_dex_api_canister::{CommonError, Delivery as WireDelivery};
+use swapic_dex_core::events::RefundReason;
+use swapic_dex_core::journal::{ErrorText, Purpose};
+use swapic_dex_core::ops::Commit;
+use swapic_dex_core::types::{Account, TokenId};
+use tracing::error;
+
+use crate::custody::{Custody, DepositRequest, LandedDeposit, Refunds, SaveError};
+use crate::env::Env;
+use crate::guards::InFlightGuard;
+use crate::ledger::LedgerClient;
+use crate::wire::{internal_error, nat_from_u128};
+
+pub use liquidity::{add_liquidity, collect_fees, open_position, remove_liquidity};
+pub use pools::create_pool;
+pub use quote::{quote, quote_many};
+pub use swap::swap;
+
+/// The time and event number of a commit made now.
+fn next_commit<E, L>(custody: &Custody<E, L>) -> Commit
+where
+    E: Env + Clone + 'static,
+    L: LedgerClient + Clone + 'static,
+{
+    Commit {
+        now: custody.env().now(),
+        event: custody.next_event(),
+    }
+}
+
+/// Admits a call that reaches the ledgers of `tokens` (custody's caps). A call that reaches
+/// no ledger never waits, so it needs no admission.
+fn admit<E, L>(
+    custody: &Custody<E, L>,
+    caller: Principal,
+    tokens: &[(TokenId, Principal)],
+) -> Result<Option<InFlightGuard>, CommonError>
+where
+    E: Env + Clone + 'static,
+    L: LedgerClient + Clone + 'static,
+{
+    if tokens.is_empty() {
+        Ok(None)
+    } else {
+        custody.admit(caller, tokens).map(Some)
+    }
+}
+
+/// The wallet deposits of a call: `amount` of each token from `from`, zero amounts skipped.
+fn deposit_requests(
+    from: Account,
+    purpose: Purpose,
+    amounts: impl IntoIterator<Item = (TokenId, u128)>,
+) -> Vec<DepositRequest> {
+    amounts
+        .into_iter()
+        .filter_map(|(token, amount)| {
+            let amount = NonZeroU128::new(amount)?;
+            Some(DepositRequest {
+                token,
+                from,
+                amount,
+                purpose,
+            })
+        })
+        .collect()
+}
+
+/// The refund reason of deposits whose call failed with `failure`.
+fn operation_failed(failure: &impl Debug) -> RefundReason {
+    RefundReason::OperationFailed {
+        error: ErrorText::new(&format!("{failure:?}")),
+    }
+}
+
+/// The landed deposits as a reply names them; `tokens` gives each token's ledger.
+fn deposit_blocks(landed: &[LandedDeposit], tokens: &[(TokenId, Principal)]) -> Vec<DepositBlock> {
+    landed
+        .iter()
+        .map(|deposit| {
+            let token = deposit.call().token;
+            let ledger = tokens.iter().find(|(id, _)| *id == token);
+            DepositBlock {
+                token: ledger.map_or(Principal::anonymous(), |(_, ledger)| *ledger),
+                block_index: nat_from_u128(deposit.block_index()),
+            }
+        })
+        .collect()
+}
+
+/// The message of landed deposits a call could not save, written to the canister log as an
+/// error line. They still wait, so the settle timer finds them and settles them.
+fn not_saved(blocks: &[DepositBlock], cause: &impl Debug) -> String {
+    let message = format!(
+        "the deposits {blocks:?} landed but could not be saved ({cause:?}); the settle timer \
+         sends them back to the wallet when it settles them"
+    );
+    error!("{message}");
+    message
+}
+
+/// The failure of a commit that saved nothing. A deposit the settle timer took over is a
+/// race, not a bug: its reply is `DepositPending`. Any other save error is a bug, logged.
+fn unsaved_failure<F: From<CommonError>>(error: &SaveError) -> F {
+    match error {
+        SaveError::NotWaiting(_) => CommonError::InternalError {
+            message: format!("{error:?}"),
+        }
+        .into(),
+        error => internal_error(error),
+    }
+}
+
+/// Where the landed deposits of a call that could not use them went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GivenBack {
+    /// Sent back to the wallets, or kept in the payers' DEX balances, in order.
+    Refunded(Vec<WireDelivery>),
+    /// The settle timer took some of them over: their journal records, and where the others
+    /// went.
+    Pending {
+        transfer_ids: Vec<u64>,
+        refunds: Vec<WireDelivery>,
+    },
+    /// The refund could not be saved, with the message already logged. The deposits still
+    /// wait, so the settle timer settles them.
+    NotSaved(String),
+}
+
+/// Gives the landed deposits of a call back in one refund commit; `blocks` names them.
+async fn give_back<E, L>(
+    custody: &Custody<E, L>,
+    purpose: Purpose,
+    reason: RefundReason,
+    landed: Vec<LandedDeposit>,
+    blocks: &[DepositBlock],
+) -> GivenBack
+where
+    E: Env + Clone + 'static,
+    L: LedgerClient + Clone + 'static,
+{
+    given_back(
+        custody.refund_deposits(purpose, reason, landed).await,
+        blocks,
+    )
+}
+
+/// What `refund_deposits` answered, as a reply tells it.
+fn given_back(refunds: Result<Refunds, SaveError>, blocks: &[DepositBlock]) -> GivenBack {
+    match refunds {
+        Ok(Refunds { deliveries, taken }) if taken.is_empty() => GivenBack::Refunded(deliveries),
+        Ok(Refunds { deliveries, taken }) => GivenBack::Pending {
+            transfer_ids: taken
+                .iter()
+                .filter_map(|taken| taken.transfer)
+                .map(|id| id.0)
+                .collect(),
+            refunds: deliveries,
+        },
+        Err(error) => GivenBack::NotSaved(not_saved(blocks, &error)),
+    }
+}
+
+#[cfg(test)]
+mod tests;

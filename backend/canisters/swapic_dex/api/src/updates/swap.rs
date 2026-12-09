@@ -1,6 +1,6 @@
 //! One call that swaps along a route of 1 to 4 hops, all or nothing.
 
-use candid::{CandidType, Nat};
+use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
 use crate::{Delivery, Destination, HopResult, Source, SwapFailure, SwapRoute, TransferFromError};
@@ -47,5 +47,12 @@ pub enum SwapError {
     Refunded {
         error: SwapFailure,
         refund: Box<Delivery>,
+    },
+    /// Your deposit landed at `block_index`, but the DEX could not save it or its refund; no
+    /// swap. The settle timer sends it back to your wallet when it settles it.
+    DepositNotSaved {
+        token: Principal,
+        block_index: Nat,
+        message: String,
     },
 }

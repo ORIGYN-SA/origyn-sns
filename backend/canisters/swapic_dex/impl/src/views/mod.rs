@@ -10,12 +10,15 @@ use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
 use swapic_dex_api_canister::{
     ConfigView, EventView, GetEventBytesResult, GetEventsArgs, GetEventsResult, OpenTransferStatus,
-    TickView, TokenView, TransferKind as WireTransferKind, TransferOwner, TransferView,
+    PoolView, TickView, TokenView, TransferKind as WireTransferKind, TransferOwner, TransferView,
 };
 use swapic_dex_core::events;
 use swapic_dex_core::journal::{Owner, TransferKind, TransferRecord, TransferState};
 use swapic_dex_core::store::Store;
-use swapic_dex_core::types::{Account, EventId, TickInfo, TokenInfo, TransferId};
+use swapic_dex_core::tick::max_liquidity_per_tick;
+use swapic_dex_core::types::{
+    Account, EventId, PoolId, PoolState, TickInfo, TokenInfo, TransferId,
+};
 
 use crate::env::Env;
 use crate::event_log::PAGE_BYTE_CAP;
@@ -24,7 +27,7 @@ use crate::state::State;
 use crate::wire::{
     account_to_wire, build_version_to_wire, event_kind_view, fee_tier_to_wire, int_from_i128,
     ledger_kind_to_wire, limits_to_wire, nat_from_u128, nat_from_u256, pause_state_to_wire,
-    pool_key_from_wire, purpose_to_wire,
+    pool_key_from_wire, pool_key_to_wire, purpose_to_wire,
 };
 
 /// The rows a listing returns: `requested`, or 100 when it names none, never more than
@@ -88,6 +91,26 @@ pub fn tick_view(tick: i32, info: TickInfo) -> TickView {
         fee_growth_outside0_x128: nat_from_u256(info.fee_growth_outside0_x128),
         fee_growth_outside1_x128: nat_from_u256(info.fee_growth_outside1_x128),
     }
+}
+
+/// The public view of pool `id` as `pool` holds it, or `None` when a token row it names is
+/// missing.
+pub fn pool_view(id: PoolId, pool: &PoolState, store: &impl Store) -> Option<PoolView> {
+    let spacing = pool.tick_spacing.get();
+    Some(PoolView {
+        pool_id: id.0,
+        pool: pool_key_to_wire(&pool.key(), store)?,
+        tick_spacing: spacing,
+        sqrt_price_x96: nat_from_u256(pool.sqrt_price_x96),
+        tick: pool.tick,
+        liquidity: nat_from_u128(pool.liquidity),
+        fee_growth_global0_x128: nat_from_u256(pool.fee_growth_global0_x128),
+        fee_growth_global1_x128: nat_from_u256(pool.fee_growth_global1_x128),
+        reserve0: nat_from_u128(pool.reserve0),
+        reserve1: nat_from_u128(pool.reserve1),
+        max_liquidity_per_tick: nat_from_u128(max_liquidity_per_tick(spacing).ok()?),
+        created_event: pool.created_event.0,
+    })
 }
 
 /// The initialized ticks of one pool, lowest first; empty when there is no such pool.

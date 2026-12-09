@@ -15,7 +15,10 @@ use swapic_dex_core::types::{
 };
 
 pub use events::{event_kind_view, hop_results};
-pub use results::route_error;
+pub use results::{
+    create_pool_failure, internal_error, liquidity_failure, pool_key_failure, route_error,
+    swap_failure,
+};
 
 /// `value` as a candid `nat`.
 pub fn nat_from_u128(value: u128) -> Nat {

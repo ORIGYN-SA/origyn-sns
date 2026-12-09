@@ -11,6 +11,8 @@ mod get_tokens;
 mod get_transfer;
 mod get_transfers;
 mod http_request;
+mod quote;
+mod quote_many;
 
 pub use get_balances::*;
 pub use get_config::*;
@@ -20,3 +22,5 @@ pub use get_ticks::*;
 pub use get_tokens::*;
 pub use get_transfer::*;
 pub use get_transfers::*;
+pub use quote::*;
+pub use quote_many::*;

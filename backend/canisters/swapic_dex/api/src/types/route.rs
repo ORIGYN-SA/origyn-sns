@@ -122,5 +122,10 @@ with_common_errors! {
             amount_out: Nat,
             fee: Nat,
         },
+        /// `quote_many` only: the route is past the most routes one call prices.
+        TooManyRoutes {
+            max: u32,
+            len: u64,
+        },
     }
 }

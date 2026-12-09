@@ -1,6 +1,56 @@
 // An ICRC-1 account. A subaccount must have 32 bytes; a missing one is the default (all
 // zero) subaccount. The canister refuses other lengths with `InvalidSubaccount`.
 type Account = record { owner : principal; subaccount : opt blob };
+type AddLiquidityArgs = record {
+  // Any subaccount of the caller, DEX balance or wallet.
+  from : Source;
+  // Nanoseconds since the Unix epoch.
+  deadline : opt nat64;
+  amounts : LiquidityAmounts;
+  position_id : nat64;
+};
+// The errors of `open_position` and `add_liquidity`.
+type AddLiquidityError = variant {
+  // Your deposits arrived but could not be added; they were sent back.
+  Refunded : record { error : LiquidityFailure; refunds : vec Delivery };
+  // The ledger of `token` could not be called; the other token, if it arrived, was sent
+  // back.
+  LedgerCallFailed : record {
+    token : principal;
+    message : text;
+    refunds : vec Delivery;
+  };
+  // The ledger refused the deposit of `token`; the other token, if it arrived, was sent
+  // back.
+  DepositFailed : record {
+    token : principal;
+    error : LedgerErrorRecord;
+    refunds : vec Delivery;
+  };
+  // Nothing moved.
+  Rejected : LiquidityFailure;
+  // Your deposits landed, but the DEX could not save them or their refunds; nothing was
+  // added. The settle timer sends each back to your wallet when it settles it.
+  DepositNotSaved : record { landed : vec DepositBlock; message : text };
+  // A deposit's answer was lost; it goes back to the wallet when it settles.
+  DepositPending : record { transfer_ids : vec nat64; refunds : vec Delivery };
+};
+// The reply of `open_position` and `add_liquidity`.
+type AddLiquidityOk = record {
+  liquidity : nat;
+  // Paid into the pool.
+  amount0 : nat;
+  amount1 : nat;
+  liquidity_added : nat;
+  // Unclaimed fees on the position; `collect_fees` or `remove_liquidity` pays them.
+  tokens_owed0 : nat;
+  tokens_owed1 : nat;
+  event_id : nat64;
+  // Wallet source: the unused amounts, sent back.
+  refunds : vec Delivery;
+  // The new number, for `open_position`.
+  position_id : nat64;
+};
 type Args = variant { Upgrade : UpgradeArgs; Init : InitArgs };
 // The last balance of the previous page.
 type BalanceCursor = record { token : principal; subaccount : opt blob };
@@ -30,6 +80,18 @@ type BuildVersion = record {
   // Patch version number, incremented for backwards-compatible bug fixes
   patch : nat32;
 };
+type CollectFeesArgs = record {
+  // A missing account means the position's owner account.
+  to : Destination;
+  position_id : nat64;
+};
+type CollectFeesOk = record {
+  deliveries : vec Delivery;
+  event_id : nat64;
+  fees0 : nat;
+  fees1 : nat;
+  position_id : nat64;
+};
 // Refusals every update method makes before anything moves.
 type CommonError = variant {
   TooManyInFlight;
@@ -45,6 +107,9 @@ type CommonError = variant {
   // Anonymous, the DEX itself, or the token's minting account.
   RecipientNotAllowed : record { recipient : Account };
   TokenNotApproved : record { token : principal };
+  // The DEX found its own state inconsistent, which never happens: a bug. Nothing moved
+  // that the reply does not name; the canister log has the details.
+  InternalError : record { message : text };
   // An amount does not fit 128 bits (swap amounts: 127 bits).
   AmountTooLarge;
   AnonymousCaller;
@@ -78,6 +143,33 @@ type ConfigView = record {
   limits : Limits;
   paused : PauseState;
 };
+type CreatePoolArgs = record {
+  // Square root of the starting price (token1 per token0), Q64.96.
+  sqrt_price_x96 : nat;
+  pool : PoolKey;
+};
+// Why a pool was not created: every `CommonError` case, then its own. It fails only
+// before anything moves.
+type CreatePoolError = variant {
+  // The key must be sorted. The DEX never sorts it, because amount0 and amount1 would
+  // swap meaning.
+  TokensOutOfOrderOrEqual : record { token0 : principal; token1 : principal };
+  TooManyInFlight;
+  Paused : PauseSwitch;
+  DeadlinePassed : record { now : nat64; deadline : nat64 };
+  TokenBusy : record { token : principal };
+  InvalidSubaccount;
+  TokenPaused : record { token : principal };
+  AmountZero;
+  InvalidSqrtPrice : record { sqrt_price_x96 : nat };
+  RecipientNotAllowed : record { recipient : Account };
+  FeeTierNotFound : record { fee : nat32 };
+  TokenNotApproved : record { token : principal };
+  InternalError : record { message : text };
+  AmountTooLarge;
+  AnonymousCaller;
+  PoolAlreadyInitialized : record { pool_id : nat32 };
+};
 // Tokens added to a DEX balance.
 type Credit = record {
   token : principal;
@@ -85,6 +177,8 @@ type Credit = record {
   account : Account;
   amount : nat;
 };
+// Where tokens went.
+type Delivery = variant { DexBalance : Credit; Wallet : Withdrawal };
 // Tokens handed over at the end of an operation.
 type DeliveryRecord = variant {
   DexBalance : BalanceView;
@@ -102,6 +196,8 @@ type DepositArgs = record {
   subaccount : opt blob;
   amount : nat;
 };
+// A wallet deposit that landed: its token and the ledger block that holds it.
+type DepositBlock = record { token : principal; block_index : nat };
 type DepositError = variant {
   // The ledger could not be called (stopped, missing, out of cycles); nothing moved.
   LedgerCallFailed : record { message : text };
@@ -109,6 +205,13 @@ type DepositError = variant {
   DepositFailed : TransferFromError;
   // Nothing moved.
   Rejected : CommonError;
+  // Your deposit landed at `block_index`, but the DEX could not save it; the settle timer
+  // credits it when it settles it.
+  DepositNotSaved : record {
+    token : principal;
+    block_index : nat;
+    message : text;
+  };
   // The ledger's answer was lost. If the deposit went through, your DEX balance is
   // credited when it settles.
   DepositPending : record { transfer_id : nat64 };
@@ -125,6 +228,11 @@ type DepositReceiptRecord = record {
   from : Account;
   memo : blob;
   amount : nat;
+};
+// Where the output of a call goes. A missing account means the caller's own account.
+type Destination = variant {
+  DexBalance : record { account : opt Account };
+  Wallet : record { account : opt Account };
 };
 // What an event did. It mirrors the stored kind field by field, with token ids shown as
 // ledger principals, pool ids as pool keys, and amounts as `nat`.
@@ -158,6 +266,7 @@ type EventKindView = variant {
     ledger_kind : LedgerKind;
     symbol : text;
   };
+  // Boxed, as the largest record; candid sees the record itself.
   Swapped : SwappedRecord;
   TransferStuck : record { transfer : nat64 };
   TransferRetried : record {
@@ -198,11 +307,7 @@ type EventKindView = variant {
     amount : nat;
     transfer : nat64;
   };
-  TokenPauseChanged : record {
-    by : TokenPauseBy;
-    token : principal;
-    paused : bool;
-  };
+  TokenPauseChanged : record { by : PauseBy; token : principal; paused : bool };
   LiquidityRemoved : LiquidityRemovedRecord;
   // A `deposit` call landed at ledger block `block_index`.
   Deposited : DepositReceiptRecord;
@@ -240,6 +345,21 @@ type EventView = record {
   // Nanoseconds since the Unix epoch.
   time : nat64;
   caller : principal;
+};
+// Exactly `amount_in` enters the route; the recipient must get at least
+// `amount_out_minimum` where it was asked to go.
+type ExactInputParams = record {
+  token_in : principal;
+  path : vec PathKey;
+  amount_out_minimum : nat;
+  amount_in : nat;
+};
+// The recipient gets exactly `amount_out`; the route may take at most `amount_in_maximum`.
+type ExactOutputParams = record {
+  amount_in_maximum : nat;
+  path : vec PathKey;
+  amount_out : nat;
+  token_out : principal;
 };
 // Why a transfer failed for sure.
 type FailCauseRecord = variant {
@@ -300,6 +420,8 @@ type GetTransfersArgs = record {
 // One hop of a swap as it ran.
 type HopRecord = record {
   sqrt_price_after : nat;
+  // The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+  initialized_ticks_crossed : nat32;
   tick_after : int32;
   pool : PoolKey;
   zero_for_one : bool;
@@ -308,8 +430,25 @@ type HopRecord = record {
   liquidity_after : nat;
   amount_in : nat;
   protocol_fee : nat;
-  // The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+  lp_fee : nat;
+};
+// What one hop did.
+type HopResult = record {
+  // The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them
+  // (`initializedTicksCrossedList`).
   initialized_ticks_crossed : nat32;
+  token_in : principal;
+  tick_after : int32;
+  sqrt_price_x96_after : nat;
+  pool : PoolKey;
+  amount_out : nat;
+  // Swap loop passes.
+  steps : nat32;
+  liquidity_after : nat;
+  // Including the fees.
+  amount_in : nat;
+  token_out : principal;
+  protocol_fee : nat;
   lp_fee : nat;
 };
 // The argument of the first install.
@@ -375,6 +514,8 @@ type Limits = record {
   settle_interval_seconds : nat32;
 };
 type LiquidityAddedRecord = record {
+  // With `minimums`, the request the liquidity was computed from.
+  desired : Minimums;
   minimums : Minimums;
   opened : bool;
   source : SourceKind;
@@ -388,11 +529,58 @@ type LiquidityAddedRecord = record {
   tick_lower : int32;
   liquidity_added : nat;
   liquidity_after : nat;
+  // The wallet deposits that paid, credited by this event; none for a DEX balance source.
+  deposits : vec DepositReceiptRecord;
   tick_upper : int32;
   position : nat64;
   returned : vec DeliveryRecord;
-  // The wallet deposits that paid, credited by this event; none for a DEX balance source.
-  deposits : vec DepositReceiptRecord;
+};
+// The amounts an add may use, and the least it must put in (price protection).
+type LiquidityAmounts = record {
+  amount1_min : nat;
+  amount0_desired : nat;
+  amount0_min : nat;
+  amount1_desired : nat;
+};
+// Why a liquidity call cannot run: every `CommonError` case, then its own. Nothing moved.
+type LiquidityFailure = variant {
+  PositionNotFound : record { position_id : nat64 };
+  InsufficientDexBalance : record {
+    token : principal;
+    balance : nat;
+    required : nat;
+  };
+  LiquidityAboveOwned : record { owned : nat; liquidity : nat };
+  TooManyInFlight;
+  Paused : PauseSwitch;
+  // These amounts add no liquidity at this price and range.
+  ZeroLiquidity;
+  PoolNotInitialized : record { pool : PoolKey };
+  DeadlinePassed : record { now : nat64; deadline : nat64 };
+  TokenBusy : record { token : principal };
+  TickLiquidityOverflow : record { tick : int32 };
+  InvalidSubaccount;
+  TokenPaused : record { token : principal };
+  // The amounts paid fall below the minimums.
+  PriceSlippageCheck : record {
+    amount1_min : nat;
+    amount0_min : nat;
+    amount0 : nat;
+    amount1 : nat;
+  };
+  AmountZero;
+  TickMisaligned : record { tick : int32; tick_spacing : int32 };
+  TicksMisordered : record { tick_lower : int32; tick_upper : int32 };
+  RecipientNotAllowed : record { recipient : Account };
+  TickLowerOutOfBounds : record { tick_lower : int32 };
+  NotOwner : record { owner : Account; position_id : nat64 };
+  // The reserve check, which should never fire.
+  NotEnoughLiquidity : record { pool : PoolKey };
+  TokenNotApproved : record { token : principal };
+  TickUpperOutOfBounds : record { tick_upper : int32 };
+  InternalError : record { message : text };
+  AmountTooLarge;
+  AnonymousCaller;
 };
 type LiquidityRemovedRecord = record {
   closed : bool;
@@ -412,6 +600,16 @@ type LiquidityRemovedRecord = record {
 };
 // The smallest principal amounts the caller accepted.
 type Minimums = record { amount0 : nat; amount1 : nat };
+type OpenPositionArgs = record {
+  // The new position's owner is `(caller, that subaccount)`.
+  from : Source;
+  pool : PoolKey;
+  // Nanoseconds since the Unix epoch.
+  deadline : opt nat64;
+  amounts : LiquidityAmounts;
+  tick_lower : int32;
+  tick_upper : int32;
+};
 // Where an open transfer stands. Times are nanoseconds since the Unix epoch.
 type OpenTransferStatus = variant {
   // Only an SNS upgrade can settle it.
@@ -419,6 +617,13 @@ type OpenTransferStatus = variant {
   InFlight : record { since : nat64 };
   // The ledger's answer was lost; the DEX keeps checking.
   Pending : record { since : nat64 };
+};
+// One hop of a route. In an exact input route the token is the hop's output; in an exact
+// output route it is the hop's input. Both paths are in swap order.
+type PathKey = record {
+  // Pips.
+  fee : nat32;
+  intermediary_token : principal;
 };
 // Who changed the pause switches.
 type PauseBy = variant {
@@ -457,6 +662,44 @@ type PoolKey = record {
   token0 : principal;
   token1 : principal;
 };
+// One pool as it is now.
+type PoolView = record {
+  fee_growth_global0_x128 : nat;
+  // Square root of the price (token1 per token0), Q64.96.
+  sqrt_price_x96 : nat;
+  pool : PoolKey;
+  tick : int32;
+  // Active liquidity.
+  liquidity : nat;
+  // Tokens the pool holds for its liquidity providers.
+  reserve0 : nat;
+  reserve1 : nat;
+  fee_growth_global1_x128 : nat;
+  pool_id : nat32;
+  // The event that created the pool.
+  created_event : nat64;
+  max_liquidity_per_tick : nat;
+  tick_spacing : int32;
+};
+// A route to price, without wallet fees.
+type QuoteArgs = variant {
+  ExactOutput : record {
+    path : vec PathKey;
+    amount_out : nat;
+    token_out : principal;
+  };
+  ExactInput : record {
+    token_in : principal;
+    path : vec PathKey;
+    amount_in : nat;
+  };
+};
+// Path amounts, without ledger fees.
+type QuoteOk = record {
+  hops : vec HopResult;
+  amount_out : nat;
+  amount_in : nat;
+};
 // Why deposited tokens went back.
 type RefundReasonRecord = variant {
   // The call could not run after its deposits landed.
@@ -467,13 +710,134 @@ type RefundReasonRecord = variant {
   // The deposit `transfer`, whose answer was lost, landed after its call had ended.
   LateSettle : record { block_index : nat; duplicate : bool; transfer : nat64 };
 };
-type Result = variant { Ok : DepositOk; Err : DepositError };
-type Result_1 = variant { Ok : WithdrawOk; Err : WithdrawError };
+type RemoveLiquidityArgs = record {
+  // A missing account means the position's owner account.
+  to : Destination;
+  amount1_min : nat;
+  // `None` removes all of it; the position then closes.
+  liquidity : opt nat;
+  // Nanoseconds since the Unix epoch.
+  deadline : opt nat64;
+  // What lands per token, earned fees included; a wallet withdrawal counts after the ledger
+  // fee, an amount kept in a DEX balance counts in full.
+  amount0_min : nat;
+  position_id : nat64;
+};
+type RemoveLiquidityOk = record {
+  closed : bool;
+  deliveries : vec Delivery;
+  liquidity : nat;
+  amount0 : nat;
+  amount1 : nat;
+  event_id : nat64;
+  liquidity_removed : nat;
+  fees0 : nat;
+  fees1 : nat;
+  position_id : nat64;
+};
+type Result = variant { Ok : AddLiquidityOk; Err : AddLiquidityError };
+type Result_1 = variant { Ok : CollectFeesOk; Err : LiquidityFailure };
+type Result_2 = variant { Ok : PoolView; Err : CreatePoolError };
+type Result_3 = variant { Ok : DepositOk; Err : DepositError };
+type Result_4 = variant { Ok : QuoteOk; Err : SwapFailure };
+type Result_5 = variant { Ok : RemoveLiquidityOk; Err : LiquidityFailure };
+type Result_6 = variant { Ok : SwapOk; Err : SwapError };
+type Result_7 = variant { Ok : WithdrawOk; Err : WithdrawError };
 // Why a transfer was sent once more with a new time.
 type RetryReasonRecord = variant { CreatedInFuture; TooOld };
+// Where the input of a call comes from. The account is always the caller's own.
+type Source = variant {
+  // The caller's DEX balance in this subaccount.
+  DexBalance : record { subaccount : opt blob };
+  // Deposited from the caller's wallet in this subaccount; needs an ICRC-2 approval.
+  Wallet : record { subaccount : opt blob };
+};
 // Where an operation's input came from; the account is in the event.
 type SourceKind = variant { DexBalance; Wallet };
+type SwapArgs = record {
+  to : Destination;
+  from : Source;
+  // Nanoseconds since the Unix epoch.
+  deadline : opt nat64;
+  route : SwapRoute;
+};
+type SwapError = variant {
+  // Your deposit arrived but the swap could not run; it was sent back (an amount at or
+  // below the ledger fee stays in your DEX balance).
+  Refunded : record { error : SwapFailure; refund : Delivery };
+  // The ledger could not be called; nothing moved.
+  LedgerCallFailed : record { message : text };
+  // The ledger refused the deposit from your wallet, with its own error; nothing moved.
+  DepositFailed : LedgerErrorRecord;
+  // Nothing moved.
+  Rejected : SwapFailure;
+  // Your deposit landed at `block_index`, but the DEX could not save it or its refund; no
+  // swap. The settle timer sends it back to your wallet when it settles it.
+  DepositNotSaved : record {
+    token : principal;
+    block_index : nat;
+    message : text;
+  };
+  // The ledger's answer was lost; no swap. If the deposit went through, it goes back to
+  // your wallet when it settles.
+  DepositPending : record { transfer_id : nat64 };
+};
+// Why a swap or a quote cannot run: every `CommonError` case, then the route's and the
+// engine's own. Nothing moved.
+type SwapFailure = variant {
+  InsufficientDexBalance : record {
+    token : principal;
+    balance : nat;
+    required : nat;
+  };
+  // The route would take more than `amount_in_maximum`.
+  TooMuchRequested : record { amount_in_maximum : nat; amount_in : nat };
+  PathTooLong : record { len : nat64; max : nat32 };
+  TooManyInFlight;
+  Paused : PauseSwitch;
+  // To a wallet: nothing would land after the ledger fee.
+  AmountOutBelowFee : record { fee : nat; amount_out : nat };
+  PoolNotInitialized : record { pool : PoolKey };
+  DeadlinePassed : record { now : nat64; deadline : nat64 };
+  // `quote_many` only: the route is past the most routes one call prices.
+  TooManyRoutes : record { len : nat64; max : nat32 };
+  // The trade crosses too many ticks; try a smaller amount.
+  TooManySteps : record { limit : nat32 };
+  TokenBusy : record { token : principal };
+  InvalidSubaccount;
+  TokenPaused : record { token : principal };
+  RepeatedToken : record { token : principal };
+  AmountZero;
+  ZeroOutput : record { pool : PoolKey };
+  RecipientNotAllowed : record { recipient : Account };
+  // The recipient would get less than `amount_out_minimum`.
+  TooLittleReceived : record { amount_out : nat; amount_out_minimum : nat };
+  // Also the reply of the reserve check, which should never fire.
+  NotEnoughLiquidity : record { pool : PoolKey };
+  EmptyPath;
+  FeeTierNotFound : record { fee : nat32 };
+  TokenNotApproved : record { token : principal };
+  InternalError : record { message : text };
+  AmountTooLarge;
+  AnonymousCaller;
+};
 type SwapMode = variant { ExactOutput; ExactInput };
+type SwapOk = record {
+  hops : vec HopResult;
+  // What lands where you asked.
+  amount_out : nat;
+  // Where the output went.
+  delivery : Delivery;
+  // What entered the route.
+  amount_in : nat;
+  event_id : nat64;
+  // Exact output paid from a wallet: the unused input, sent back.
+  refund : opt Delivery;
+};
+type SwapRoute = variant {
+  ExactOutput : ExactOutputParams;
+  ExactInput : ExactInputParams;
+};
 type SwappedRecord = record {
   token_in : principal;
   source : SourceKind;
@@ -481,14 +845,14 @@ type SwappedRecord = record {
   hops : vec HopRecord;
   mode : SwapMode;
   leftover : opt DeliveryRecord;
+  // The wallet deposit that paid, credited by this event; none for a DEX balance source.
+  deposit : opt DepositReceiptRecord;
   // The minimum out for exact input, the maximum in for exact output.
   amount_limit : nat;
   amount_out : nat;
   delivery : DeliveryRecord;
   amount_in : nat;
   token_out : principal;
-  // The wallet deposit that paid, credited by this event; none for a DEX balance source.
-  deposit : opt DepositReceiptRecord;
 };
 // One initialized tick of a pool.
 type TickView = record {
@@ -497,14 +861,6 @@ type TickView = record {
   liquidity_net : int;
   fee_growth_outside0_x128 : nat;
   fee_growth_outside1_x128 : nat;
-};
-// Who paused or resumed a token.
-type TokenPauseBy = variant {
-  // The DEX itself, because this withdrawal of the token was refused for lack of funds.
-  Dex : record { transfer : nat64 };
-  Sns;
-  // The event's caller is the guardian key.
-  Guardian;
 };
 // One approved token.
 type TokenView = record {
@@ -664,8 +1020,14 @@ type WithdrawalStatus = variant {
   Pending;
 };
 service : (Args) -> {
+  // Adds liquidity to a position of the caller's principal; its earned fees stay on it.
+  add_liquidity : (AddLiquidityArgs) -> (Result);
+  // Delivers every fee a position earned.
+  collect_fees : (CollectFeesArgs) -> (Result_1);
+  // Creates a pool between two approved tokens at a starting price.
+  create_pool : (CreatePoolArgs) -> (Result_2);
   // Your wallet pays `amount` plus the ledger fee; your DEX balance gets exactly `amount`.
-  deposit : (DepositArgs) -> (Result);
+  deposit : (DepositArgs) -> (Result_3);
   get_balances : (GetBalancesArgs) -> (vec BalanceView) query;
   get_config : () -> (ConfigView) query;
   get_event_bytes : (GetEventsArgs) -> (GetEventBytesResult) query;
@@ -674,6 +1036,17 @@ service : (Args) -> {
   get_tokens : (GetTokensArgs) -> (vec TokenView) query;
   get_transfer : (nat64) -> (opt TransferView) query;
   get_transfers : (GetTransfersArgs) -> (vec TransferView) query;
+  // Opens a new position; it gets the next number, never used before.
+  open_position : (OpenPositionArgs) -> (Result);
+  // What a swap of one route would take and give, without ledger fees.
+  quote : (QuoteArgs) -> (Result_4) query;
+  // `quote` for several routes at once, one answer per route.
+  quote_many : (vec QuoteArgs) -> (vec Result_4) query;
+  // Removes liquidity from a position and delivers each token with its earned fees.
+  remove_liquidity : (RemoveLiquidityArgs) -> (Result_5);
+  // Swaps along a route of one to four pools. What you set is what lands: a wallet receives
+  // at least the minimum after the ledger fee.
+  swap : (SwapArgs) -> (Result_6);
   // The recipient receives exactly `amount`; your DEX balance pays `amount` plus the ledger fee.
-  withdraw : (WithdrawArgs) -> (Result_1);
+  withdraw : (WithdrawArgs) -> (Result_7);
 }
