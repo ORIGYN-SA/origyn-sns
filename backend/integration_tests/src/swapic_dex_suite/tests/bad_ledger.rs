@@ -1087,10 +1087,11 @@ fn row_16_a_symbol_over_32_bytes_is_refused() {
     });
 }
 
-/// Row 16: a symbol with a newline would add a fake numbered line to the text voters read,
-/// and a bidi override would turn the text around. Refused when the proposal states it (before
-/// the DEX calls the ledger) and when the ledger reports it, and the refusal does not repeat
-/// the symbol.
+/// Row 16: a symbol with a newline would add a fake numbered line to the text voters read, a
+/// bidi override would turn the text around, and a Hangul filler shows as nothing, so
+/// "ckBTC\u{3164}" looks like "ckBTC". Refused when the proposal states it (before the DEX
+/// calls the ledger, as the proposal's) and when the ledger reports it, and the refusal does
+/// not repeat the symbol.
 #[test]
 fn row_16_a_symbol_with_a_hidden_character_is_refused() {
     with_custody(|c| {
@@ -1098,12 +1099,14 @@ fn row_16_a_symbol_with_a_hidden_character_is_refused() {
         for (symbol, code) in [
             ("X\n2. Pause swaps", "U+000A"),
             ("ck\u{202E}CDSU", "U+202E"),
+            ("ckBTC\u{3164}", "U+3164"),
         ] {
-            let refusal = format!("the ledger's symbol holds the hidden character {code}");
+            let stated_refusal = format!("the proposal's symbol holds the hidden character {code}");
             let liar = install_liar(c, symbol, 8);
             let stated = approve_token(liar.id, symbol, 8, FAKE_FEE, LedgerKind::Dfinity);
-            assert_refused(&c.dex.propose_settings(vec![stated]), &refusal);
+            assert_refused(&c.dex.propose_settings(vec![stated]), &stated_refusal);
             assert!(liar.received_all().is_empty());
+            let refusal = format!("the ledger's symbol holds the hidden character {code}");
             let plain = approve_token(liar.id, "X", 8, FAKE_FEE, LedgerKind::Dfinity);
             let refused = c.dex.propose_settings(vec![plain]);
             assert_refused(&refused, &refusal);

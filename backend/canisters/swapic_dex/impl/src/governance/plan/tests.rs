@@ -710,6 +710,20 @@ fn every_problem_reads_as_text() {
             "the symbol has 33 bytes; at most 32 are allowed".to_owned(),
         ),
         (
+            Problem::SymbolHiddenCharacter { character: '\n' },
+            "the proposal's symbol holds the hidden character U+000A".to_owned(),
+        ),
+        (
+            Problem::SymbolHiddenCharacter {
+                character: '\u{3164}',
+            },
+            "the proposal's symbol holds the hidden character U+3164".to_owned(),
+        ),
+        (
+            Problem::ChangedDuringReads,
+            "the token changed while the DEX waited for a ledger; propose again".to_owned(),
+        ),
+        (
             Problem::FeeTier(FeeTierError::Fee { pips: 1_000_000 }),
             "a tier fee must be below 1000000 pips, not 1000000".to_owned(),
         ),
@@ -828,6 +842,10 @@ fn every_rule_reads_as_text() {
         ),
         (ActionError::NoSwitchSet, "SetPaused sets no switch"),
         (
+            ActionError::ChangesNothing,
+            "it changes nothing: the DEX already has every value it sets",
+        ),
+        (
             ActionError::TokenPauseUnchanged { paused: true },
             "the token is already paused",
         ),
@@ -894,8 +912,7 @@ fn an_unchanged_token_pause_reads_apart_from_a_paused_token() {
 }
 
 /// An executor's plan skips an action whose target state the DEX already has, where a
-/// validator's plan refuses it. A real conflict still fails, and an action skipped before the
-/// reads stays skipped after them.
+/// validator's plan refuses it. A real conflict still fails.
 #[test]
 fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it() {
     let state = state();
@@ -933,12 +950,6 @@ fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it()
         ledger: ledger(1),
         paused: false,
     };
-    let skipped = plan(
-        &store,
-        executing(10),
-        &[(Action::Safety(&resume), Read::Skip)],
-    );
-    assert!(skipped.unwrap()[0].is_skipped());
     let read = (Action::Safety(&resume), Read::Fee(Ok(10)));
     assert_eq!(
         plan(&store, executing(10), &[read]).unwrap()[0].steps,
@@ -948,4 +959,117 @@ fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it()
             by: TokenPauseBy::Sns
         })]
     );
+}
+
+/// The plan after the reads checks again an action the plan before them skipped (`Read::Skip`,
+/// nothing read): still done, it stays skipped; no longer done, it is planned when it needs no
+/// read, and refused when it needs the read it skipped.
+#[test]
+fn an_action_skipped_before_the_reads_is_checked_again_after_them() {
+    let state = state();
+    let (token, info) = token_of(&state.store, ledger(1));
+    let pause = SafetyAction::SetTokenPaused {
+        ledger: ledger(1),
+        paused: true,
+    };
+    let resume = SafetyAction::SetTokenPaused {
+        ledger: ledger(2),
+        paused: false,
+    };
+    let fee = SettingsAction::SetProtocolFee { divisor: 0 };
+    let old_tier = tier(500, 10);
+    let new_tier = tier(400, 8);
+    let done = [
+        (Action::Safety(&resume), Read::Skip),
+        (Action::Settings(&fee), Read::Skip),
+        (Action::Settings(&old_tier), Read::Skip),
+    ];
+    let planned = plan(&state.store, executing(10), &done).unwrap();
+    assert!(planned.iter().all(Planned::is_skipped));
+
+    let no_read = [
+        (Action::Safety(&pause), Read::Skip),
+        (Action::Settings(&new_tier), Read::Skip),
+    ];
+    let planned = plan(&state.store, executing(10), &no_read).unwrap();
+    let steps: Vec<Step> = planned
+        .into_iter()
+        .flat_map(|planned| planned.steps)
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            Step::Change(Change::SetTokenPaused {
+                token,
+                paused: true,
+                by: TokenPauseBy::Sns
+            }),
+            Step::Change(Change::AddFeeTier(FeeTier {
+                fee: Fee::new(400).unwrap(),
+                tick_spacing: TickSpacing::new(8).unwrap(),
+            })),
+        ]
+    );
+
+    let mut paused = Overlay::new(&state.store);
+    paused.set_token(token, info.with_pause(Some(TokenPauseBy::Guardian)));
+    let unpause = SafetyAction::SetTokenPaused {
+        ledger: ledger(1),
+        paused: false,
+    };
+    let refused = plan(
+        &paused,
+        executing(10),
+        &[(Action::Safety(&unpause), Read::Skip)],
+    );
+    assert_eq!(*refused.unwrap_err().problem, Problem::ChangedDuringReads);
+
+    let approve = approve_action("TKN", Nat::from(30u8));
+    let refused = plan(
+        &state.store,
+        executing(10),
+        &[(Action::Settings(&approve), Read::Skip)],
+    );
+    assert_eq!(*refused.unwrap_err().problem, Problem::ChangedDuringReads);
+}
+
+/// An action that would change nothing is refused by a validator's plan and skipped by an
+/// executor's: switches, limits, a protocol fee and guardians the config holds already.
+#[test]
+fn an_action_that_changes_nothing_is_refused_or_skipped() {
+    let state = state();
+    let config = state.store.config();
+    let switches = SafetyAction::SetPaused {
+        swaps: Some(false),
+        add_liquidity: None,
+        remove_liquidity: None,
+        deposits: None,
+        withdrawals: None,
+    };
+    let mut reordered = config.guardians.clone();
+    reordered.reverse();
+    let guardians = SafetyAction::SetGuardians {
+        guardians: reordered,
+    };
+    let limits = SettingsAction::SetLimits(LimitsUpdate {
+        max_swap_steps: Some(config.limits.max_swap_steps),
+        ..LimitsUpdate::default()
+    });
+    let fee = SettingsAction::SetProtocolFee {
+        divisor: config.protocol_fee_divisor,
+    };
+    let unchanged = [
+        safety(&switches),
+        safety(&guardians),
+        settings(&limits),
+        settings(&fee),
+    ];
+    for action in unchanged {
+        assert_eq!(
+            problem(&state.store, action.clone()),
+            Problem::Rule(ActionError::ChangesNothing)
+        );
+        let planned = plan(&state.store, executing(10), &[action]).unwrap();
+        assert!(planned[0].is_skipped());
+    }
 }

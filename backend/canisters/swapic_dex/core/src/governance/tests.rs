@@ -352,20 +352,96 @@ fn hidden_characters_are_control_and_format_characters_and_the_separators() {
         '\u{20AC}',
         '\u{412}',
         '\u{A0}',
-        '\u{2065}',
         '\u{2070}',
         '\u{FFFD}',
-        '\u{E0080}',
+        '\u{E1000}',
     ];
     for character in shown {
         assert!(!is_hidden(character), "{character:?}");
     }
 }
 
-/// Only an approval, a fee tier and a token pause can find their target state already
-/// reached; every other change writes even what the state holds.
+/// The tables hold the Unicode 17.0 sets whole: 170 format characters and 4174 default
+/// ignorable code points, each range in order and apart from the next.
 #[test]
-fn only_a_target_state_already_reached_is_already_done() {
+fn the_hidden_tables_hold_the_unicode_17_sets() {
+    let count = |table: &[RangeInclusive<char>]| {
+        table
+            .iter()
+            .map(|range| range.clone().count())
+            .sum::<usize>()
+    };
+    assert_eq!(count(&FORMAT_CHARACTERS), 170);
+    assert_eq!(count(&DEFAULT_IGNORABLE), 4174);
+    for table in [&FORMAT_CHARACTERS[..], &DEFAULT_IGNORABLE[..]] {
+        for pair in table.windows(2) {
+            assert!(pair[0].end() < pair[1].start(), "{pair:?}");
+        }
+    }
+}
+
+/// A default ignorable code point shows as nothing, so "ckBTC\u{3164}" looks like "ckBTC".
+/// Every one is hidden (Default_Ignorable_Code_Point of Unicode 17) and refused in a symbol;
+/// the characters next to them still show.
+#[test]
+fn default_ignorable_code_points_are_hidden() {
+    let ignorable = [
+        '\u{034F}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{180B}',
+        '\u{180C}',
+        '\u{180D}',
+        '\u{180E}',
+        '\u{180F}',
+        '\u{2065}',
+        '\u{3164}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FFA0}',
+        '\u{FFF0}',
+        '\u{FFF8}',
+        '\u{E0000}',
+        '\u{E0001}',
+        '\u{E0002}',
+        '\u{E001F}',
+        '\u{E0080}',
+        '\u{E00FF}',
+        '\u{E0100}',
+        '\u{E01EF}',
+        '\u{E01F0}',
+        '\u{E0FFF}',
+    ];
+    let store = base();
+    for character in ignorable {
+        assert!(is_hidden(character), "{character:?}");
+        let symbol = format!("ckBTC{character}");
+        assert_eq!(
+            refused(&store, &approve_symbol(&symbol)),
+            ActionError::SymbolHiddenCharacter { character }
+        );
+    }
+    let shown = [
+        '\u{034E}',
+        '\u{1161}',
+        '\u{17B6}',
+        '\u{3163}',
+        '\u{3165}',
+        '\u{FE10}',
+        '\u{FFA1}',
+        '\u{E1000}',
+    ];
+    for character in shown {
+        assert!(!is_hidden(character), "{character:?}");
+    }
+}
+
+/// A change is done when the state already has what it would write; only a fee update is
+/// written even when the fee is the same.
+#[test]
+fn a_change_is_done_when_the_state_has_what_it_writes() {
     let mut store = base();
     let same = Approval {
         ledger: ledger(1),
@@ -418,8 +494,15 @@ fn only_a_target_state_already_reached_is_already_done() {
     commit(&mut store, &pause(TokenId(1), true), 1).unwrap();
     assert!(already_done(&store, &pause(TokenId(1), true)));
     assert!(!already_done(&store, &pause(TokenId(1), false)));
+
+    let guardians = vec![
+        Principal::from_slice(&[0x47, 2]),
+        Principal::from_slice(&[0x47, 3]),
+    ];
+    commit(&mut store, &Change::SetGuardians(guardians.clone()), 2).unwrap();
     let config = store.config();
-    let rewrites = [
+    let reordered: Vec<Principal> = guardians.iter().rev().copied().collect();
+    let done = [
         Change::SetLimits(config.limits),
         Change::SetProtocolFee {
             divisor: config.protocol_fee_divisor,
@@ -428,15 +511,96 @@ fn only_a_target_state_already_reached_is_already_done() {
             paused: config.paused,
             by: PauseBy::Sns,
         },
-        Change::SetGuardians(config.guardians.clone()),
+        Change::SetGuardians(guardians.clone()),
+        Change::SetGuardians(reordered),
+    ];
+    for change in done {
+        assert!(already_done(&store, &change), "{change:?}");
+    }
+    let changing = [
+        Change::SetLimits(Limits {
+            settle_batch: config.limits.settle_batch + 1,
+            ..config.limits
+        }),
+        Change::SetProtocolFee { divisor: 4 },
+        Change::SetPaused {
+            paused: PauseState {
+                deposits: true,
+                ..config.paused
+            },
+            by: PauseBy::Sns,
+        },
+        Change::SetGuardians(guardians[..1].to_vec()),
+        Change::SetGuardians(Vec::new()),
         Change::UpdateTokenFee {
             token: TokenId(0),
             fee: 10,
             by: TokenFeeBy::Sns,
         },
     ];
-    for change in rewrites {
+    for change in changing {
         assert!(!already_done(&store, &change), "{change:?}");
+    }
+}
+
+/// `apply_change` refuses every change that is done, each for its own reason, so a validator
+/// refuses what an executor skips.
+#[test]
+fn every_change_that_is_done_is_refused() {
+    let store = base();
+    let config = store.config();
+    let same_approval = Change::ApproveToken {
+        approval: Approval {
+            ledger: ledger(1),
+            symbol: "TKN".to_owned(),
+            decimals: 8,
+            fee: 10,
+            ledger_kind: LedgerKind::Dfinity,
+        },
+        facts: Box::new(facts()),
+    };
+    let cases = [
+        (
+            same_approval,
+            ActionError::AlreadyApproved { ledger: ledger(1) },
+        ),
+        (
+            Change::AddFeeTier(tier(500, 10)),
+            ActionError::TierExists { pips: 500 },
+        ),
+        (
+            Change::SetTokenPaused {
+                token: TokenId(1),
+                paused: false,
+                by: TokenPauseBy::Sns,
+            },
+            ActionError::TokenPauseUnchanged { paused: false },
+        ),
+        (
+            Change::SetLimits(config.limits),
+            ActionError::ChangesNothing,
+        ),
+        (
+            Change::SetProtocolFee {
+                divisor: config.protocol_fee_divisor,
+            },
+            ActionError::ChangesNothing,
+        ),
+        (
+            Change::SetPaused {
+                paused: config.paused,
+                by: PauseBy::Guardian,
+            },
+            ActionError::ChangesNothing,
+        ),
+        (
+            Change::SetGuardians(config.guardians.clone()),
+            ActionError::ChangesNothing,
+        ),
+    ];
+    for (change, error) in cases {
+        assert!(already_done(&store, &change), "{change:?}");
+        assert_eq!(refused(&store, &change), error);
     }
 }
 
@@ -571,6 +735,7 @@ fn limits_guardians_and_switches_are_written_as_given() {
         ..PauseState::default()
     };
     for by in [PauseBy::Sns, PauseBy::Guardian] {
+        let mut store = base();
         assert_eq!(
             commit(&mut store, &Change::SetPaused { paused, by }, 4),
             Ok(EventKind::PauseChanged { by, paused })
@@ -579,12 +744,43 @@ fn limits_guardians_and_switches_are_written_as_given() {
     }
 }
 
+/// A change of the config that writes only what it holds is refused and writes nothing: the
+/// same limits, divisor or switches, or the same guardians in any order.
+#[test]
+fn a_change_of_the_config_that_changes_nothing_is_refused() {
+    let mut store = base();
+    let guardians = vec![
+        Principal::from_slice(&[0x47, 2]),
+        Principal::from_slice(&[0x47, 3]),
+    ];
+    commit(&mut store, &Change::SetGuardians(guardians.clone()), 1).unwrap();
+    let config = store.config();
+    let unchanged = [
+        Change::SetLimits(config.limits),
+        Change::SetProtocolFee {
+            divisor: config.protocol_fee_divisor,
+        },
+        Change::SetPaused {
+            paused: config.paused,
+            by: PauseBy::Sns,
+        },
+        Change::SetGuardians(guardians.iter().rev().copied().collect()),
+    ];
+    for change in unchanged {
+        assert_eq!(refused(&store, &change), ActionError::ChangesNothing);
+    }
+}
+
 #[test]
 fn the_protocol_fee_is_off_or_a_quarter_to_a_tenth() {
     for divisor in [0, 4, 5, 6, 7, 8, 9, 10] {
+        // The base has the fee off; turning it off again would change nothing.
         let mut store = base();
+        if divisor == 0 {
+            commit(&mut store, &Change::SetProtocolFee { divisor: 4 }, 1).unwrap();
+        }
         assert_eq!(
-            commit(&mut store, &Change::SetProtocolFee { divisor }, 1),
+            commit(&mut store, &Change::SetProtocolFee { divisor }, 2),
             Ok(EventKind::ProtocolFeeSet { divisor })
         );
         assert_eq!(store.config().protocol_fee_divisor, divisor);

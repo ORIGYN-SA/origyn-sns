@@ -6,16 +6,18 @@
 //! check that needs no ledger refuses before the DEX calls one. A step is one state change
 //! with one event; the executor commits each step again on the stored state.
 //!
-//! A validator refuses an action whose target state the DEX already has. An executor skips
-//! it instead (`already_done`): a guardian key or another proposal may have reached that
-//! state during the vote, and the proposal's other actions must still run.
+//! An action that would change nothing, because the DEX already has its target state, is
+//! refused by a validator. An executor skips it instead (`already_done`): a guardian key or
+//! another proposal may have reached that state during the vote, and the proposal's other
+//! actions must still run. The plan after the reads checks every action again, also one the
+//! plan before them skipped: the state may change while the DEX waits for the ledgers.
 
 use candid::Principal;
 use swapic_dex_api_canister::{LimitsUpdate, SafetyAction, SettingsAction, TreasuryAction};
 use swapic_dex_core::events::{EventKind, PauseBy, TokenFeeBy};
 use swapic_dex_core::governance::{
-    already_done, apply_change, approved_token, take_protocol_fees, ActionError, Approval, Change,
-    LedgerFacts, PauseUpdate, MAX_SYMBOL_BYTES, REQUIRED_STANDARDS,
+    already_done, apply_change, approved_token, is_hidden, take_protocol_fees, ActionError,
+    Approval, Change, LedgerFacts, PauseUpdate, MAX_SYMBOL_BYTES, REQUIRED_STANDARDS,
 };
 use swapic_dex_core::journal::{Owner, Purpose, RecipientError, TransferRecord, WithdrawalAmounts};
 use swapic_dex_core::store::{Overlay, OverlayError, Store};
@@ -57,7 +59,9 @@ pub enum Read {
     Unread,
     Facts(Result<LedgerFacts, ReadError>),
     Fee(Result<u128, ReadError>),
-    /// Nothing: the executor skipped the action before the reads, and it stays skipped.
+    /// Nothing: the executor's plan before the reads found the action done, so its ledger was
+    /// not read. Still done, the action stays skipped. No longer done, it is planned when it
+    /// needs no read, and refused (`ChangedDuringReads`) when it needs the read it skipped.
     Skip,
 }
 
@@ -136,6 +140,13 @@ pub enum Problem {
     SymbolTooLong {
         bytes: usize,
     },
+    /// The proposal's symbol holds `character`, which `is_hidden`.
+    SymbolHiddenCharacter {
+        character: char,
+    },
+    /// The plan before the reads found the action done and skipped its ledger read; the state
+    /// changed while the DEX waited for the other ledgers, and the action now needs that read.
+    ChangedDuringReads,
     FeeTier(FeeTierError),
     /// The DEX has `MAX_FEE_TIERS` tiers already.
     TooManyTiers,
@@ -298,7 +309,8 @@ fn read_fee(read: &Read, current: u128) -> Result<u128, Problem> {
     match read {
         Read::Unread => Ok(current),
         Read::Fee(fee) => fee.clone().map_err(Problem::Read),
-        Read::Facts(_) | Read::Skip => Err(Problem::NotRead),
+        Read::Facts(_) => Err(Problem::NotRead),
+        Read::Skip => Err(Problem::ChangedDuringReads),
     }
 }
 
@@ -375,6 +387,14 @@ impl<S: Store> Planner<'_, S> {
         self.steps(vec![Step::Change(change)], text)
     }
 
+    /// `change` with `text`, or nothing when the plan skips it.
+    fn change_unless_done(&mut self, change: Change, text: String) -> Result<Planned, Problem> {
+        if self.skips(&change) {
+            return Ok(Planned::skipped());
+        }
+        self.change(change, text)
+    }
+
     fn token(&self, ledger: &Principal) -> Result<(TokenId, TokenInfo), Problem> {
         approved_token(&self.overlay, ledger).map_err(Problem::Rule)
     }
@@ -386,9 +406,6 @@ impl<S: Store> Planner<'_, S> {
     }
 
     fn action(&mut self, action: &Action<'_>, read: &Read) -> Result<Planned, Problem> {
-        if matches!(read, Read::Skip) {
-            return Ok(Planned::skipped());
-        }
         match action {
             Action::Settings(action) => self.settings(action, read),
             Action::Safety(action) => self.safety(action, read),
@@ -418,6 +435,9 @@ impl<S: Store> Planner<'_, S> {
                     return Err(Problem::SymbolTooLong {
                         bytes: symbol.len(),
                     });
+                }
+                if let Some(character) = symbol.chars().find(|character| is_hidden(*character)) {
+                    return Err(Problem::SymbolHiddenCharacter { character });
                 }
                 let approval = Approval {
                     ledger: *ledger,
@@ -453,7 +473,7 @@ impl<S: Store> Planner<'_, S> {
             SettingsAction::SetProtocolFee { divisor } => {
                 let old = self.overlay.config().protocol_fee_divisor;
                 let text = text::set_protocol_fee(old, *divisor);
-                self.change(Change::SetProtocolFee { divisor: *divisor }, text)
+                self.change_unless_done(Change::SetProtocolFee { divisor: *divisor }, text)
             }
         }
     }
@@ -469,7 +489,8 @@ impl<S: Store> Planner<'_, S> {
         let facts = match read {
             Read::Unread => expected_facts(&approval),
             Read::Facts(facts) => facts.clone().map_err(Problem::Read)?,
-            Read::Fee(_) | Read::Skip => return Err(Problem::NotRead),
+            Read::Fee(_) => return Err(Problem::NotRead),
+            Read::Skip => return Err(Problem::ChangedDuringReads),
         };
         let text = text::approve_token(&approval, &facts);
         let facts = Box::new(facts);
@@ -484,7 +505,7 @@ impl<S: Store> Planner<'_, S> {
         let old = self.overlay.config().limits;
         let new = updated_limits(old, update);
         check_limits(&new).map_err(Problem::Limit)?;
-        self.change(Change::SetLimits(new), text::set_limits(&old, &new, &set))
+        self.change_unless_done(Change::SetLimits(new), text::set_limits(&old, &new, &set))
     }
 
     fn safety(&mut self, action: &SafetyAction, read: &Read) -> Result<Planned, Problem> {
@@ -509,7 +530,7 @@ impl<S: Store> Planner<'_, S> {
                     paused,
                     by: PauseBy::Sns,
                 };
-                self.change(change, text::set_paused(old, &update))
+                self.change_unless_done(change, text::set_paused(old, &update))
             }
             SafetyAction::SetGuardians { guardians } => {
                 check_guardians(guardians).map_err(Problem::Guardians)?;
@@ -518,7 +539,7 @@ impl<S: Store> Planner<'_, S> {
                 }
                 let old = self.overlay.config().guardians;
                 let text = text::set_guardians(&old, guardians);
-                self.change(Change::SetGuardians(guardians.clone()), text)
+                self.change_unless_done(Change::SetGuardians(guardians.clone()), text)
             }
             SafetyAction::SetTokenPaused { ledger, paused } => {
                 self.set_token_paused(ledger, *paused, read)
@@ -537,11 +558,11 @@ impl<S: Store> Planner<'_, S> {
         let (token, info) = self.token(ledger)?;
         let by = TokenPauseBy::Sns;
         let change = Change::SetTokenPaused { token, paused, by };
+        if paused {
+            return self.change_unless_done(change, text::pause_token(&info));
+        }
         if self.skips(&change) {
             return Ok(Planned::skipped());
-        }
-        if paused {
-            return self.change(change, text::pause_token(&info));
         }
         let fee = read_fee(read, info.fee)?;
         let refresh = (fee != info.fee).then_some(Change::UpdateTokenFee {
@@ -586,6 +607,13 @@ impl Problem {
             Self::SymbolTooLong { bytes } => {
                 format!("the symbol has {bytes} bytes; at most {MAX_SYMBOL_BYTES} are allowed")
             }
+            Self::SymbolHiddenCharacter { character } => format!(
+                "the proposal's symbol holds the hidden character {}",
+                code_point(*character)
+            ),
+            Self::ChangedDuringReads => {
+                "the token changed while the DEX waited for a ledger; propose again".to_owned()
+            }
             Self::FeeTier(FeeTierError::Fee { pips }) => {
                 format!("a tier fee must be below 1000000 pips, not {pips}")
             }
@@ -616,6 +644,11 @@ impl Problem {
     }
 }
 
+/// A character as its code point: U+000A for a newline.
+fn code_point(character: char) -> String {
+    format!("U+{:04X}", u32::from(character))
+}
+
 fn rule_text(error: &ActionError) -> String {
     match error {
         ActionError::AlreadyApproved { ledger } => format!("the ledger {ledger} is approved"),
@@ -627,8 +660,8 @@ fn rule_text(error: &ActionError) -> String {
             format!("the ledger's symbol has {bytes} bytes; at most {MAX_SYMBOL_BYTES} are allowed")
         }
         ActionError::SymbolHiddenCharacter { character } => format!(
-            "the ledger's symbol holds the hidden character U+{:04X}",
-            u32::from(*character)
+            "the ledger's symbol holds the hidden character {}",
+            code_point(*character)
         ),
         ActionError::SymbolMismatch { expected, found } => {
             format!("the ledger's symbol is {found:?}, not {expected:?}")
@@ -647,6 +680,9 @@ fn rule_text(error: &ActionError) -> String {
             format!("the protocol fee divisor must be 0 (off) or 4 to 10, not {divisor}")
         }
         ActionError::NoSwitchSet => "SetPaused sets no switch".to_owned(),
+        ActionError::ChangesNothing => {
+            "it changes nothing: the DEX already has every value it sets".to_owned()
+        }
         ActionError::TokenPauseUnchanged { paused: true } => {
             "the token is already paused".to_owned()
         }

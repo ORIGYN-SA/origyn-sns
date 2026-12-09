@@ -34,8 +34,8 @@ pub const PROTOCOL_FEE_DIVISORS: RangeInclusive<u8> = 4..=10;
 /// The standards a ledger must list to be approved.
 pub const REQUIRED_STANDARDS: [&str; 2] = ["ICRC-1", "ICRC-2"];
 
-/// The format characters, Unicode category Cf (Unicode 17). They are invisible, and some turn
-/// the text around them (the bidi overrides and isolates).
+/// The format characters, General_Category Cf of Unicode 17.0: 170 code points. They are
+/// invisible, and some turn the text around them (the bidi overrides and isolates).
 const FORMAT_CHARACTERS: [RangeInclusive<char>; 21] = [
     '\u{00AD}'..='\u{00AD}',
     '\u{0600}'..='\u{0605}',
@@ -60,15 +60,58 @@ const FORMAT_CHARACTERS: [RangeInclusive<char>; 21] = [
     '\u{E0020}'..='\u{E007F}',
 ];
 
-/// Whether `character` is hidden from a reader or changes how the text around it reads: a
-/// control character (Cc, the newline among them), a format character (Cf), or the line or
-/// paragraph separator (U+2028, U+2029). In a token symbol one could add a fake line to the
-/// text voters read, or turn it around.
+/// The default ignorable code points, Default_Ignorable_Code_Point of DerivedCoreProperties in
+/// Unicode 17.0, line by line: 4174 code points that a text shows as nothing, such as the
+/// Hangul fillers, the variation selectors and the tags.
+const DEFAULT_IGNORABLE: [RangeInclusive<char>; 27] = [
+    '\u{00AD}'..='\u{00AD}',
+    '\u{034F}'..='\u{034F}',
+    '\u{061C}'..='\u{061C}',
+    '\u{115F}'..='\u{1160}',
+    '\u{17B4}'..='\u{17B5}',
+    '\u{180B}'..='\u{180D}',
+    '\u{180E}'..='\u{180E}',
+    '\u{180F}'..='\u{180F}',
+    '\u{200B}'..='\u{200F}',
+    '\u{202A}'..='\u{202E}',
+    '\u{2060}'..='\u{2064}',
+    '\u{2065}'..='\u{2065}',
+    '\u{2066}'..='\u{206F}',
+    '\u{3164}'..='\u{3164}',
+    '\u{FE00}'..='\u{FE0F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFA0}'..='\u{FFA0}',
+    '\u{FFF0}'..='\u{FFF8}',
+    '\u{1BCA0}'..='\u{1BCA3}',
+    '\u{1D173}'..='\u{1D17A}',
+    '\u{E0000}'..='\u{E0000}',
+    '\u{E0001}'..='\u{E0001}',
+    '\u{E0002}'..='\u{E001F}',
+    '\u{E0020}'..='\u{E007F}',
+    '\u{E0080}'..='\u{E00FF}',
+    '\u{E0100}'..='\u{E01EF}',
+    '\u{E01F0}'..='\u{E0FFF}',
+];
+
+/// Whether `character` is hidden from a reader or changes how the text around it reads.
+/// Exactly these, as of Unicode 17.0:
+/// - the control characters, General_Category Cc (U+0000 to U+001F and U+007F to U+009F, the
+///   newline among them);
+/// - the format characters, General_Category Cf (`FORMAT_CHARACTERS`, the bidi overrides and
+///   isolates and the zero width characters among them);
+/// - the line separator U+2028 and the paragraph separator U+2029;
+/// - the default ignorable code points, Default_Ignorable_Code_Point (`DEFAULT_IGNORABLE`, the
+///   Hangul fillers such as U+3164, the variation selectors such as U+FE0F, and the tags among
+///   them).
+///
+/// In a token symbol one could add a fake line to the text voters read, turn it around, or
+/// make one symbol look like another: "ckBTC\u{3164}" shows as "ckBTC".
 pub fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(character, '\u{2028}' | '\u{2029}')
         || FORMAT_CHARACTERS
             .iter()
+            .chain(&DEFAULT_IGNORABLE)
             .any(|range| range.contains(&character))
 }
 
@@ -225,6 +268,9 @@ pub enum ActionError {
     },
     /// A SetPaused action that sets no switch.
     NoSwitchSet,
+    /// The change writes only what the config holds: the same limits, protocol fee divisor or
+    /// pause switches, or the same guardians in any order.
+    ChangesNothing,
     /// The token is already paused (`paused` true) or already running.
     TokenPauseUnchanged {
         paused: bool,
@@ -292,13 +338,16 @@ pub fn check_ledger_facts(approval: &Approval, facts: &LedgerFacts) -> Result<()
     Ok(())
 }
 
-/// Whether the state `store` shows already has what `change` would write: an approval of a
-/// ledger approved with the symbol, decimals, fee and kind it states, a fee tier that exists
-/// with its tick spacing, a token pause or unpause of a token already in that state. Every
-/// other change is written even when the state holds its values already.
+/// Whether the state `store` shows already has what `change` would write, so the change would
+/// do nothing: an approval of a ledger approved with the symbol, decimals, fee and kind it
+/// states, a fee tier that exists with its tick spacing, a token pause or unpause of a token
+/// already in that state, or limits, a protocol fee divisor, pause switches or guardians (in
+/// any order) the config holds. An update of a token's fee is never done: it is written even
+/// when the fee is the same.
 ///
-/// An executor skips such a change: another proposal or a guardian key may have reached the
-/// state between submission and execution, and that must not fail the proposal.
+/// `apply_change` refuses every change that is done. An executor skips it instead: another
+/// proposal or a guardian key may have reached the state between submission and execution,
+/// and that must not fail the proposal.
 pub fn already_done(store: &impl Store, change: &Change) -> bool {
     match change {
         Change::ApproveToken { approval, .. } => {
@@ -316,18 +365,41 @@ pub fn already_done(store: &impl Store, change: &Change) -> bool {
         Change::SetLimits(_)
         | Change::SetProtocolFee { .. }
         | Change::SetPaused { .. }
-        | Change::SetGuardians(_)
+        | Change::SetGuardians(_) => config_unchanged(store, change),
+        Change::UpdateTokenFee { .. } => false,
+    }
+}
+
+/// Whether `change` sets the config to what it holds: the same limits, protocol fee divisor
+/// or pause switches, or the same guardians in any order. A change of anything else is not a
+/// change of the config.
+fn config_unchanged(store: &impl Store, change: &Change) -> bool {
+    match change {
+        Change::SetLimits(limits) => store.config().limits == *limits,
+        Change::SetProtocolFee { divisor } => store.config().protocol_fee_divisor == *divisor,
+        Change::SetPaused { paused, .. } => store.config().paused == *paused,
+        Change::SetGuardians(guardians) => {
+            let held: BTreeSet<Principal> = store.config().guardians.into_iter().collect();
+            held == guardians.iter().copied().collect()
+        }
+        Change::ApproveToken { .. }
+        | Change::AddFeeTier(_)
+        | Change::SetTokenPaused { .. }
         | Change::UpdateTokenFee { .. } => false,
     }
 }
 
 /// Writes `change` into `overlay` after checking it against the state the overlay shows, and
-/// returns the event that records it; `event` is that event's number.
+/// returns the event that records it; `event` is that event's number. A change of the config
+/// that would write only what it holds is refused.
 pub fn apply_change<S: Store>(
     overlay: &mut Overlay<S>,
     change: &Change,
     event: EventId,
 ) -> Result<EventKind, ActionError> {
+    if config_unchanged(overlay, change) {
+        return Err(ActionError::ChangesNothing);
+    }
     match change {
         Change::ApproveToken { approval, facts } => approve_token(overlay, approval, facts, event),
         Change::AddFeeTier(tier) => add_fee_tier(overlay, *tier),

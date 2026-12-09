@@ -210,7 +210,10 @@ impl ReadError {
     /// The refusal as voters and the SNS read it.
     pub fn text(&self) -> String {
         match self {
-            Self::NoAnswer { method, reason } => format!("{method}: {}", escaped(reason.as_str())),
+            Self::NoAnswer { method, reason } => format!(
+                "{method}: {}",
+                escaped(reason.as_str(), ErrorText::MAX_BYTES)
+            ),
             Self::MissingMetadata { key } => format!("icrc1_metadata has no {key}"),
             Self::BadMetadata { key } => {
                 format!("icrc1_metadata holds {key} with a value no ICRC-1 ledger has")

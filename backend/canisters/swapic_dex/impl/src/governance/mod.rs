@@ -10,10 +10,11 @@
 //! so every check that needs no ledger refuses before the DEX calls one, and once more after
 //! the last read, on the state the commit then writes to.
 //!
-//! An executor skips an action whose target state the DEX already has, with no event and no
-//! ledger read: a guardian key or another proposal may have reached it during the vote, and
-//! SNS never retries a failed proposal. A real conflict, such as a fee tier that now exists
-//! with another tick spacing, still fails the proposal.
+//! An action that would change nothing, because the DEX already has its target state, is
+//! refused by a validator. An executor skips it, with no event and no ledger read: a guardian
+//! key or another proposal may have reached that state during the vote, and SNS never retries
+//! a failed proposal. A real conflict, such as a fee tier that now exists with another tick
+//! spacing, still fails the proposal.
 
 mod plan;
 mod reads;
@@ -196,8 +197,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
 
     /// Checks the caller and the list, plans it on the values the proposal states, reads the
     /// ledgers the actions need, and plans it again with what they answered. An action the
-    /// executor skips before the reads reads nothing and stays skipped; the plan after the
-    /// reads can skip more, since the state may change while the DEX waits for the ledgers.
+    /// executor skips before the reads reads nothing. The plan after the reads checks every
+    /// action again, since the state may change while the DEX waits for the ledgers: one still
+    /// done stays skipped, one done only now is skipped, and one no longer done is planned
+    /// when it needs no read and fails the proposal when it needs the read it skipped.
     async fn prepare(&self, actions: &[Action<'_>], stage: Stage) -> Result<Vec<Planned>, Refusal> {
         let caller = self.env().caller();
         read_state(|state| check_sns_governance(caller, &state.store.config()))

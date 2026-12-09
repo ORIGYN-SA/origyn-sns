@@ -18,7 +18,7 @@ use crate::custody::fail_commits;
 use crate::guards::in_flight;
 use crate::ledger::LedgerOutcome;
 use crate::state::config::{default_limits, MAX_FEE_TIERS};
-use crate::testing::{ledger, user, LedgerCall, TestEnv, DEX, GOVERNANCE, GUARDIANS};
+use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, GOVERNANCE, GUARDIANS};
 
 fn tier(fee: u32, tick_spacing: i32) -> SettingsAction {
     SettingsAction::AddFeeTier(WireFeeTier { fee, tick_spacing })
@@ -149,7 +149,13 @@ fn a_proposal_lists_one_to_twenty_actions() {
         run(governance.validate_settings(Vec::new())),
         Err("the proposal lists no action".to_owned())
     );
-    let fees = |count| vec![SettingsAction::SetProtocolFee { divisor: 5 }; count];
+    let fees = |count| {
+        (0..count)
+            .map(|index| SettingsAction::SetProtocolFee {
+                divisor: if index % 2 == 0 { 5 } else { 6 },
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         run(governance.execute_settings(fees(21))),
         Err("the proposal lists 21 actions; at most 20 are allowed".to_owned())
@@ -1215,10 +1221,82 @@ fn a_pause_done_while_the_executor_reads_is_skipped() {
     assert_eq!(token_row(first).paused_by, Some(TokenPauseBy::Guardian));
 }
 
-/// An unpause found done before the reads stays skipped: a guardian pause of that token while
-/// the executor reads another token's fee stands, and the token's fee is never read.
+/// The ledgers whose fee the executor read, in order.
+fn fee_reads(test: &TestLedger) -> Vec<Principal> {
+    test.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::Fee { ledger, .. } => Some(ledger),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Why a proposal fails when an action skipped before the reads needs the read it skipped.
+fn changed_during_reads(action: &str, count: usize) -> String {
+    format!(
+        "action 1 of {count} ({action}): the token changed while the DEX waited for a ledger; \
+         propose again"
+    )
+}
+
+/// The race of fix round 2: a guardian pauses the first token during the vote on [pause it,
+/// unpause the second], so the plan before the reads skips the pause, and the executor waits
+/// for the second token's fee. Meanwhile another proposal unpauses the first token. The plan
+/// after the reads checks the pause again, finds it no longer done, and pauses the token:
+/// the proposal said pause.
 #[test]
-fn an_unpause_found_done_before_the_reads_stays_skipped() {
+fn a_pause_skipped_before_the_reads_runs_when_the_token_was_unpaused_during_them() {
+    let (governance, env, test) = setup();
+    let first = approve(&env, 1);
+    let second = approve(&env, 2);
+    self_pause(&env, second);
+    env.set_caller(GUARDIANS[0]);
+    assert!(governance
+        .guardian_pause(vec![WirePauseTarget::Token(ledger(1))])
+        .is_ok());
+    env.set_caller(GOVERNANCE);
+    let actions = vec![pause_token(1, true), pause_token(2, false)];
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_safety(actions).await });
+    assert_eq!(running.poll(), None);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert_eq!(
+        run(governance.execute_safety(vec![pause_token(1, false)])),
+        Ok(())
+    );
+    assert_eq!(token_row(first).paused_by, None);
+    let after_unpause = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    let by = TokenPauseBy::Sns;
+    assert_eq!(
+        events_since(after_unpause),
+        vec![
+            EventKind::TokenPauseChanged {
+                token: first,
+                paused: true,
+                by
+            },
+            EventKind::TokenPauseChanged {
+                token: second,
+                paused: false,
+                by
+            },
+        ]
+    );
+    assert_eq!(token_row(first).paused_by, Some(by));
+    assert_eq!(token_row(second).paused_by, None);
+    assert_log_rebuilds();
+}
+
+/// An unpause skipped before the reads, because its token ran, is checked again after them. A
+/// guardian paused the token while the executor waited for another token's fee, so the
+/// unpause is no longer done, and the fee it needs was never read: the proposal fails, writes
+/// nothing, and can be made again. The guardian's pause stands.
+#[test]
+fn an_unpause_skipped_before_the_reads_fails_when_the_token_was_paused_during_them() {
     let (governance, env, test) = setup();
     let first = approve(&env, 1);
     let second = approve(&env, 2);
@@ -1233,24 +1311,78 @@ fn an_unpause_found_done_before_the_reads_stays_skipped() {
         .guardian_pause(vec![WirePauseTarget::Token(ledger(1))])
         .is_ok());
     env.set_caller(GOVERNANCE);
+    let before = (log_len(), dump());
     release.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
-    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(
+        running.poll(),
+        Some(Err(changed_during_reads("SetTokenPaused", 2)))
+    );
+    assert_eq!((log_len(), dump()), before);
     assert_eq!(token_row(first).paused_by, Some(TokenPauseBy::Guardian));
-    assert_eq!(token_row(second).paused_by, None);
-    let fee_reads: Vec<Principal> = test
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            LedgerCall::Fee { ledger, .. } => Some(ledger),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(fee_reads, vec![ledger(2)]);
+    assert!(token_row(second).paused);
+    assert_eq!(fee_reads(&test), vec![ledger(2)]);
+}
+
+/// An approval skipped before the reads, because the same approval was made meanwhile, is
+/// checked again after them. A fee refresh changed the token's fee while the executor waited
+/// for another token's fee, so the approval no longer matches the token, and its ledger was
+/// never read: the proposal fails and writes nothing.
+#[test]
+fn an_approval_skipped_before_the_reads_fails_when_a_fee_refresh_changed_the_token_during_them() {
+    let (governance, env, test) = setup();
+    honest(&test, "ckUSDC", 6, 10_000);
+    let approval = approve_token(9, "ckUSDC", 6, 10_000);
+    assert_eq!(
+        run(governance.execute_settings(vec![approval.clone()])),
+        Ok(())
+    );
+    approve(&env, 2);
+    let refresh = |byte| SettingsAction::RefreshTokenFee {
+        ledger: ledger(byte),
+    };
+    let actions = vec![approval, refresh(2)];
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_settings(actions).await });
+    assert_eq!(running.poll(), None);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(20_000u32)));
+    assert_eq!(run(governance.execute_settings(vec![refresh(9)])), Ok(()));
+    let before = (log_len(), dump());
+    release.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
+    assert_eq!(
+        running.poll(),
+        Some(Err(changed_during_reads("ApproveToken", 2)))
+    );
+    assert_eq!((log_len(), dump()), before);
+}
+
+/// A proposal whose own symbol holds a hidden character is refused before the DEX calls the
+/// ledger, by the validator and the executor, and the refusal blames the proposal: the ledger
+/// was never asked.
+#[test]
+fn a_hidden_character_in_the_proposals_own_symbol_is_refused_as_the_proposals() {
+    let (governance, _, test) = setup();
+    for (symbol, code) in [
+        ("X\n2. Pause swaps", "U+000A"),
+        ("ck\u{202E}CDSU", "U+202E"),
+    ] {
+        let refusal = format!(
+            "action 1 of 1 (ApproveToken): the proposal's symbol holds the hidden character \
+             {code}"
+        );
+        let action = approve_token(9, symbol, 6, 10_000);
+        assert_eq!(
+            run(governance.validate_settings(vec![action.clone()])),
+            Err(refusal.clone())
+        );
+        assert_eq!(run(governance.execute_settings(vec![action])), Err(refusal));
+    }
+    assert!(test.calls().is_empty());
 }
 
 /// A symbol with a newline would add a fake numbered line to the text voters read, and a bidi
-/// override would turn the text around. Both are refused, whether the proposal states the
-/// symbol (before any ledger call) or the ledger answers it.
+/// override would turn the text around. A ledger that answers one is refused, in the
+/// validator and the executor.
 #[test]
 fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
     let (governance, _, test) = setup();
@@ -1262,12 +1394,6 @@ fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
             "action 1 of 1 (ApproveToken): the ledger's symbol holds the hidden character \
              {code}"
         );
-        let calls = test.calls().len();
-        assert_eq!(
-            run(governance.validate_settings(vec![approve_token(9, symbol, 6, 10_000)])),
-            Err(refusal.clone())
-        );
-        assert_eq!(test.calls().len(), calls);
         honest(&test, symbol, 6, 10_000);
         assert_eq!(
             run(governance.validate_settings(vec![approve_token(9, "X", 6, 10_000)])),
@@ -1283,4 +1409,79 @@ fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
         read_state(|state| state.store.token_by_ledger(&ledger(9))),
         None
     );
+}
+
+/// What the validator answers for an action, the only one of its list, that would change
+/// nothing.
+fn changes_nothing(action: &str) -> String {
+    format!("action 1 of 1 ({action}): it changes nothing: the DEX already has every value it sets")
+}
+
+/// An action that would change nothing is refused by the validator and skipped by the
+/// executor, with no event: limits and a protocol fee the DEX has, switches set to the state
+/// they have, and the guardians it has, in any order.
+#[test]
+fn an_action_that_changes_nothing_is_refused_by_the_validator_and_skipped_by_the_executor() {
+    let (governance, _, _) = setup();
+    let same_limits = SettingsAction::SetLimits(LimitsUpdate {
+        settle_batch: Some(default_limits().settle_batch),
+        ..LimitsUpdate::default()
+    });
+    let same_fee = SettingsAction::SetProtocolFee { divisor: 0 };
+    for (name, action) in [("SetLimits", same_limits), ("SetProtocolFee", same_fee)] {
+        assert_eq!(
+            run(governance.validate_settings(vec![action.clone()])),
+            Err(changes_nothing(name))
+        );
+        let before = (log_len(), dump());
+        assert_eq!(run(governance.execute_settings(vec![action])), Ok(()));
+        assert_eq!((log_len(), dump()), before);
+    }
+    let mut reordered = GUARDIANS.to_vec();
+    reordered.reverse();
+    let same_guardians = SafetyAction::SetGuardians {
+        guardians: reordered,
+    };
+    let same_switches = set_paused(Some(false), Some(false));
+    for (name, action) in [
+        ("SetPaused", same_switches),
+        ("SetGuardians", same_guardians),
+    ] {
+        assert_eq!(
+            run(governance.validate_safety(vec![action.clone()])),
+            Err(changes_nothing(name))
+        );
+        let before = (log_len(), dump());
+        assert_eq!(run(governance.execute_safety(vec![action])), Ok(()));
+        assert_eq!((log_len(), dump()), before);
+    }
+}
+
+/// A guardian pauses swaps during the vote on [pause swaps, new guardians]. The executor skips
+/// the switches, which already have that state, writes no event for them, and still changes
+/// the guardians.
+#[test]
+fn switches_a_guardian_paused_during_the_vote_are_skipped_and_the_rest_runs() {
+    let (governance, env, _) = setup();
+    let actions = vec![
+        set_paused(Some(true), None),
+        SafetyAction::SetGuardians {
+            guardians: vec![user(5)],
+        },
+    ];
+    assert!(run(governance.validate_safety(actions.clone())).is_ok());
+    env.set_caller(GUARDIANS[0]);
+    let swaps = vec![WirePauseTarget::Switch(WirePauseSwitch::Swaps)];
+    assert!(governance.guardian_pause(swaps).is_ok());
+    env.set_caller(GOVERNANCE);
+    let start = log_len();
+    assert_eq!(run(governance.execute_safety(actions)), Ok(()));
+    assert_eq!(
+        events_since(start),
+        vec![EventKind::GuardiansChanged {
+            guardians: vec![user(5)]
+        }]
+    );
+    assert!(read_state(|state| state.store.config().paused.swaps));
+    assert_log_rebuilds();
 }

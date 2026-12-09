@@ -181,9 +181,32 @@ fn an_approval_names_ten_standards_at_most_each_cut_short() {
         "X".repeat(32)
     );
     assert!(text.contains(&shown), "{text}");
-    // A name is cut at a character boundary.
-    assert_eq!(cut("ééé", 3), "é");
-    assert_eq!(cut("abc", 0), "");
+    // A name is cut between two characters.
+    assert_eq!(escaped("ééé", 3), "é");
+    assert_eq!(escaped("abc", 0), "");
+}
+
+/// A hostile ledger's text grows when it is escaped: a control byte shows as five or six. It
+/// is escaped first and cut after, so each of ten standard names of 32 control bytes stays
+/// within its 32 bytes, and none is cut inside an escape.
+#[test]
+fn standards_of_control_characters_stay_within_their_cap_after_escaping() {
+    let facts = LedgerFacts {
+        standards: vec!["\u{1}".repeat(32); 10],
+        ..facts()
+    };
+    let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
+    let shown = text
+        .split_once("Standards: ")
+        .and_then(|(_, rest)| rest.split_once(". Minting account"))
+        .map(|(names, _)| names)
+        .unwrap();
+    let names: Vec<&str> = shown.split(", ").collect();
+    assert_eq!(names.len(), 10);
+    for name in names {
+        assert!(name.len() <= MAX_STANDARD_BYTES, "{name}");
+        assert_eq!(name, "\\u{1}".repeat(6));
+    }
 }
 
 #[test]
@@ -384,14 +407,30 @@ fn snapshot_collect_protocol_fees() {
 
 #[test]
 fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
-    assert_eq!(escaped("X\n2. Pause swaps"), "X\\u{a}2. Pause swaps");
-    assert_eq!(escaped("ck\u{202E}CDSU"), "ck\\u{202e}CDSU");
+    let all = |text| escaped(text, usize::MAX);
+    assert_eq!(all("X\n2. Pause swaps"), "X\\u{a}2. Pause swaps");
+    assert_eq!(all("ck\u{202E}CDSU"), "ck\\u{202e}CDSU");
     assert_eq!(
-        escaped("\u{FEFF}a\u{2028}b\u{E0041}"),
+        all("\u{FEFF}a\u{2028}b\u{E0041}"),
         "\\u{feff}a\\u{2028}b\\u{e0041}"
     );
-    assert_eq!(escaped("a\\u{a}b"), "a\\\\u{a}b");
-    assert_eq!(escaped("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
+    assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), "ckBTC\\u{3164}\\u{fe0f}");
+    assert_eq!(all("a\\u{a}b"), "a\\\\u{a}b");
+    assert_eq!(all("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
+}
+
+/// Escaping comes first and the cut after it, between two pieces: an escape or a doubled
+/// backslash shows whole or not at all.
+#[test]
+fn an_escaped_text_is_cut_after_escaping_and_never_inside_an_escape() {
+    assert_eq!(escaped("a\n", 5), "a");
+    assert_eq!(escaped("a\n", 6), "a\\u{a}");
+    assert_eq!(escaped("a\\b", 2), "a");
+    assert_eq!(escaped("a\\b", 3), "a\\\\");
+    assert_eq!(escaped("\u{E0041}x", 8), "");
+    assert_eq!(escaped("\u{E0041}x", 10), "\\u{e0041}x");
+    // A cut text shows nothing after it, even a piece that would still fit.
+    assert_eq!(escaped("\nab", 3), "");
 }
 
 /// Every symbol and standard a ledger supplied shows escaped in every text, so none can add a

@@ -365,6 +365,10 @@ fn limits_and_the_protocol_fee_change_by_proposal_inside_their_ranges() {
             &env.propose_settings(vec![SettingsAction::SetProtocolFee { divisor: 11 }]),
             "the protocol fee divisor must be 0 (off) or 4 to 10, not 11",
         );
+        assert_refused(
+            &env.propose_settings(vec![SettingsAction::SetProtocolFee { divisor: 6 }]),
+            "(SetProtocolFee): it changes nothing: the DEX already has every value it sets",
+        );
         assert_eq!(env.config(), config);
     });
 }

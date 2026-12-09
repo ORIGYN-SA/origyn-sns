@@ -1,8 +1,7 @@
 //! The texts voters read before they vote. Amounts show the raw nat first and whole tokens in
 //! brackets after it ("10000 (0.01 ckUSDC)"), fee tiers show percent and pips, accounts use
-//! the ICRC-1 text form. Every text a ledger supplied is cut short, so a hostile ledger
-//! cannot fill the proposal, and shown escaped, so it can add no line and turn no text
-//! around.
+//! the ICRC-1 text form. Every text a ledger supplied is shown escaped, so it can add no line
+//! and turn no text around, and then cut short, so a hostile ledger cannot fill the proposal.
 
 use candid::Principal;
 use swapic_dex_core::governance::{
@@ -93,41 +92,39 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// At most `max` bytes of `text`, cut at a character boundary.
-fn cut(text: &str, max: usize) -> &str {
-    let end = (0..=text.len().min(max))
-        .rev()
-        .find(|end| text.is_char_boundary(*end))
-        .unwrap_or(0);
-    text.get(..end).unwrap_or_default()
-}
-
-/// `text`, which a ledger supplied, with each hidden character (`is_hidden`) escaped as in
-/// Rust source and each backslash doubled: a newline shows as `\u{a}`, a right-to-left
-/// override as `\u{202e}`. So the text can add no line and turn nothing around in what
-/// voters and the SNS read.
-pub fn escaped(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
+/// `text`, which a ledger supplied, as voters and the SNS read it: each hidden character
+/// (`is_hidden`) escaped as in Rust source and each backslash doubled, so a newline shows as
+/// `\u{a}` and a right-to-left override as `\u{202e}`; then cut to at most `max` bytes,
+/// between two characters and never inside an escape. So the text can add no line, turn
+/// nothing around, and grow no longer than `max`, however much escaping adds.
+pub fn escaped(text: &str, max: usize) -> String {
+    let mut shown = String::new();
+    let mut next = String::new();
     for character in text.chars() {
+        next.clear();
         match character {
-            '\\' => shown.push_str("\\\\"),
-            hidden if is_hidden(hidden) => shown.extend(hidden.escape_unicode()),
-            visible => shown.push(visible),
+            '\\' => next.push_str("\\\\"),
+            hidden if is_hidden(hidden) => next.extend(hidden.escape_unicode()),
+            visible => next.push(visible),
         }
+        if shown.len().saturating_add(next.len()) > max {
+            break;
+        }
+        shown.push_str(&next);
     }
     shown
 }
 
-/// A token symbol a ledger supplied, cut to `MAX_SYMBOL_BYTES` and escaped.
+/// A token symbol a ledger supplied, escaped and cut to `MAX_SYMBOL_BYTES`.
 fn shown_symbol(symbol: &str) -> String {
-    escaped(cut(symbol, MAX_SYMBOL_BYTES))
+    escaped(symbol, MAX_SYMBOL_BYTES)
 }
 
 fn standards(names: &[String]) -> String {
     let shown: Vec<String> = names
         .iter()
         .take(MAX_STANDARDS_SHOWN)
-        .map(|name| escaped(cut(name, MAX_STANDARD_BYTES)))
+        .map(|name| escaped(name, MAX_STANDARD_BYTES))
         .collect();
     let more = names.len().saturating_sub(MAX_STANDARDS_SHOWN);
     match more {

@@ -40,8 +40,8 @@ pub enum LedgerKind {
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum SettingsAction {
     /// Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
-    /// symbol has at most 32 bytes and no control or format character, and no line or
-    /// paragraph separator.
+    /// symbol has at most 32 bytes and no control or format character, no line or paragraph
+    /// separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
     ApproveToken {
         ledger: Principal,
         symbol: String,

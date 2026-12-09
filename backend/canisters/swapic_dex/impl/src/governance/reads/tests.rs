@@ -358,6 +358,20 @@ fn a_long_reason_is_cut_short() {
     assert!(reason.as_str().len() <= 256, "{}", reason.as_str().len());
 }
 
+/// A reject message of 256 control characters grows when it is escaped. It is escaped first
+/// and cut after, so the refusal shows at most 256 bytes of it, and none cut inside an escape.
+#[test]
+fn a_ledger_message_of_control_characters_stays_within_its_cap_after_escaping() {
+    let error = ReadError::NoAnswer {
+        method: "icrc1_fee",
+        reason: ErrorText::new(&"\u{1}".repeat(256)),
+    };
+    let text = error.text();
+    let shown = text.strip_prefix("icrc1_fee: ").unwrap();
+    assert!(shown.len() <= ErrorText::MAX_BYTES, "{}", shown.len());
+    assert_eq!(shown, "\\u{1}".repeat(51));
+}
+
 /// A ledger's reject message shows escaped in the refusal the SNS shows, so it can add no line.
 #[test]
 fn a_ledger_message_shows_escaped_in_the_refusal() {
