@@ -156,6 +156,14 @@ impl BridgeState {
             .unwrap_or_else(|| panic!("out_pending underflow: {} - {e8s}", self.out_pending));
     }
 
+    /// [Self::push_alert], unless an alert with the same message is still listed: a check that
+    /// runs again and finds the same thing does not push the other alerts out.
+    pub fn push_alert_once(&mut self, now: u64, severity: Severity, msg: String) {
+        if !self.alerts.iter().any(|a| a.message == msg) {
+            self.push_alert(now, severity, msg);
+        }
+    }
+
     /// Records an alert, writes a log line and counts it. Never traps.
     pub fn push_alert(&mut self, now: u64, severity: Severity, msg: String) {
         match severity {
@@ -331,6 +339,24 @@ mod tests {
         state.sub_out_pending(70);
         assert_eq!(state.bridged_out, 300);
         assert_eq!(state.out_pending, 0);
+    }
+
+    #[test]
+    fn an_alert_still_listed_is_not_pushed_again() {
+        let mut state = BridgeState::default();
+        state.push_alert_once(1, Severity::Critical, "the NFTs are gone".into());
+        state.push_alert(2, Severity::Warning, "something else".into());
+        state.push_alert_once(3, Severity::Critical, "the NFTs are gone".into());
+        assert_eq!(state.alerts.len(), 2);
+        assert_eq!(state.alerts_total, 2);
+
+        // once it leaves the list, it is pushed again
+        for i in 0..MAX_ALERTS as u64 {
+            state.push_alert(10 + i, Severity::Warning, format!("alert {i}"));
+        }
+        state.push_alert_once(200, Severity::Critical, "the NFTs are gone".into());
+        assert_eq!(state.alerts.back().unwrap().message, "the NFTs are gone");
+        assert_eq!(state.alerts.back().unwrap().time, 200);
     }
 
     #[test]

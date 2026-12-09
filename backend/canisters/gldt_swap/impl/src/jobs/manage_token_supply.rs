@@ -321,7 +321,8 @@ async fn balance_supply() {
     if !reserved_gone.is_empty() {
         mutate_state(|s| {
             let now = s.env.now_nanos();
-            s.data.bridge.push_alert(
+            // once while it is listed: the balancer runs every 6 hours
+            s.data.bridge.push_alert_once(
                 now,
                 Severity::Critical,
                 format!(

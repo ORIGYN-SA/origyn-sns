@@ -1,6 +1,12 @@
 //! The burn scraper. A timer per chain reads the token's `bridgeInfo()` and
 //! `BurnedToIcp` logs, and saves every burn exactly once, in burn id order, without gaps.
 //!
+//! The head comes from one node and one endpoint. A window with new burns ends where both
+//! providers show it confirmed ([confirmed_window]), so a head reported too high never reads a
+//! burn before its confirmations. It can still move the cursor of a window with no new burn
+//! to the newest block; the logs of later windows are searched from `confirmations` blocks
+//! below the cursor ([logs_from_block]), so a reorg there cannot hide a burn.
+//!
 //! The pure transitions decide what a tick does and change a `ChainState` only when an answer
 //! is good. [run_tick] does the calls through an [EvmReader] and commits each answer in one
 //! synchronous step. A failed call changes nothing but the failed tick count; the next tick
@@ -12,7 +18,7 @@ use crate::bridge::alerts::{
 };
 use crate::bridge::evm::abi::{decode_burn_log, BridgeInfo, DecodedBurn, RawLog};
 use crate::bridge::evm::address::format_address;
-use crate::bridge::rpc::{EvmReader, RpcError};
+use crate::bridge::rpc::{EvmReader, RpcError, MAX_BLOCK_RANGE};
 use crate::bridge::stable::{with_inbound, with_queue};
 use crate::bridge::state::{
     BridgeState, ChainState, Deployment, InboundRecord, Severity, SupplyReading, Window,
@@ -66,7 +72,7 @@ pub enum BatchError {
     NotNextIds,
     /// Not a valid `BurnedToIcp` log of the token.
     BadLog(String),
-    /// A log outside the window's blocks.
+    /// A log outside the window's blocks, searched from [logs_from_block].
     OutOfRange {
         burn_id: u64,
         block: u64,
@@ -92,7 +98,7 @@ pub fn next_action(chain: &ChainState, cfg: &ChainConfig) -> TickAction {
         .saturating_add(u64::from(cfg.log_batch_size))
         .min(window.end_burn_id);
     TickAction::FetchBatch {
-        from_block: chain.last_scraped_block.saturating_add(1),
+        from_block: logs_from_block(chain, cfg, window.to_block),
         to_block: window.to_block,
         ids: (first..end).collect(),
     }
@@ -102,6 +108,16 @@ pub fn next_action(chain: &ChainState, cfg: &ChainConfig) -> TickAction {
 /// is below the confirmations.
 pub fn first_tick_target(cfg: &ChainConfig, head: u64) -> Option<u64> {
     head.checked_sub(cfg.confirmations)
+}
+
+/// How many blocks short of `head - confirmations` a window with new burns ends: about 24 s on
+/// Ethereum and 10 s on Base. The block its confirmations are checked at is then one every
+/// provider node already has, so a provider a block or two behind does not fail the check.
+pub fn tip_margin(chain: EvmChain) -> u64 {
+    match chain {
+        EvmChain::Ethereum => 2,
+        EvmChain::Base => 5,
+    }
 }
 
 /// `min(head - confirmations, last_scraped_block + max_window_blocks)`, or `None` if that is
@@ -209,6 +225,29 @@ pub fn apply_window_open(
 /// `to_block`, past `max_window_blocks`, as `apply_window_open` does. With burns in between,
 /// nothing moves and the next window opens as usual, so every burn is read. The flag is
 /// cleared either way. Returns whether the cursor moved.
+/// The first block of an open window's logs call and of its batch check: `confirmations` blocks
+/// below the block after the cursor, but no more than [MAX_BLOCK_RANGE] blocks below the
+/// window's end, the most one call spans: a window opened by an earlier version, which searched
+/// from the block after the cursor, can be that wide.
+///
+/// A window with no new burn moves the cursor to `head - confirmations`, and the head comes
+/// from one node and one endpoint: reported too high, the cursor can land on the newest block,
+/// where a reorg can still add a burn. `bridgeInfo()` at `head - confirmations` only answers if
+/// that block exists, so the head is at most `confirmations` too high and the cursor is at
+/// most on the newest block. A reorg up to `confirmations` deep then adds burns only above
+/// `cursor - confirmations`: searching from there, the window still finds them. The logs call
+/// asks for the window's burn ids only, so the burns saved before do not come back.
+pub fn logs_from_block(chain: &ChainState, cfg: &ChainConfig, to_block: u64) -> u64 {
+    let next = chain.last_scraped_block.saturating_add(1);
+    next.saturating_sub(cfg.confirmations)
+        .max(
+            to_block
+                .saturating_add(1)
+                .saturating_sub(u64::from(MAX_BLOCK_RANGE)),
+        )
+        .min(next)
+}
+
 pub fn apply_skip_to_head(
     chain: &mut ChainState,
     to_block: u64,
@@ -229,7 +268,7 @@ pub fn apply_skip_to_head(
 /// supply reading is saved. On an error the chain is unchanged.
 pub fn apply_batch(
     chain: &mut ChainState,
-    evm_chain: EvmChain,
+    cfg: &ChainConfig,
     ids: &[u64],
     logs: &[RawLog],
     token: [u8; 20],
@@ -243,7 +282,7 @@ pub fn apply_batch(
         return Err(BatchError::NotNextIds);
     }
 
-    let from_block = chain.last_scraped_block.saturating_add(1);
+    let from_block = logs_from_block(chain, cfg, window.to_block);
     let mut found: BTreeMap<u64, (&RawLog, DecodedBurn)> = BTreeMap::new();
     for log in logs {
         let burn = decode_burn_log(log, token).map_err(BatchError::BadLog)?;
@@ -269,7 +308,7 @@ pub fn apply_batch(
     let records = found
         .into_values()
         .map(|(log, burn)| InboundRecord {
-            chain: evm_chain,
+            chain: cfg.chain,
             token: token_text.clone(),
             burn_id: burn.burn_id,
             tx_hash: format!("0x{}", hex::encode(log.tx_hash)),
@@ -433,6 +472,14 @@ async fn tick<R: EvmReader>(reader: &R, chain: EvmChain, saved: &mut u64) -> Res
                 return Ok(());
             };
             let info = reader.bridge_info(&v.cfg, to_block).await?;
+            let (to_block, info) = if info.next_burn_id > v.chain.next_burn_id {
+                match confirmed_window(reader, &v, head, to_block).await? {
+                    Some(window) => window,
+                    None => return Ok(()),
+                }
+            } else {
+                (to_block, info)
+            };
             commit(chain, &v, |c| {
                 apply_window_open(c, to_block, &info, &expected)
             })?;
@@ -444,6 +491,98 @@ async fn tick<R: EvmReader>(reader: &R, chain: EvmChain, saved: &mut u64) -> Res
             fetch_batches(reader, chain, saved).await
         }
     }
+}
+
+/// Where a window with new burns ends: `to_block`, but [tip_margin] blocks short of
+/// `head - confirmations`, and `max_window_blocks - confirmations` blocks past the cursor at
+/// most, so its logs call, which starts `confirmations` below the cursor
+/// ([logs_from_block]), spans `max_window_blocks` blocks at most. `None` if that is not past
+/// the cursor.
+pub fn burn_window_end(
+    chain: &ChainState,
+    cfg: &ChainConfig,
+    head: u64,
+    to_block: u64,
+) -> Option<u64> {
+    let widest = cfg
+        .max_window_blocks
+        .saturating_sub(cfg.confirmations)
+        .max(1);
+    let end = to_block
+        .min(
+            head.saturating_sub(cfg.confirmations)
+                .saturating_sub(tip_margin(cfg.chain)),
+        )
+        .min(chain.last_scraped_block.saturating_add(widest));
+    (end > chain.last_scraped_block).then_some(end)
+}
+
+/// The end of a window with new burns ([burn_window_end]) and `bridgeInfo()` at it, read once
+/// block `end + confirmations` exists on both providers; `None` if the window would not pass
+/// the cursor.
+///
+/// The head comes from one node and one endpoint, so a head reported too high would put a
+/// window's end closer to the newest block than its confirmations allow, where a reorg can
+/// still undo a burn. Burns are therefore only read from a window whose end both providers show
+/// under its confirmations, through the EVM RPC canister: there, `bridgeInfo()` at
+/// `end + confirmations` fails while that block does not exist. The providers can also be a
+/// few blocks behind the head endpoint: if that read fails, the end `confirmations` blocks
+/// lower is tried, whose confirming block is the first end, a block the providers had for
+/// the read at `to_block`. If both fail, the tick fails.
+///
+/// `bridgeInfo()` at the end is read after the check, so the burns the window opens with come
+/// from a block already confirmed. The burn count only grows along one chain: lower at the
+/// confirming block, the two reads came from different forks, and the tick fails too.
+async fn confirmed_window<R: EvmReader>(
+    reader: &R,
+    v: &View,
+    head: u64,
+    to_block: u64,
+) -> Result<Option<(u64, BridgeInfo)>, Fail> {
+    let cfg = &v.cfg;
+    let Some(mut end) = burn_window_end(&v.chain, cfg, head, to_block) else {
+        return Ok(None);
+    };
+    let mut confirming = end.saturating_add(cfg.confirmations);
+    let failed = |confirming: u64, end: u64, e: RpcError| {
+        format!(
+            "reading block {confirming}, {} confirmations past the window end {end}, failed: {}",
+            cfg.confirmations,
+            e.message()
+        )
+    };
+    let later = match reader.bridge_info(cfg, confirming).await {
+        Ok(later) => later,
+        Err(first) => {
+            let first = failed(confirming, end, first);
+            let lower = end.saturating_sub(cfg.confirmations);
+            if lower <= v.chain.last_scraped_block {
+                return Err(Fail::Call(first));
+            }
+            match reader.bridge_info(cfg, end).await {
+                Ok(later) => {
+                    confirming = end;
+                    end = lower;
+                    later
+                }
+                Err(second) => {
+                    return Err(Fail::Call(format!(
+                        "{first}; {}",
+                        failed(end, lower, second)
+                    )))
+                }
+            }
+        }
+    };
+    let info = reader.bridge_info(cfg, end).await?;
+    if later.next_burn_id < info.next_burn_id {
+        return Err(Fail::Call(format!(
+            "nextBurnId {} at block {confirming} is below {} at block {end}: the chain changed \
+             between the reads",
+            later.next_burn_id, info.next_burn_id
+        )));
+    }
+    Ok(Some((end, info)))
 }
 
 fn note_head(chain: EvmChain, confirmed_head: u64) {
@@ -585,7 +724,7 @@ fn commit_batch(chain: EvmChain, v: &View, ids: &[u64], logs: &[RawLog]) -> Resu
             return Err(Fail::Skip);
         }
         let before = (c.last_scraped_block, c.next_burn_id);
-        let records = apply_batch(c, chain, ids, logs, v.deployment.1, now)
+        let records = apply_batch(c, &v.cfg, ids, logs, v.deployment.1, now)
             .map_err(|e| Fail::Call(format!("batch from burn id {}: {e:?}", before.1)))?;
         track_cursor(c, before, now);
         let count = records.len() as u64;
@@ -601,7 +740,7 @@ mod tests {
     use crate::bridge::evm::abi::{BridgeInfo, RawLog, BURNED_TO_ICP_TOPIC};
     use crate::bridge::evm::address::parse_address;
     use crate::bridge::evm::principal::encode_icp_principal;
-    use crate::bridge::rpc::{EvmReader, RpcError};
+    use crate::bridge::rpc::{EvmReader, RpcError, MAX_BLOCK_RANGE};
     use crate::bridge::stable::{with_inbound, with_queue};
     use crate::bridge::state::{BridgeState, ChainState, EvmSigner, SupplyReading, Window};
     use crate::bridge::test_state::install;
@@ -720,8 +859,16 @@ mod tests {
     /// An EVM node seen through the reader: the head, `bridgeInfo()`, and every burn log.
     /// It returns the logs of the asked ids newest first, as a provider may.
     struct FakeReader {
+        /// What the head endpoint reports.
         head: RefCell<Result<u64, RpcError>>,
+        /// The newest block the providers have: `bridgeInfo()` at a later block fails, as on a
+        /// node. The head unless a test reports a head too high.
+        chain_head: RefCell<u64>,
         info: RefCell<Result<BridgeInfo, RpcError>>,
+        /// `bridgeInfo()` at these blocks, instead of `info`.
+        info_at: RefCell<BTreeMap<u64, BridgeInfo>>,
+        /// `bridgeInfo()` at these blocks fails, as when the providers disagree.
+        info_fails_at: RefCell<Vec<u64>>,
         logs: RefCell<Vec<RawLog>>,
         /// This `burn_logs` call fails, counted from 1.
         fail_logs_call: RefCell<Option<usize>>,
@@ -732,7 +879,10 @@ mod tests {
         fn new(head: u64, info: BridgeInfo) -> Self {
             Self {
                 head: RefCell::new(Ok(head)),
+                chain_head: RefCell::new(head),
                 info: RefCell::new(Ok(info)),
+                info_at: RefCell::new(BTreeMap::new()),
+                info_fails_at: RefCell::new(vec![]),
                 logs: RefCell::new(vec![]),
                 fail_logs_call: RefCell::new(None),
                 calls: RefCell::new(vec![]),
@@ -741,6 +891,24 @@ mod tests {
 
         fn with_logs(self, logs: Vec<RawLog>) -> Self {
             *self.logs.borrow_mut() = logs;
+            self
+        }
+
+        /// The providers' newest block is `block`, whatever the head endpoint reports.
+        fn with_chain_head(self, block: u64) -> Self {
+            *self.chain_head.borrow_mut() = block;
+            self
+        }
+
+        /// `bridgeInfo()` at `block` is `info`.
+        fn with_info_at(self, block: u64, info: BridgeInfo) -> Self {
+            self.info_at.borrow_mut().insert(block, info);
+            self
+        }
+
+        /// `bridgeInfo()` at `block` fails.
+        fn with_info_failing_at(self, block: u64) -> Self {
+            self.info_fails_at.borrow_mut().push(block);
             self
         }
 
@@ -768,7 +936,16 @@ mod tests {
         ) -> Result<BridgeInfo, RpcError> {
             assert_eq!(chain.chain, CHAIN);
             self.calls.borrow_mut().push(format!("bridge_info {block}"));
-            self.info.borrow().clone()
+            if block > *self.chain_head.borrow() {
+                return Err(RpcError::Failed("eth_call: header not found".into()));
+            }
+            if self.info_fails_at.borrow().contains(&block) {
+                return Err(RpcError::Failed("eth_call: the providers disagree".into()));
+            }
+            match self.info_at.borrow().get(&block) {
+                Some(info) => Ok(info.clone()),
+                None => self.info.borrow().clone(),
+            }
         }
 
         async fn burn_logs(
@@ -1081,6 +1258,298 @@ mod tests {
         assert_eq!(saved_count(), 0);
     }
 
+    /// Base in the tests: 12 confirmations, and a window with burns ends 5 blocks short of
+    /// `head - 12`.
+    const MARGIN: u64 = 5;
+
+    #[test]
+    fn a_window_with_burns_ends_short_of_the_head_and_is_read_once_confirmed() {
+        assert_eq!(tip_margin(CHAIN), MARGIN);
+        // head 400: burns up to block 388; the window ends at 383, and block 395 must exist
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(400, info(9, 42))
+            .with_logs(vec![burn_log(7, 200, one()), burn_log(8, 383, one())]);
+        assert_eq!(tick(&reader), 2);
+        assert_eq!(
+            reader.calls(),
+            vec![
+                "head",
+                "bridge_info 388",
+                "bridge_info 395",
+                "bridge_info 383",
+                "burn_logs 89..=383 ids 7..=8"
+            ]
+        );
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 383);
+        assert_eq!(chain.next_burn_id, 9);
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.failed_ticks, 0);
+    }
+
+    /// Audit M.3: a head reported the confirmations too high puts `head - confirmations` at the
+    /// newest block. No burn is read from there: the block the window's confirmations need
+    /// does not exist on the providers. A window `confirmations` lower is confirmed, and shows
+    /// no burn: the cursor moves to it. Once the chain has the confirmations, the burns are read.
+    #[test]
+    fn a_head_reported_too_high_reads_no_burn_before_its_confirmations() {
+        setup_chain(open_chain(100, 7));
+        // the newest block is 388: burn 7 is in block 380, burn 8 in 388
+        let logs = vec![burn_log(7, 380, one()), burn_log(8, 388, one())];
+        let reader = || {
+            FakeReader::new(400, info(9, 42))
+                .with_info_at(371, info(7, 40))
+                .with_info_at(383, info(8, 41))
+                .with_logs(logs.clone())
+        };
+
+        // reported more than the confirmations too high: the first read fails
+        let liar = reader().with_chain_head(380);
+        assert_eq!(tick(&liar), 0);
+        assert_eq!(liar.calls(), vec!["head", "bridge_info 388"]);
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 100);
+        assert_eq!(chain.failed_ticks, 1);
+
+        // reported the confirmations too high: no burn is read
+        let liar = reader().with_chain_head(388);
+        assert_eq!(tick(&liar), 0);
+        assert_eq!(
+            liar.calls(),
+            vec![
+                "head",
+                "bridge_info 388",
+                "bridge_info 395",
+                "bridge_info 383",
+                "bridge_info 371"
+            ]
+        );
+        let chain = chain_state();
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.next_burn_id, 7);
+        assert_eq!(chain.last_scraped_block, 371);
+        assert_eq!(chain.supply.as_ref().map(|s| s.block), Some(371));
+        assert_eq!(chain.failed_ticks, 0);
+        assert_eq!(saved_count(), 0);
+
+        // the chain reaches the reported head: block 383 has its 12 confirmations and holds
+        // burn 7; burn 8, in block 388, waits for the next tick
+        let honest = reader();
+        assert_eq!(tick(&honest), 1);
+        assert_eq!(
+            honest.calls(),
+            vec![
+                "head",
+                "bridge_info 388",
+                "bridge_info 395",
+                "bridge_info 383",
+                "burn_logs 360..=383 ids 7..=7"
+            ]
+        );
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 383);
+        assert_eq!(chain.next_burn_id, 8);
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.failed_ticks, 0);
+    }
+
+    /// The providers behind the head endpoint by more than the margin: the window's end is
+    /// confirmed `confirmations` lower, where the providers have the block, and the tick goes on.
+    #[test]
+    fn providers_behind_the_head_endpoint_confirm_a_lower_end() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(400, info(8, 42))
+            .with_chain_head(392)
+            .with_info_at(371, info(8, 41))
+            .with_logs(vec![burn_log(7, 200, one())]);
+        assert_eq!(tick(&reader), 1);
+        assert_eq!(
+            reader.calls(),
+            vec![
+                "head",
+                "bridge_info 388",
+                "bridge_info 395",
+                "bridge_info 383",
+                "bridge_info 371",
+                "burn_logs 89..=371 ids 7..=7"
+            ]
+        );
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 371);
+        assert_eq!(chain.next_burn_id, 8);
+        assert_eq!(chain.failed_ticks, 0);
+    }
+
+    /// Both confirming reads fail: the tick fails, and the error names both blocks.
+    #[test]
+    fn a_window_whose_end_cannot_be_confirmed_fails_the_tick() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(400, info(9, 42))
+            .with_info_failing_at(395)
+            .with_info_failing_at(383);
+        assert_eq!(tick(&reader), 0);
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 100);
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.failed_ticks, 1);
+        let error = chain.last_error.unwrap();
+        assert!(
+            error.contains("reading block 395, 12 confirmations past the window end 383")
+                && error.contains("reading block 383")
+                && error.contains("the providers disagree"),
+            "{error}"
+        );
+    }
+
+    /// A head reported too high moves the cursor of a window with no new burn to the newest
+    /// block. A reorg then puts a burn into that block; the head is far ahead when the scraper
+    /// next reads. The window searches `confirmations` blocks below the cursor, ends
+    /// `confirmations` short of the 500 block cap so the call spans at most 500 blocks, and
+    /// saves the burn.
+    #[test]
+    fn a_burn_a_reorg_put_below_the_cursor_is_found() {
+        setup_chain(open_chain(100, 7));
+        let liar = FakeReader::new(400, info(7, 42)).with_chain_head(388);
+        assert_eq!(tick(&liar), 0);
+        assert_eq!(liar.calls(), vec!["head", "bridge_info 388"]);
+        assert_eq!(chain_state().last_scraped_block, 388);
+
+        let reader = FakeReader::new(10_000, info(8, 41)).with_logs(vec![burn_log(7, 388, one())]);
+        assert_eq!(tick(&reader), 1);
+        assert_eq!(
+            reader.calls(),
+            vec![
+                "head",
+                "bridge_info 888",
+                "bridge_info 888",
+                "bridge_info 876",
+                "burn_logs 377..=876 ids 7..=7"
+            ]
+        );
+        assert_eq!(876 - 377 + 1, u64::from(MAX_BLOCK_RANGE));
+        let chain = chain_state();
+        assert_eq!(chain.next_burn_id, 8);
+        assert_eq!(chain.last_scraped_block, 876);
+        assert_eq!(chain.failed_ticks, 0);
+    }
+
+    /// The logs call and the batch check start at the same block: `confirmations` below the
+    /// block after the cursor, and no more than [MAX_BLOCK_RANGE] blocks below the window's end,
+    /// for a window as wide as the cap opened before the search existed.
+    #[test]
+    fn the_logs_call_and_the_batch_check_search_the_same_blocks() {
+        for (to_block, from_block) in [(400, 89), (588, 89), (600, 101)] {
+            let chain = with_window(open_chain(100, 10), to_block, 11, 9);
+            assert_eq!(
+                next_action(&chain, &cfg()),
+                TickAction::FetchBatch {
+                    from_block,
+                    to_block,
+                    ids: vec![10]
+                }
+            );
+            let below = apply_batch(
+                &mut chain.clone(),
+                &cfg(),
+                &[10],
+                &[burn_log(10, from_block - 1, one())],
+                token(),
+                5,
+            );
+            assert_eq!(
+                below.unwrap_err(),
+                BatchError::OutOfRange {
+                    burn_id: 10,
+                    block: from_block - 1
+                }
+            );
+            let mut lowest = chain.clone();
+            let records = apply_batch(
+                &mut lowest,
+                &cfg(),
+                &[10],
+                &[burn_log(10, from_block, one())],
+                token(),
+                5,
+            )
+            .unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(lowest.last_scraped_block, to_block);
+        }
+    }
+
+    /// The burn count only grows along one chain: lower at the confirming block than at the
+    /// window's end, the reads came from two forks, and nothing opens.
+    #[test]
+    fn a_burn_count_lower_at_the_confirming_block_fails_the_tick() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(400, info(9, 42)).with_info_at(395, info(8, 42));
+        assert_eq!(tick(&reader), 0);
+        let chain = chain_state();
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.last_scraped_block, 100);
+        assert_eq!(chain.failed_ticks, 1);
+        let error = chain.last_error.unwrap();
+        assert!(error.contains("changed between the reads"), "{error}");
+    }
+
+    /// Burns only in the margin's blocks are read at the next tick: the window's end, read
+    /// again, shows none, and the cursor moves to it.
+    #[test]
+    fn burns_in_the_margin_wait_for_the_next_tick() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(400, info(9, 42))
+            .with_info_at(383, info(7, 40))
+            .with_logs(vec![burn_log(7, 385, one()), burn_log(8, 388, one())]);
+        assert_eq!(tick(&reader), 0);
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 383);
+        assert_eq!(chain.next_burn_id, 7);
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.failed_ticks, 0);
+
+        // 30 blocks later both are confirmed and read
+        let reader = FakeReader::new(430, info(9, 42))
+            .with_logs(vec![burn_log(7, 385, one()), burn_log(8, 388, one())]);
+        assert_eq!(tick(&reader), 2);
+        assert_eq!(chain_state().next_burn_id, 9);
+    }
+
+    /// A window with burns far below the head ends `confirmations` short of the 500 block cap,
+    /// so its logs call, which starts `confirmations` below the cursor, spans 500 blocks.
+    #[test]
+    fn a_catch_up_window_with_burns_ends_confirmations_short_of_the_cap() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(10_000, info(9, 42))
+            .with_logs(vec![burn_log(7, 200, one()), burn_log(8, 588, one())]);
+        assert_eq!(tick(&reader), 2);
+        assert_eq!(
+            reader.calls(),
+            vec![
+                "head",
+                "bridge_info 600",
+                "bridge_info 600",
+                "bridge_info 588",
+                "burn_logs 89..=588 ids 7..=8"
+            ]
+        );
+        assert_eq!(chain_state().last_scraped_block, 588);
+    }
+
+    /// Burns past the cursor but within the margin of `head - confirmations`, with the cursor
+    /// that close to it: the tick waits, and does not count as failed.
+    #[test]
+    fn burns_too_close_to_the_head_wait_without_a_failure() {
+        setup_chain(open_chain(100, 7));
+        let reader = FakeReader::new(115, info(9, 42));
+        assert_eq!(tick(&reader), 0);
+        assert_eq!(reader.calls(), vec!["head", "bridge_info 103"]);
+        let chain = chain_state();
+        assert_eq!(chain.last_scraped_block, 100);
+        assert_eq!(chain.window, None);
+        assert_eq!(chain.failed_ticks, 0);
+    }
+
     #[test]
     fn lower_next_burn_id_stops_chain_as_reorg() {
         let mut chain = open_chain(100, 7);
@@ -1199,7 +1668,7 @@ mod tests {
         for (logs, is_expected_error) in cases {
             let mut chain = window_chain();
             let before = chain.clone();
-            let err = apply_batch(&mut chain, CHAIN, &ids, &logs, token(), 5).unwrap_err();
+            let err = apply_batch(&mut chain, &cfg(), &ids, &logs, token(), 5).unwrap_err();
             assert!(is_expected_error(&err), "{err:?}");
             assert_eq!(chain, before);
         }
@@ -1207,13 +1676,13 @@ mod tests {
         // ids that don't continue from the cursor, or pass the window's end
         let mut chain = window_chain();
         assert_eq!(
-            apply_batch(&mut chain, CHAIN, &[11, 12], &good[1..], token(), 5),
+            apply_batch(&mut chain, &cfg(), &[11, 12], &good[1..], token(), 5),
             Err(BatchError::NotNextIds)
         );
         assert_eq!(
             apply_batch(
                 &mut chain,
-                CHAIN,
+                &cfg(),
                 &[10, 12],
                 &[good[0].clone(), good[2].clone()],
                 token(),
@@ -1224,17 +1693,17 @@ mod tests {
         let mut more = good.clone();
         more.push(burn_log(13, 600, one()));
         assert_eq!(
-            apply_batch(&mut chain, CHAIN, &[10, 11, 12, 13], &more, token(), 5),
+            apply_batch(&mut chain, &cfg(), &[10, 11, 12, 13], &more, token(), 5),
             Err(BatchError::NotNextIds)
         );
         assert_eq!(
-            apply_batch(&mut open_chain(100, 10), CHAIN, &ids, &good, token(), 5),
+            apply_batch(&mut open_chain(100, 10), &cfg(), &ids, &good, token(), 5),
             Err(BatchError::NoWindow)
         );
         assert_eq!(chain, window_chain());
 
         // every id once: saved in id order
-        let records = apply_batch(&mut chain, CHAIN, &ids, &good, token(), 5).unwrap();
+        let records = apply_batch(&mut chain, &cfg(), &ids, &good, token(), 5).unwrap();
         assert_eq!(
             records.iter().map(|r| r.burn_id).collect::<Vec<_>>(),
             vec![10, 11, 12]
@@ -1260,7 +1729,7 @@ mod tests {
         let log = burn_log(0, 321, one());
         let records = apply_batch(
             &mut chain,
-            CHAIN,
+            &cfg(),
             &[0],
             std::slice::from_ref(&log),
             token(),
@@ -1309,8 +1778,10 @@ mod tests {
             vec![
                 "head",
                 "bridge_info 600",
-                "burn_logs 101..=600 ids 0..=49",
-                "burn_logs 101..=600 ids 50..=59",
+                "bridge_info 600",
+                "bridge_info 588",
+                "burn_logs 89..=588 ids 0..=49",
+                "burn_logs 89..=588 ids 50..=59",
             ]
         );
         assert_eq!(queued_ids(), (0..60).collect::<Vec<_>>());
@@ -1322,12 +1793,12 @@ mod tests {
 
         let chain = chain_state();
         assert_eq!(chain.next_burn_id, 60);
-        assert_eq!(chain.last_scraped_block, 600);
+        assert_eq!(chain.last_scraped_block, 588);
         assert_eq!(chain.window, None);
         assert_eq!(
             chain.supply,
             Some(SupplyReading {
-                block: 600,
+                block: 588,
                 total_supply: U256::from(77u64)
             })
         );
@@ -1344,7 +1815,7 @@ mod tests {
         ];
 
         // not the last batch: the window stays open, the cursor block and supply stay
-        let records = apply_batch(&mut chain, CHAIN, &[0, 1], &logs[..2], token(), 5).unwrap();
+        let records = apply_batch(&mut chain, &cfg(), &[0, 1], &logs[..2], token(), 5).unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(chain.next_burn_id, 2);
         assert!(chain.window.is_some());
@@ -1366,7 +1837,7 @@ mod tests {
         );
 
         // the last batch closes it
-        apply_batch(&mut chain, CHAIN, &[2], &logs[2..], token(), 5).unwrap();
+        apply_batch(&mut chain, &cfg(), &[2], &logs[2..], token(), 5).unwrap();
         assert_eq!(chain.next_burn_id, 3);
         assert_eq!(chain.window, None);
         assert_eq!(chain.last_scraped_block, 600);
@@ -1388,7 +1859,7 @@ mod tests {
             burn_log(0, 200, huge),
             burn_log(1, 201, U256::from(1u64) << 200),
         ];
-        let records = apply_batch(&mut chain, CHAIN, &[0, 1], &logs, token(), 5).unwrap();
+        let records = apply_batch(&mut chain, &cfg(), &[0, 1], &logs, token(), 5).unwrap();
         assert_eq!(records[0].amount, U256::MAX);
         assert_eq!(records[1].amount, U256::from(1u64) << 200);
 
@@ -1466,7 +1937,7 @@ mod tests {
         assert_eq!(
             chain.window,
             Some(Window {
-                to_block: 600,
+                to_block: 588,
                 end_burn_id: 120,
                 total_supply: U256::from(7u64)
             })
@@ -1481,13 +1952,13 @@ mod tests {
         assert_eq!(
             reader.calls(),
             vec![
-                "burn_logs 101..=600 ids 50..=99",
-                "burn_logs 101..=600 ids 100..=119",
+                "burn_logs 89..=588 ids 50..=99",
+                "burn_logs 89..=588 ids 100..=119",
             ]
         );
         let chain = chain_state();
         assert_eq!(chain.next_burn_id, 120);
-        assert_eq!(chain.last_scraped_block, 600);
+        assert_eq!(chain.last_scraped_block, 588);
         assert_eq!(chain.window, None);
         assert_eq!(chain.failed_ticks, 0);
         assert_eq!(queued_ids(), (0..120).collect::<Vec<_>>());
@@ -1570,7 +2041,7 @@ mod tests {
         reader.clear_calls();
         *reader.fail_logs_call.borrow_mut() = None;
         assert_eq!(tick(&reader), 70);
-        assert_eq!(reader.calls()[0], "burn_logs 101..=600 ids 50..=99");
+        assert_eq!(reader.calls()[0], "burn_logs 89..=588 ids 50..=99");
         assert_eq!(chain_state().next_burn_id, 120);
         assert_eq!(queued_ids(), (0..120).collect::<Vec<_>>());
     }
@@ -1692,12 +2163,14 @@ mod tests {
                 "head",
                 "bridge_info 9988",
                 "bridge_info 600",
-                "burn_logs 101..=600 ids 0..=1",
+                "bridge_info 600",
+                "bridge_info 588",
+                "burn_logs 89..=588 ids 0..=1",
             ]
         );
         assert_eq!(queued_ids(), vec![0, 1]);
         let chain = chain_state();
-        assert_eq!(chain.last_scraped_block, 600);
+        assert_eq!(chain.last_scraped_block, 588);
         assert_eq!(chain.next_burn_id, 2);
         assert!(!chain.skip_to_head);
     }

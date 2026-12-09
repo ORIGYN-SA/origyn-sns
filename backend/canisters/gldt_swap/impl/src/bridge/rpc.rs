@@ -1,7 +1,10 @@
 //! Reading Ethereum and Base.
 //!
-//! - The head block comes from one unreplicated HTTPS outcall to the chain's `head_rpc_url`.
-//!   It can only change timing: a wrong head makes a later call fail or wait.
+//! - The head block comes from one unreplicated HTTPS outcall to the chain's `head_rpc_url`,
+//!   which one node and one endpoint answer, so the scraper never relies on it for a burn:
+//!   before burns are read from a window, it checks through the EVM RPC canister that both
+//!   providers have the block the window's confirmations need, and later windows search for
+//!   logs from `confirmations` blocks below a cursor a wrong head moved (see the scraper).
 //! - `bridgeInfo()` and the burn logs come from the EVM RPC canister, always at a fixed block
 //!   number, from the chain's two providers with `Equality`: both must return the same answer.
 //!
@@ -45,8 +48,8 @@ const ETH_CALL_RESPONSE_BYTES: u64 = 2_000;
 /// The expected size of one log in an `eth_getLogs` reply (about 900 bytes of JSON).
 const LOG_RESPONSE_BYTES: u64 = 2_000;
 
-/// `eth_getLogs` spans at most this many blocks, the largest window.
-const MAX_BLOCK_RANGE: u32 = 500;
+/// `eth_getLogs` spans at most this many blocks.
+pub const MAX_BLOCK_RANGE: u32 = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RpcError {

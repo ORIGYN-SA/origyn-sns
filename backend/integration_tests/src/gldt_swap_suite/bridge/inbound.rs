@@ -234,6 +234,95 @@ fn head_too_high_retries() {
     }
 }
 
+/// Audit M.3: the head endpoint reports exactly the confirmations too many blocks, so
+/// `head - confirmations` is the newest block, which holds a burn. Nothing is saved or minted
+/// until the chain really has the confirmations: block `end + confirmations` does not exist
+/// on the providers yet, and the tick fails. Then the burn is minted as usual.
+#[test]
+fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    let balance_before = balance(&env, user);
+    let before = chain(&env, EvmChain::Base);
+
+    let liar = MockEvm {
+        head: env.evm.chain_head + 12,
+        ..env.evm.clone()
+    };
+    scrape_round(&env, |r| liar.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(after.next_burn_id, 0);
+    assert_eq!(after.window, None);
+    assert_eq!(after.last_scraped_block, before.last_scraped_block);
+    assert_eq!(after.failed_ticks, 1);
+    let error = after.last_error.unwrap();
+    assert!(error.contains("header not found"), "{error}");
+    assert!(get_bridge_transfer_in(
+        &env.pic,
+        user,
+        env.gldt_swap_canister_id,
+        &(EvmChain::Base, 0)
+    )
+    .is_none());
+    assert_eq!(balance(&env, user), balance_before);
+
+    // the chain moves past the burn's confirmations: it is saved and minted
+    env.evm.advance(20);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
+}
+
+/// A head reported the confirmations too high moves the cursor of a chain with no new burn to
+/// the newest block. A reorg can then put a burn into a block the cursor passed: windows search
+/// `confirmations` blocks below the cursor, so the burn is still found and minted.
+#[test]
+fn a_burn_reorged_into_a_block_the_cursor_passed_is_minted() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    let balance_before = balance(&env, user);
+
+    let liar = MockEvm {
+        head: env.evm.chain_head + 12,
+        ..env.evm.clone()
+    };
+    scrape_round(&env, |r| liar.answer(r));
+    let base = chain(&env, EvmChain::Base);
+    assert_eq!(base.last_scraped_block, env.evm.chain_head);
+    assert_eq!(base.failed_ticks, 0);
+
+    // the reorg: the newest block, which the cursor is on, now holds a burn
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    env.evm.advance(20);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    let base = chain(&env, EvmChain::Base);
+    assert_eq!(base.failed_ticks, 0, "{:?}", base.last_error);
+    assert_eq!(base.window, None);
+}
+
 fn e8s(n: Nat) -> u128 {
     u128::try_from(n.0).unwrap()
 }
