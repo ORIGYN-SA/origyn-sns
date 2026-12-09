@@ -8,7 +8,8 @@ use super::{
     Commit, Destination, Unexpected,
 };
 use crate::events::{
-    Delivery, DepositReceipt, FeesCollected, LiquidityAdded, LiquidityRemoved, Minimums, Source,
+    Delivery, DepositReceipt, DesiredAmounts, FeesCollected, LiquidityAdded, LiquidityRemoved,
+    Minimums, Source,
 };
 use crate::journal::{Purpose, WithdrawalAmounts};
 use crate::math::liquidity_amounts::get_liquidity_for_amounts;
@@ -230,7 +231,7 @@ pub fn open_position<S: Store>(
     args: &OpenPositionArgs,
     commit: Commit,
 ) -> Result<LiquidityAdded, LiquidityFailure> {
-    add(ov, AddRequest::Open(args), None, commit)
+    add(ov, AddRequest::Open(args), commit)
 }
 
 /// Adds liquidity to a position, as `open_position` does for a new one. Earned fees stay on
@@ -240,25 +241,14 @@ pub fn add_liquidity<S: Store>(
     args: &AddLiquidityArgs,
     commit: Commit,
 ) -> Result<LiquidityAdded, LiquidityFailure> {
-    add(ov, AddRequest::Add(args), None, commit)
+    add(ov, AddRequest::Add(args), commit)
 }
 
 /// An open or an add.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum AddRequest<'a> {
+enum AddRequest<'a> {
     Open(&'a OpenPositionArgs),
     Add(&'a AddLiquidityArgs),
-}
-
-/// `open_position` or `add_liquidity` with the liquidity given instead of computed from the
-/// desired amounts, for replays of events that do not store the desired amounts.
-pub(crate) fn add_exact<S: Store>(
-    ov: &mut Overlay<'_, S>,
-    request: AddRequest<'_>,
-    liquidity: u128,
-    commit: Commit,
-) -> Result<LiquidityAdded, LiquidityFailure> {
-    add(ov, request, Some(liquidity), commit)
 }
 
 /// Where new liquidity goes.
@@ -273,7 +263,6 @@ struct Target {
 fn add<S: Store>(
     ov: &mut Overlay<'_, S>,
     request: AddRequest<'_>,
-    liquidity: Option<u128>,
     commit: Commit,
 ) -> Result<LiquidityAdded, LiquidityFailure> {
     let (from, source, amounts, deadline, receipts) = match request {
@@ -310,10 +299,7 @@ fn add<S: Store>(
         pool::check_ticks(target.tick_lower, target.tick_upper, state.tick_spacing)
             .map_err(LiquidityFailure::from)?;
     }
-    let liquidity = match liquidity {
-        Some(liquidity) => liquidity,
-        None => liquidity_for(&state, &target, &amounts)?,
-    };
+    let liquidity = liquidity_for(&state, &target, &amounts)?;
     if liquidity == 0 {
         return Err(LiquidityFailure::ZeroLiquidity);
     }
@@ -381,6 +367,10 @@ fn add<S: Store>(
         },
         returned,
         deposits: receipts.into_iter().flatten().collect(),
+        desired: DesiredAmounts {
+            amount0: amounts.amount0_desired,
+            amount1: amounts.amount1_desired,
+        },
     })
 }
 

@@ -4,7 +4,7 @@
 use candid::Principal;
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    Delivery, DepositReceipt, DesiredAmounts, EventKind, FeesCollected, HopRecord, LiquidityAdded,
     LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{FailCause, LedgerError, LedgerReply, RetryReason};
@@ -440,6 +440,7 @@ impl<S: Store> Names<'_, S> {
             minimums: minimums(&added.minimums),
             returned: self.deliveries(&added.returned)?,
             deposits: self.receipts(&added.deposits)?,
+            desired: desired_amounts(&added.desired),
         })
     }
 
@@ -507,6 +508,13 @@ fn minimums(minimums: &Minimums) -> api::Minimums {
     api::Minimums {
         amount0: nat_from_u128(minimums.amount0),
         amount1: nat_from_u128(minimums.amount1),
+    }
+}
+
+fn desired_amounts(desired: &DesiredAmounts) -> api::DesiredAmounts {
+    api::DesiredAmounts {
+        amount0: nat_from_u128(desired.amount0),
+        amount1: nat_from_u128(desired.amount1),
     }
 }
 

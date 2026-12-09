@@ -21,7 +21,7 @@ use crate::store::Changes;
 use crate::types::cbor;
 
 pub use kind::{
-    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    Delivery, DepositReceipt, DesiredAmounts, EventKind, FeesCollected, HopRecord, LiquidityAdded,
     LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 

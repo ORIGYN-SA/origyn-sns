@@ -37,8 +37,6 @@ pub use pools::{
 };
 pub use swap::{quote, swap, swap_route, Quote, RouteRun, SwapArgs, SwapFailure};
 
-pub(crate) use liquidity::{add_exact, AddRequest};
-
 #[cfg(test)]
 mod tests;
 

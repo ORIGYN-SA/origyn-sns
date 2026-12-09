@@ -5,7 +5,7 @@
 use alloy_primitives::U256;
 use candid::Principal;
 use swapic_dex_core::events::{
-    self, Event, EventKind, LiquidityAdded, Minimums, Source, GENESIS_PARENT,
+    self, DesiredAmounts, Event, EventKind, LiquidityAdded, Minimums, Source, GENESIS_PARENT,
 };
 use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{
@@ -211,6 +211,7 @@ fn scenario() -> (Dex, Account) {
         minimums: Minimums::default(),
         returned: Vec::new(),
         deposits: Vec::new(),
+        desired: DesiredAmounts::default(),
     };
     dex.call(EventKind::LiquidityAdded(Box::new(added)), |o| {
         o.sub_balance(&alice, TokenId(0), 400).unwrap();

@@ -2,7 +2,7 @@ use alloy_primitives::U256;
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_core::events::{
-    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    Delivery, DepositReceipt, DesiredAmounts, EventKind, FeesCollected, HopRecord, LiquidityAdded,
     LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenPauseBy,
 };
 use swapic_dex_core::journal::{
@@ -769,6 +769,10 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 minimums: minimums(),
                 returned: vec![to_dex(0, 1), to_wallet(1)],
                 deposits: vec![receipt()],
+                desired: DesiredAmounts {
+                    amount0: 16,
+                    amount1: 17,
+                },
             })),
             V::LiquidityAdded(api::LiquidityAddedRecord {
                 position: 9,
@@ -788,6 +792,10 @@ fn kinds_and_views() -> Vec<(EventKind, api::EventKindView)> {
                 minimums: wire_minimums(),
                 returned: vec![dex_record(ledger(1), 1), wallet_record(ledger(2))],
                 deposits: vec![receipt_record()],
+                desired: api::DesiredAmounts {
+                    amount0: Nat::from(16u8),
+                    amount1: Nat::from(17u8),
+                },
             }),
         ),
         (
