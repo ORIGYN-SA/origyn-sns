@@ -12,8 +12,7 @@ use swapic_dex_api_canister::add_liquidity::{AddLiquidityError, AddLiquidityOk};
 use swapic_dex_api_canister::create_pool::CreatePoolError;
 use swapic_dex_api_canister::remove_liquidity::RemoveLiquidityArgs;
 use swapic_dex_api_canister::{
-    open_position, Delivery, Destination, LiquidityAmounts, LiquidityFailure, PoolKey, Source,
-    WithdrawalStatus,
+    Delivery, Destination, LiquidityAmounts, LiquidityFailure, PoolKey, WithdrawalStatus,
 };
 use swapic_dex_core::events::EventKind;
 use swapic_dex_core::types::PositionId;
@@ -23,170 +22,10 @@ use crate::swapic_dex_suite::setup::custody::{
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::trading::{
-    add_args, amounts, collect_args, from_dex, from_wallet, nat, open_args, price_one, raw,
-    remove_args, to_dex, to_wallet, Pool, FEE_MEDIUM,
+    add_args, add_from, amounts, collect_args, from_dex, from_wallet, fund, holdings, nat,
+    open_args, price_one, raw, remove_args, reserves, to_dex, to_wallet, took_out, Pool,
+    FEE_MEDIUM,
 };
-
-/// What one account holds of a pool's two tokens, in its wallet and in its DEX balance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Holdings {
-    wallet: [u128; 2],
-    balance: [u128; 2],
-}
-
-fn holdings(c: &CustodyEnv, pool: &Pool, account: Account) -> Holdings {
-    let tokens = [pool.token0, pool.token1];
-    Holdings {
-        wallet: tokens.map(|token| c.wallet(token, account)),
-        balance: tokens.map(|token| c.balance(account, token)),
-    }
-}
-
-fn reserves(c: &CustodyEnv, pool: &Pool) -> [u128; 2] {
-    let view = c.pool_view(pool);
-    [raw(&view.reserve0), raw(&view.reserve1)]
-}
-
-/// Where an amount of one token lands, by the delivery rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lands {
-    Nothing,
-    /// In full, in this account's DEX balance.
-    Credit(Account, u128),
-    /// In this wallet, after the ledger fee.
-    Wallet(Account, u128),
-}
-
-/// Where `total` of `token` lands: in full in `to`'s DEX balance; in `to`'s wallet less the
-/// ledger fee when above the fee, otherwise in full in `owner`'s DEX balance.
-fn lands(token: Token, total: u128, to: Account, to_wallet: bool, owner: Account) -> Lands {
-    match () {
-        _ if total == 0 => Lands::Nothing,
-        _ if !to_wallet => Lands::Credit(to, total),
-        _ if total > token.fee => Lands::Wallet(to, total - token.fee),
-        _ => Lands::Credit(owner, total),
-    }
-}
-
-/// Checks that `deliveries` are `landings` (token0's, then token1's), all to one account, and
-/// returns what that account holds after them, from `before`.
-fn delivered(
-    pool: &Pool,
-    deliveries: &[Delivery],
-    landings: [Lands; 2],
-    before: Holdings,
-) -> Holdings {
-    let mut after = before;
-    let mut rest = deliveries.iter();
-    for (i, (token, landing)) in [pool.token0, pool.token1]
-        .into_iter()
-        .zip(landings)
-        .enumerate()
-    {
-        match landing {
-            Lands::Nothing => {}
-            Lands::Credit(account, amount) => {
-                after.balance[i] += amount;
-                let Some(Delivery::DexBalance(credit)) = rest.next() else {
-                    panic!("no credit of {amount} in {deliveries:?}");
-                };
-                assert_eq!(credit.account, wire(account));
-                assert_eq!((credit.token, raw(&credit.amount)), (token.ledger, amount));
-            }
-            Lands::Wallet(account, amount) => {
-                after.wallet[i] += amount;
-                let Some(Delivery::Wallet(withdrawal)) = rest.next() else {
-                    panic!("no withdrawal of {amount} in {deliveries:?}");
-                };
-                assert_eq!(withdrawal.to, wire(account));
-                assert_eq!(
-                    (withdrawal.token, raw(&withdrawal.amount)),
-                    (token.ledger, amount)
-                );
-                assert_eq!(raw(&withdrawal.fee), token.fee);
-                assert!(
-                    matches!(withdrawal.status, WithdrawalStatus::Completed { .. }),
-                    "{withdrawal:?}"
-                );
-            }
-        }
-    }
-    assert!(rest.next().is_none(), "more deliveries: {deliveries:?}");
-    after
-}
-
-/// Puts `desired` of the pool's tokens where `owner` pays from: its DEX balance, or its wallet
-/// with the DEX allowed to take them.
-fn fund(c: &CustodyEnv, pool: &Pool, owner: Account, wallet_source: bool, desired: [u128; 2]) {
-    for (token, amount) in [(pool.token0, desired[0]), (pool.token1, desired[1])] {
-        if wallet_source {
-            c.ready_to_deposit(token, owner, amount);
-        } else {
-            c.deposit_ok(token, owner, amount);
-        }
-    }
-}
-
-/// Funds `owner` with `desired`, runs `add` (an open or an add) from that source, and checks
-/// what moved: the pool took the amounts the reply names; a DEX balance paid just those, a
-/// wallet paid the desired amounts and their fees and got the unused back by the delivery rule.
-fn add_from(
-    c: &CustodyEnv,
-    pool: &Pool,
-    owner: Account,
-    wallet_source: bool,
-    desired: [u128; 2],
-    add: impl FnOnce(Source) -> open_position::Response,
-) -> AddLiquidityOk {
-    fund(c, pool, owner, wallet_source, desired);
-    let (before, reserves_before) = (holdings(c, pool, owner), reserves(c, pool));
-    let source = match wallet_source {
-        true => from_wallet(owner),
-        false => from_dex(owner),
-    };
-    let ok = add(source).unwrap_or_else(|error| panic!("the add failed: {error:?}"));
-    let used = [raw(&ok.amount0), raw(&ok.amount1)];
-    let tokens = [pool.token0, pool.token1];
-    let mut paid = before;
-    let expected = if wallet_source {
-        for i in 0..2 {
-            paid.wallet[i] -= desired[i] + tokens[i].fee;
-        }
-        let unused = [0, 1].map(|i| lands(tokens[i], desired[i] - used[i], owner, true, owner));
-        delivered(pool, &ok.refunds, unused, paid)
-    } else {
-        assert_eq!(ok.refunds, vec![]);
-        for i in 0..2 {
-            paid.balance[i] -= used[i];
-        }
-        paid
-    };
-    assert_eq!(holdings(c, pool, owner), expected);
-    let taken = [0, 1].map(|i| reserves_before[i] + used[i]);
-    assert_eq!(reserves(c, pool), taken);
-    ok
-}
-
-/// Checks that a removal or a collection delivered `totals` to `owner` by the delivery rule,
-/// from `before`, and that the pool gave exactly that.
-fn took_out(
-    c: &CustodyEnv,
-    pool: &Pool,
-    owner: Account,
-    to_wallet: bool,
-    totals: [u128; 2],
-    deliveries: &[Delivery],
-    (before, reserves_before): (Holdings, [u128; 2]),
-) {
-    let tokens = [pool.token0, pool.token1];
-    let landings = [0, 1].map(|i| lands(tokens[i], totals[i], owner, to_wallet, owner));
-    assert_eq!(
-        holdings(c, pool, owner),
-        delivered(pool, deliveries, landings, before)
-    );
-    let given = [0, 1].map(|i| reserves_before[i] - totals[i]);
-    assert_eq!(reserves(c, pool), given);
-}
 
 fn destination(owner: Account, wallet: bool) -> Destination {
     match wallet {
