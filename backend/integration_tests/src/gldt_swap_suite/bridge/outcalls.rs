@@ -12,6 +12,9 @@ use pocket_ic::PocketIc;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// Multicall3, whose `getBlockNumber()` gldt_swap calls to check that a block exists.
+pub const MULTICALL3: &str = "0xca11bde05977b3631167028862be2a173976ca11";
+
 /// `serve_outcalls` stops after this many rounds without a pending outcall.
 const IDLE_ROUNDS: usize = 10;
 const MAX_ROUNDS: usize = 300;
@@ -114,6 +117,9 @@ pub struct MockEvm {
     pub head: u64,
     /// The newest block that exists: a call at a later block fails, as on a node.
     pub chain_head: u64,
+    /// A call at a block after `chain_head` runs in `chain_head` instead of failing, as no node
+    /// tested does.
+    pub clamps_future_blocks: bool,
     /// The canister's addresses, set as each token's `icpSigner` and `adminSigner`.
     pub claims: String,
     pub admin: String,
@@ -127,6 +133,7 @@ impl MockEvm {
         Self {
             head,
             chain_head: head,
+            clamps_future_blocks: false,
             claims: claims.to_string(),
             admin: admin.to_string(),
             tokens: tokens
@@ -171,22 +178,34 @@ impl MockEvm {
         match body["method"].as_str() {
             Some("eth_blockNumber") => rpc_result(id, json!(quantity(self.head))),
             Some("eth_call") => {
-                let block = parse_quantity(&params[1]);
+                let mut block = parse_quantity(&params[1]);
                 if block > self.chain_head {
-                    return rpc_error(id, -32000, "header not found");
+                    if !self.clamps_future_blocks {
+                        return rpc_error(id, -32000, "header not found");
+                    }
+                    block = self.chain_head;
                 }
                 let to = params[0]["to"].as_str().unwrap().to_lowercase();
+                if to == MULTICALL3 {
+                    return rpc_result(id, json!(format!("0x{}", word(block as u128))));
+                }
                 match self.tokens.get(&to) {
-                    Some(token) => rpc_result(
-                        id,
-                        json!(bridge_info(
-                            token.next_burn_id,
-                            token.total_supply,
-                            &to,
-                            &self.admin,
-                            &self.claims
-                        )),
-                    ),
+                    // as at `block`: the burns of later blocks are not made yet
+                    Some(token) => {
+                        let later = token.burns.iter().filter(|b| b.block > block);
+                        let (count, amount) =
+                            later.fold((0u64, 0u128), |(n, a), b| (n + 1, a + b.amount));
+                        rpc_result(
+                            id,
+                            json!(bridge_info(
+                                token.next_burn_id.saturating_sub(count),
+                                token.total_supply + amount,
+                                &to,
+                                &self.admin,
+                                &self.claims
+                            )),
+                        )
+                    }
                     // no contract at this address
                     None => rpc_result(id, json!("0x")),
                 }

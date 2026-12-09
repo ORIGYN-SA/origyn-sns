@@ -71,7 +71,9 @@ pub fn track_cursor(chain: &mut ChainState, before: (u64, u64), now: u64) {
 }
 
 /// Alerts once when the cursor has not moved for [STALE_CURSOR_NANOS] although
-/// `confirmed_head`, a block the chain has confirmed, is past it.
+/// `confirmed_head`, a block the chain has confirmed, is past it, or while the cursor is past
+/// `confirmed_head`: the head endpoint lags, or a head reported too high moved the cursor
+/// over blocks the chain had not confirmed.
 pub fn check_stale_cursor(state: &mut BridgeState, chain: EvmChain, confirmed_head: u64, now: u64) {
     let Some(c) = state.chain_state_mut(chain) else {
         return;
@@ -79,14 +81,14 @@ pub fn check_stale_cursor(state: &mut BridgeState, chain: EvmChain, confirmed_he
     let Some(moved_at) = c.cursor_moved_at else {
         return;
     };
-    let stale =
-        confirmed_head > c.last_scraped_block && now.saturating_sub(moved_at) >= STALE_CURSOR_NANOS;
+    let stale = confirmed_head != c.last_scraped_block
+        && now.saturating_sub(moved_at) >= STALE_CURSOR_NANOS;
     if !stale || c.stale_alerted {
         return;
     }
     c.stale_alerted = true;
     let msg = format!(
-        "{chain:?}: the cursor has not moved for 30 minutes (block {}, next burn id {}) while block {confirmed_head} is confirmed",
+        "{chain:?}: the cursor has not moved for 30 minutes (block {}, next burn id {}); the confirmed head is block {confirmed_head}",
         c.last_scraped_block, c.next_burn_id
     );
     state.push_alert(now, Severity::Warning, msg);
@@ -266,6 +268,30 @@ mod tests {
         assert_eq!(state.alerts.len(), 1);
         check_stale_cursor(&mut state, EvmChain::Base, 700, 76 * MIN);
         assert_eq!(state.alerts.len(), 2);
+    }
+
+    /// A head reported too high can move the cursor of a window with no new burn past the
+    /// blocks the chain has confirmed: 30 minutes there alert too.
+    #[test]
+    fn stale_cursor_alerts_after_30_minutes_past_the_confirmed_head() {
+        let mut state = configured_state();
+        {
+            let c = state.chain_state_mut(EvmChain::Base).unwrap();
+            let before = (c.last_scraped_block, c.next_burn_id);
+            c.last_scraped_block = 500;
+            track_cursor(c, before, 0);
+        }
+        check_stale_cursor(&mut state, EvmChain::Base, 400, 29 * MIN);
+        assert!(state.alerts.is_empty());
+        check_stale_cursor(&mut state, EvmChain::Base, 400, 30 * MIN);
+        assert_eq!(state.alerts.len(), 1);
+        let alert = state.alerts.back().unwrap();
+        assert_eq!(alert.severity, Severity::Warning);
+        assert!(
+            alert.message.contains("the confirmed head is block 400"),
+            "{}",
+            alert.message
+        );
     }
 
     #[test]

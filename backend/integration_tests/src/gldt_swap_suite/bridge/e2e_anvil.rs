@@ -13,7 +13,7 @@ use crate::client::gldt_swap::{
     get_bridge_transfer_out,
 };
 use crate::client::icrc1_icrc2_token::icrc1_balance_of;
-use crate::gldt_swap_suite::bridge::outcalls::serve_outcalls;
+use crate::gldt_swap_suite::bridge::outcalls::{serve_outcalls, MULTICALL3};
 use crate::gldt_swap_suite::bridge::setup::{
     anvil_chain_config, bridge_out, wait_for_signers, BridgeEnv, BridgeEnvBuilder,
 };
@@ -68,6 +68,15 @@ impl Anvil {
         let anvil = Anvil { child, port };
         for _ in 0..100 {
             if anvil.post(&json_rpc_body("eth_chainId", json!([]))).is_ok() {
+                // anvil has no Multicall3: gldt_swap only calls its getBlockNumber(), so a
+                // contract that returns block.number to any call stands in for it
+                // (NUMBER PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN)
+                anvil
+                    .post(&json_rpc_body(
+                        "anvil_setCode",
+                        json!([MULTICALL3, "0x4360005260206000f3"]),
+                    ))
+                    .expect("anvil_setCode");
                 return anvil;
             }
             std::thread::sleep(Duration::from_millis(100));

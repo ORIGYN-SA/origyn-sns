@@ -147,6 +147,15 @@ fn validate_chain(chain: &ChainConfig) -> Result<(), String> {
             chain.max_window_blocks
         ));
     }
+    // a window with burns searches for logs from `confirmations` blocks below the cursor and
+    // spans `max_window_blocks` at most (scraper::burn_window_end): it must still move on at
+    // least `confirmations` blocks
+    if chain.confirmations.saturating_mul(2) > chain.max_window_blocks {
+        return Err(format!(
+            "max_window_blocks {} is below twice the {} confirmations",
+            chain.max_window_blocks, chain.confirmations
+        ));
+    }
     if chain.log_batch_size == 0 || chain.log_batch_size > MAX_LOG_BATCH_SIZE {
         return Err(format!(
             "log_batch_size {} is not in 1..={MAX_LOG_BATCH_SIZE}",
@@ -403,6 +412,17 @@ mod tests {
         let mut cfg = bridge_config();
         cfg.chains[0].max_window_blocks = 0;
         rejects(cfg, "max_window_blocks");
+
+        // a window with burns searches `confirmations` blocks below the cursor within the
+        // window cap: twice the confirmations must fit in it
+        let mut cfg = bridge_config();
+        cfg.chains[0].max_window_blocks = 500;
+        cfg.chains[0].confirmations = 251;
+        rejects(cfg, "max_window_blocks");
+        let mut cfg = bridge_config();
+        cfg.chains[0].max_window_blocks = 240;
+        cfg.chains[0].confirmations = 120;
+        assert_eq!(validate_config(&cfg), Ok(()));
 
         let mut cfg = bridge_config();
         cfg.chains[0].log_batch_size = 0;

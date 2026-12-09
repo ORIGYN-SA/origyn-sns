@@ -14,7 +14,8 @@ use crate::gldt_swap_suite::bridge::setup::{
 };
 use candid::{Nat, Principal};
 use gldt_swap_common::bridge::{
-    ChainStatus, EvmChain, InboundStatus, InboundTransfer, QueueSizes, SupplyReadingStatus,
+    ChainStatus, EvmChain, InboundStatus, InboundTransfer, QueueSizes, Severity,
+    SupplyReadingStatus,
 };
 use icrc_ledger_types::icrc1::account::Account;
 use pocket_ic::common::rest::{CanisterHttpRequest, CanisterHttpResponse};
@@ -235,9 +236,10 @@ fn head_too_high_retries() {
 }
 
 /// Audit M.3: the head endpoint reports exactly the confirmations too many blocks, so
-/// `head - confirmations` is the newest block, which holds a burn. Nothing is saved or minted
-/// until the chain really has the confirmations: block `end + confirmations` does not exist
-/// on the providers yet, and the tick fails. Then the burn is minted as usual.
+/// `head - confirmations` is the newest block, which holds a burn. The burn is not read before
+/// it has its confirmations: the block the window's end needs does not exist on the providers,
+/// and the end `confirmations` below the first read shows no burn, so the cursor moves only
+/// that far. Once the chain has the confirmations, the burn is minted as usual.
 #[test]
 fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
     let mut env = setup_bridge_env();
@@ -247,10 +249,10 @@ fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
     env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
     env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
     let balance_before = balance(&env, user);
-    let before = chain(&env, EvmChain::Base);
+    let newest = env.evm.chain_head;
 
     let liar = MockEvm {
-        head: env.evm.chain_head + 12,
+        head: newest + 12,
         ..env.evm.clone()
     };
     scrape_round(&env, |r| liar.answer(r));
@@ -258,10 +260,9 @@ fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
     let after = chain(&env, EvmChain::Base);
     assert_eq!(after.next_burn_id, 0);
     assert_eq!(after.window, None);
-    assert_eq!(after.last_scraped_block, before.last_scraped_block);
-    assert_eq!(after.failed_ticks, 1);
-    let error = after.last_error.unwrap();
-    assert!(error.contains("header not found"), "{error}");
+    // a block with its 12 confirmations
+    assert_eq!(after.last_scraped_block, newest - 12);
+    assert_eq!(after.failed_ticks, 0, "{:?}", after.last_error);
     assert!(get_bridge_transfer_in(
         &env.pic,
         user,
@@ -283,6 +284,68 @@ fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
     );
     assert_eq!(balance(&env, user), balance_before + 4 * ONE);
     assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
+}
+
+/// Providers that run a call at a block they do not have in their newest block, instead of
+/// refusing it, with a head reported the confirmations too high: the window would end past a
+/// burn that has 8 of its 12 confirmations. `getBlockNumber()` at the block its confirmations
+/// need answers the newest block instead, so nothing is saved or minted, and a critical alert is
+/// raised. Once the burn has its confirmations, honest answers mint it.
+#[test]
+fn providers_answering_blocks_they_do_not_have_mint_nothing_and_alert() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    env.evm.advance(8);
+    let balance_before = balance(&env, user);
+    let before = chain(&env, EvmChain::Base);
+
+    let liar = MockEvm {
+        head: env.evm.chain_head + 12,
+        clamps_future_blocks: true,
+        ..env.evm.clone()
+    };
+    scrape_round(&env, |r| liar.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(after.next_burn_id, 0);
+    assert_eq!(after.window, None);
+    assert_eq!(after.last_scraped_block, before.last_scraped_block);
+    assert_eq!(after.failed_ticks, 1);
+    let error = after.last_error.unwrap_or_default();
+    assert!(error.contains("getBlockNumber()"), "{error}");
+    assert!(get_bridge_transfer_in(
+        &env.pic,
+        user,
+        env.gldt_swap_canister_id,
+        &(EvmChain::Base, 0)
+    )
+    .is_none());
+    assert_eq!(balance(&env, user), balance_before);
+    let alerts = || {
+        get_bridge_status(&env.pic, env.controller, env.gldt_swap_canister_id, &())
+            .alerts
+            .into_iter()
+            .filter(|a| a.severity == Severity::Critical && a.message.contains("getBlockNumber()"))
+            .count()
+    };
+    assert_eq!(alerts(), 1);
+
+    env.evm.advance(20);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
+    assert_eq!(alerts(), 1);
 }
 
 /// A head reported the confirmations too high moves the cursor of a chain with no new burn to

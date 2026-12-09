@@ -24,6 +24,8 @@ pub type Deployment = (u64, [u8; 20]);
 /// `get_bridge_status` shows this many recent alerts.
 pub const MAX_ALERTS: usize = 100;
 
+pub const DAY_NANOS: u64 = 24 * 60 * 60 * 1_000_000_000;
+
 /// One threshold ECDSA key of the canister.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct EvmSigner {
@@ -156,10 +158,23 @@ impl BridgeState {
             .unwrap_or_else(|| panic!("out_pending underflow: {} - {e8s}", self.out_pending));
     }
 
-    /// [Self::push_alert], unless an alert with the same message is still listed: a check that
-    /// runs again and finds the same thing does not push the other alerts out.
-    pub fn push_alert_once(&mut self, now: u64, severity: Severity, msg: String) {
-        if !self.alerts.iter().any(|a| a.message == msg) {
+    /// [Self::push_alert], unless an alert with the same message was pushed in the last
+    /// `period` nanoseconds: a check that runs again and finds the same thing does not push the
+    /// other alerts out. A repeat it holds back is still logged.
+    pub fn push_alert_unless_recent(
+        &mut self,
+        now: u64,
+        severity: Severity,
+        msg: String,
+        period: u64,
+    ) {
+        let recent = self
+            .alerts
+            .iter()
+            .any(|a| a.message == msg && now.saturating_sub(a.time) < period);
+        if recent {
+            warn!(alert = %msg, "bridge alert repeated, already raised in the period");
+        } else {
             self.push_alert(now, severity, msg);
         }
     }
@@ -342,21 +357,20 @@ mod tests {
     }
 
     #[test]
-    fn an_alert_still_listed_is_not_pushed_again() {
+    fn an_alert_pushed_in_the_period_is_not_pushed_again() {
         let mut state = BridgeState::default();
-        state.push_alert_once(1, Severity::Critical, "the NFTs are gone".into());
-        state.push_alert(2, Severity::Warning, "something else".into());
-        state.push_alert_once(3, Severity::Critical, "the NFTs are gone".into());
+        let gone = || "the NFTs are gone".to_string();
+        state.push_alert_unless_recent(DAY_NANOS, Severity::Critical, gone(), DAY_NANOS);
+        state.push_alert(DAY_NANOS + 1, Severity::Warning, "something else".into());
+        state.push_alert_unless_recent(2 * DAY_NANOS - 1, Severity::Critical, gone(), DAY_NANOS);
         assert_eq!(state.alerts.len(), 2);
         assert_eq!(state.alerts_total, 2);
 
-        // once it leaves the list, it is pushed again
-        for i in 0..MAX_ALERTS as u64 {
-            state.push_alert(10 + i, Severity::Warning, format!("alert {i}"));
-        }
-        state.push_alert_once(200, Severity::Critical, "the NFTs are gone".into());
-        assert_eq!(state.alerts.back().unwrap().message, "the NFTs are gone");
-        assert_eq!(state.alerts.back().unwrap().time, 200);
+        // a day later it is pushed again, still listed or not
+        state.push_alert_unless_recent(2 * DAY_NANOS, Severity::Critical, gone(), DAY_NANOS);
+        assert_eq!(state.alerts.len(), 3);
+        assert_eq!(state.alerts.back().unwrap().message, gone());
+        assert_eq!(state.alerts.back().unwrap().time, 2 * DAY_NANOS);
     }
 
     #[test]

@@ -31,6 +31,7 @@
 //! [`SwapSystem::reserved_nfts`]: crate::model::swap_system::SwapSystem::reserved_nfts
 
 use crate::bridge::gldt_ledger;
+use crate::bridge::state::DAY_NANOS;
 use crate::guards::{bridge_calls_in_flight, job_running, Job, JobGuard};
 use crate::model::nft_batches::GroupedNftsByCanister;
 use crate::model::nft_manager::NftCollector;
@@ -321,13 +322,14 @@ async fn balance_supply() {
     if !reserved_gone.is_empty() {
         mutate_state(|s| {
             let now = s.env.now_nanos();
-            // once while it is listed: the balancer runs every 6 hours
-            s.data.bridge.push_alert_once(
+            // once a day: the balancer runs every 6 hours
+            s.data.bridge.push_alert_unless_recent(
                 now,
                 Severity::Critical,
                 format!(
                     "supply balancer: gldt_swap no longer holds NFTs that unsettled swaps still owe their users: {reserved_gone:?}"
                 ),
+                DAY_NANOS,
             );
         });
     }
