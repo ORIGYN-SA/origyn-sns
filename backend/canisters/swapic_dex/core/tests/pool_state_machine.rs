@@ -8,9 +8,10 @@
 //! After every step: every invariant (ticks and bitmap, pool collateral, active liquidity,
 //! books never negative and holding exactly what came in), and no refusal a sound state
 //! cannot give. Probe steps check the swap properties on the state reached: a round trip
-//! makes no money, more in never gives less out, exact input and exact output agree, and a
-//! multi-hop route equals its hops one by one. After every sequence: the log rebuilds the
-//! live state and re-runs with no divergence.
+//! makes no money, more in never gives less out, exact input and exact output agree (when a
+//! pool cannot give what the hops after it ask for, Uniswap's quoters refuse the way back, so
+//! the check starts after that pool), and a multi-hop route equals its hops one by one. After
+//! every sequence: the log rebuilds the live state and re-runs with no divergence.
 
 mod pool_support;
 
@@ -814,25 +815,77 @@ impl Machine {
                 "more in gave less out"
             );
         }
-        // Exact output of what an exact input gives may cost more than that input: when the
-        // output's rounding equals a whole step's, the output side takes the whole step. What
-        // it asks for always buys at least the output.
+        let from = self.way_back_start(tokens, fees, &quoted);
+        self.exact_output_agrees(&tokens[from..], &fees[from..], quoted.amount_out, more);
+        self.round_trip(trader, tokens, fees, amount);
+    }
+
+    /// The first hop the exact output of what `quoted` gave can be asked from: the route's
+    /// first, unless a hop's pool cannot give what the hops after it ask for.
+    ///
+    /// Exact output of what an exact input gives may cost more than that input: when the
+    /// output's rounding equals a whole step's, the output side takes the whole step, and at an
+    /// extreme price that step can cost far more. The hops after a pool may then ask it for
+    /// more than it can give. Uniswap's quoters refuse that way back, and so does the engine:
+    /// with `NotEnoughLiquidity` for that pool, or with `AmountTooLarge` when the input passes
+    /// `u128` on the way to the pool's price limit (v4 reverts with `SafeCastOverflow` there).
+    /// The way back then starts after that pool.
+    fn way_back_start(&self, tokens: &[u8], fees: &[u32], quoted: &Quote) -> usize {
         let backward = output_route(tokens, fees);
-        let needed = self.dex.quote(&backward, quoted.amount_out).unwrap();
-        assert_eq!(needed.amount_out, quoted.amount_out);
+        let Err(refused) = self.dex.quote(&backward, quoted.amount_out) else {
+            return 0;
+        };
+        // The refusing hop: from the last hop back, the first that cannot give what the hops
+        // after it ask for.
+        let mut asked = quoted.amount_out;
+        for (hop, given) in quoted.hops.iter().enumerate().rev() {
+            let single = exact_output(&[(tokens[hop], fees[hop])], tokens[hop + 1]);
+            let failure = match self.dex.quote(&single, asked) {
+                Ok(quote) => {
+                    asked = quote.amount_in;
+                    continue;
+                }
+                Err(failure) => failure,
+            };
+            assert_eq!(failure, refused);
+            let accepted = [
+                SwapFailure::NotEnoughLiquidity { pool: given.pool },
+                SwapFailure::AmountTooLarge,
+            ];
+            assert!(
+                accepted.contains(&failure),
+                "the way back refused for {failure:?}"
+            );
+            // The hops after it ask for more than it gave (the last hop is asked for its own
+            // output), and its pool can give what it gave.
+            assert!(asked > given.amount_out, "a pool refused less than it gave");
+            let again = self.dex.quote(&single, given.amount_out).unwrap();
+            assert_eq!(again.amount_out, given.amount_out);
+            return hop + 1;
+        }
+        panic!("the way back refused for {refused:?}, but each hop gives what it is asked for");
+    }
+
+    /// Exact output of `amount_out` through `tokens`: it gives exactly that, equals its hops
+    /// one by one, buys at least that output with what it asks for, and asking for more out
+    /// never needs less in.
+    fn exact_output_agrees(&self, tokens: &[u8], fees: &[u32], amount_out: u128, more: u128) {
+        let backward = output_route(tokens, fees);
+        let needed = self.dex.quote(&backward, amount_out).unwrap();
+        assert_eq!(needed.amount_out, amount_out);
         self.output_hop_by_hop(tokens, fees, &needed);
+        let forward = input_route(tokens, fees);
         let again = self.dex.quote(&forward, needed.amount_in).unwrap();
         assert!(
-            again.amount_out >= quoted.amount_out,
+            again.amount_out >= amount_out,
             "exact in and exact out disagree"
         );
-        if let Ok(larger) = self.dex.quote(&backward, quoted.amount_out + more) {
+        if let Ok(larger) = self.dex.quote(&backward, amount_out + more) {
             assert!(
                 larger.amount_in >= needed.amount_in,
                 "more out needed less in"
             );
         }
-        self.round_trip(trader, tokens, fees, amount);
     }
 
     /// Each hop of an exact input route equals that hop quoted alone on what the hop before
@@ -896,4 +949,328 @@ proptest! {
         }
         machine.dex.check();
     }
+}
+
+/// A sequence the random cases found, shrunk. Pool 1 (tokens 1 and 2, liquidity 195,867,000)
+/// gives 10,577 of token 1 for the probe's 4,206,880,294,637,639,013 of token 2: all it can
+/// give, even at the price limit. Pool 0 (tokens 1 and 3, liquidity 722) turns them into
+/// 721,899 of token 3 and stops 0.7 of a unit of token 3 short of its last step's end. Rounded
+/// down, the whole step gives the same 721,899, so the exact output of 721,899 takes the whole
+/// step and costs 10,728 of token 1. The probe's way back then asks pool 1 for 10,728, which it
+/// refuses with `NotEnoughLiquidity`, as Uniswap's quoters do: v4's Pool library gives the same
+/// amounts on these pools, and v4's `V4Quoter` and v3's `QuoterV2` revert when a pool gives
+/// less than the exact output asked.
+#[test]
+fn a_drained_pool_refuses_the_costlier_way_back() {
+    let first_pools = [
+        FirstPool {
+            tokens: (1, 3),
+            tier: 0,
+            price: 3,
+            seed: (535, 722_000),
+        },
+        FirstPool {
+            tokens: (1, 2),
+            tier: 0,
+            price: 3,
+            seed: (195_867, 197_180_114_723),
+        },
+        FirstPool {
+            tokens: (3, 4),
+            tier: 1,
+            price: 0,
+            seed: (74_375_710, 910_881),
+        },
+    ];
+    let steps = [
+        Step::Swap {
+            trader: 0,
+            walk: (1, vec![17203320366143255124, 17559437699383901467]),
+            exact_in: false,
+            size: (34, 429),
+            from_wallet: false,
+            to_wallet: true,
+        },
+        Step::Remove {
+            position: 13177280649296010566,
+            percent: 88,
+            minimums: Minimums::Zero,
+            to_wallet: true,
+        },
+        Step::Swap {
+            trader: 0,
+            walk: (1, vec![12108115258384996659, 13473908537675625232]),
+            exact_in: true,
+            size: (16, 672),
+            from_wallet: true,
+            to_wallet: false,
+        },
+        Step::Open {
+            owner: 1,
+            pool: 3654853566951929713,
+            range: 3,
+            at_price: false,
+            amounts: (
+                540_439_999_373_692_209_114,
+                16_307_703_186_059_069_194_640_785,
+            ),
+            wallet: true,
+        },
+        Step::Swap {
+            trader: 1,
+            walk: (2, vec![5040180720028714754]),
+            exact_in: true,
+            size: (42, 923),
+            from_wallet: false,
+            to_wallet: true,
+        },
+        Step::Probe {
+            trader: 1,
+            walk: (
+                2,
+                vec![
+                    3564540950714904619,
+                    3916225524697357361,
+                    7132207931197486343,
+                ],
+            ),
+            size: (21, 541),
+            more: (29, 860),
+        },
+        Step::Probe {
+            trader: 2,
+            walk: (3, vec![5827428156626933907]),
+            size: (26, 822),
+            more: (2, 909),
+        },
+        Step::Swap {
+            trader: 2,
+            walk: (2, vec![13940397793978865276]),
+            exact_in: false,
+            size: (19, 692),
+            from_wallet: false,
+            to_wallet: true,
+        },
+        Step::Withdraw {
+            account: 0,
+            token: 4,
+            percent: 80,
+        },
+        Step::Swap {
+            trader: 2,
+            walk: (1, vec![12395391996831453117, 4384687420482770597]),
+            exact_in: false,
+            size: (35, 932),
+            from_wallet: false,
+            to_wallet: true,
+        },
+        Step::Add {
+            position: 18054622082064010695,
+            amounts: (79_821_153_070_754_492_102_697, 54_632_652),
+            wallet: false,
+        },
+        Step::Remove {
+            position: 2786691599949118843,
+            percent: 68,
+            minimums: Minimums::AboveLanded,
+            to_wallet: true,
+        },
+        Step::Collect {
+            position: 12434067931790678036,
+            to_wallet: false,
+        },
+    ];
+    let mut machine = Machine::new(&first_pools);
+    let (before_probe, from_probe) = steps.split_at(5);
+    for step in before_probe {
+        machine.run(step);
+    }
+    // The probe's route: token 2 to 1 in pool 1, 1 to 3 in pool 0, 3 to 4 in pool 2.
+    let (tokens, fees) = ([2, 1, 3, 4], [500, 500, 3_000]);
+    let forward = input_route(&tokens, &fees);
+    let quoted = machine
+        .dex
+        .quote(&forward, 4_206_880_294_637_639_013)
+        .unwrap();
+    let gave: Vec<u128> = quoted.hops.iter().map(|hop| hop.amount_out).collect();
+    assert_eq!(gave, [10_577, 721_899, 94_946]);
+    let rest = output_route(&tokens[1..], &fees[1..]);
+    assert_eq!(machine.dex.quote(&rest, 94_946).unwrap().amount_in, 10_728);
+    let pool1 = exact_output(&[(2, 500)], 1);
+    assert_eq!(
+        machine.dex.quote(&pool1, 10_577).unwrap().amount_out,
+        10_577
+    );
+    let refused = SwapFailure::NotEnoughLiquidity { pool: PoolId(1) };
+    assert_eq!(machine.dex.quote(&pool1, 10_728), Err(refused.clone()));
+    assert_eq!(
+        machine.dex.quote(&output_route(&tokens, &fees), 94_946),
+        Err(refused)
+    );
+    // The probe checks the way back from pool 0 on.
+    assert_eq!(machine.way_back_start(&tokens, &fees, &quoted), 1);
+    for step in from_probe {
+        machine.run(step);
+    }
+    machine.dex.check();
+}
+
+/// A second sequence the random cases found, shrunk. Pool 3 (tokens 2 and 4) gives
+/// 580,614,933,675,101,682,323 of token 2 for the probe's 10,419,364,762,924,900,310,609 of
+/// token 4, of the 614,896,961,934,670,288,755 it holds. Pool 2 (tokens 1 and 2, liquidity
+/// 20,802,133,907) turns them into 20,802,129 of token 1 and stops 0.59 of a unit of token 1
+/// short of its last step's end at tick 511,800, so the exact output of 20,802,129 takes the
+/// whole step and costs 2,725,918,323,077,056,057,350 of token 2. Pool 3 cannot give that, and
+/// on the way to its price limit its input passes `u128`: the way back is refused with
+/// `AmountTooLarge`. v4's Pool library gives the same amounts and reverts that last swap with
+/// `SafeCastOverflow`.
+#[test]
+fn a_drained_pool_refuses_a_way_back_past_u128() {
+    let first_pools = [
+        FirstPool {
+            tokens: (1, 2),
+            tier: 0,
+            price: 5,
+            seed: (
+                18_444_206_286_197_125_839,
+                5_417_385_317_864_343_716_350_150_202,
+            ),
+        },
+        FirstPool {
+            tokens: (3, 4),
+            tier: 0,
+            price: 1,
+            seed: (136_504_977_681_459, 59_781_615_916_192_742_341_342_547),
+        },
+        FirstPool {
+            tokens: (1, 2),
+            tier: 2,
+            price: 3,
+            seed: (2_574_731_408, 31_047_961_037_603),
+        },
+        FirstPool {
+            tokens: (2, 4),
+            tier: 0,
+            price: 0,
+            seed: (
+                92_968_601_992_487_368_614_408,
+                4_729_976_630_266_694_528_674,
+            ),
+        },
+    ];
+    let steps = [
+        Step::Open {
+            owner: 0,
+            pool: 7773899316089557822,
+            range: 1,
+            at_price: false,
+            amounts: (381_872_075_173_865_205_762_408_653, 616_837_554_108_599),
+            wallet: true,
+        },
+        Step::Reopen {
+            position: 17219424540874596319,
+            amounts: (542_096_201_617_423, 5_228_902_289_816),
+            wallet: true,
+        },
+        Step::Open {
+            owner: 0,
+            pool: 9123142006638185747,
+            range: 4,
+            at_price: true,
+            amounts: (
+                7_314_305_829_754_805_122_952_918_466,
+                879_120_386_451_249_524_802_411,
+            ),
+            wallet: true,
+        },
+        Step::Open {
+            owner: 0,
+            pool: 1380922953350554209,
+            range: 4,
+            at_price: true,
+            amounts: (4_989_485_766_996_317_346_687_443, 689_159),
+            wallet: true,
+        },
+        Step::Reopen {
+            position: 3122315557186837313,
+            amounts: (564, 5_098_343_737_678_704_878_817_093_342),
+            wallet: true,
+        },
+        Step::Open {
+            owner: 0,
+            pool: 17890922029369312733,
+            range: 5,
+            at_price: false,
+            amounts: (
+                9_228_882_422_520_338_886_005_381,
+                8_469_576_280_680_606_152_438,
+            ),
+            wallet: true,
+        },
+        Step::Open {
+            owner: 1,
+            pool: 13956667252574080109,
+            range: 1,
+            at_price: true,
+            amounts: (752_052_459_873_401_701_717, 33_304_603_951_613_049_752),
+            wallet: true,
+        },
+        Step::Remove {
+            position: 8791385538688861298,
+            percent: 87,
+            minimums: Minimums::Landed,
+            to_wallet: false,
+        },
+        Step::Remove {
+            position: 16700430139920454820,
+            percent: 33,
+            minimums: Minimums::Zero,
+            to_wallet: true,
+        },
+        Step::Probe {
+            trader: 0,
+            walk: (
+                4,
+                vec![
+                    3430977917775627565,
+                    5025439592746898455,
+                    13851453397870273713,
+                ],
+            ),
+            size: (6, 758),
+            more: (29, 471),
+        },
+    ];
+    let mut machine = Machine::new(&first_pools);
+    let (before_probe, probe) = steps.split_at(9);
+    for step in before_probe {
+        machine.run(step);
+    }
+    // The probe's route: token 4 to 2 in pool 3, 2 to 1 in pool 2.
+    let (tokens, fees) = ([4, 2, 1], [500, 10_000]);
+    let forward = input_route(&tokens, &fees);
+    let quoted = machine
+        .dex
+        .quote(&forward, 10_419_364_762_924_900_310_609)
+        .unwrap();
+    let gave: Vec<u128> = quoted.hops.iter().map(|hop| hop.amount_out).collect();
+    assert_eq!(gave, [580_614_933_675_101_682_323, 20_802_129]);
+    let pool2 = exact_output(&[(2, 10_000)], 1);
+    let asked = machine.dex.quote(&pool2, 20_802_129).unwrap().amount_in;
+    assert_eq!(asked, 2_725_918_323_077_056_057_350);
+    let pool3 = exact_output(&[(4, 500)], 2);
+    assert_eq!(
+        machine.dex.quote(&pool3, asked),
+        Err(SwapFailure::AmountTooLarge)
+    );
+    assert_eq!(
+        machine.dex.quote(&output_route(&tokens, &fees), 20_802_129),
+        Err(SwapFailure::AmountTooLarge)
+    );
+    // The probe checks the way back from pool 2 on.
+    assert_eq!(machine.way_back_start(&tokens, &fees, &quoted), 1);
+    for step in probe {
+        machine.run(step);
+    }
+    machine.dex.check();
 }
