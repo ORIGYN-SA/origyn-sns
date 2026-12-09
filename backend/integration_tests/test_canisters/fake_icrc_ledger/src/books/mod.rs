@@ -177,7 +177,7 @@ impl Books {
             Kind::Mint | Kind::Burn => 0,
             Kind::Move => self.fee,
         };
-        if given.is_some_and(|given| *given != Nat::from(expected)) {
+        if given.is_some_and(|given| to_u128(given).ok() != Some(expected)) {
             return Err(TransferFromError::BadFee {
                 expected_fee: Nat::from(expected),
             });

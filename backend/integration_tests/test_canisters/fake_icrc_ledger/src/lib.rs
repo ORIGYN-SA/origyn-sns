@@ -27,7 +27,7 @@ thread_local! {
     static BOOKS: RefCell<Books> = RefCell::new(Books::default());
     static CONTROLS: RefCell<Controls> = RefCell::new(Controls::default());
     /// The symbol and the decimals.
-    static INFO: RefCell<(String, u8)> = RefCell::new((String::new(), 0));
+    static INFO: RefCell<(String, u8)> = const { RefCell::new((String::new(), 0)) };
 }
 
 fn with_books<R>(f: impl FnOnce(&mut Books) -> R) -> R {
