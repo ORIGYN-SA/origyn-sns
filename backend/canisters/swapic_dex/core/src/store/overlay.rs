@@ -36,6 +36,14 @@ pub enum OverlayError {
     IdsExhausted(IdKind),
 }
 
+/// A tick this overlay wrote: its row (`None` deletes it), and whether the base had the tick
+/// when the overlay first wrote it.
+#[derive(Clone, Copy)]
+struct TickWrite {
+    info: Option<TickInfo>,
+    in_base: bool,
+}
+
 /// A scratch copy of the state. Reads see the overlay's own writes first, then the base
 /// store; writes stay in the overlay until `into_changes`.
 ///
@@ -47,7 +55,10 @@ pub struct Overlay<'a, S: Store> {
     counters: Option<IdCounters>,
     tokens: BTreeMap<TokenId, TokenInfo>,
     pools: BTreeMap<PoolId, PoolState>,
-    ticks: BTreeMap<(PoolId, i32), Option<TickInfo>>,
+    ticks: BTreeMap<(PoolId, i32), TickWrite>,
+    /// The written ticks that exist here and not in the base (`true`), or in the base and not
+    /// here (`false`): the bitmap bits this overlay flips. Crossing a tick flips none.
+    flips: BTreeMap<(PoolId, i32), bool>,
     positions: BTreeMap<PositionId, Option<PositionState>>,
     balances: BTreeMap<(Account, TokenId), u128>,
     protocol_fees: BTreeMap<TokenId, u128>,
@@ -63,6 +74,7 @@ impl<'a, S: Store> Overlay<'a, S> {
             tokens: BTreeMap::new(),
             pools: BTreeMap::new(),
             ticks: BTreeMap::new(),
+            flips: BTreeMap::new(),
             positions: BTreeMap::new(),
             balances: BTreeMap::new(),
             protocol_fees: BTreeMap::new(),
@@ -84,7 +96,18 @@ impl<'a, S: Store> Overlay<'a, S> {
 
     /// `None` deletes the tick. The bitmap follows when the overlay's rows are applied.
     pub fn set_tick(&mut self, pool: PoolId, tick: i32, info: Option<TickInfo>) {
-        self.ticks.insert((pool, tick), info);
+        // The base is read at the first write only: it cannot change while an overlay lives
+        // (an overlay is never held across an await), so later writes keep that answer.
+        let in_base = match self.ticks.get(&(pool, tick)) {
+            Some(write) => write.in_base,
+            None => self.base.tick(pool, tick).is_some(),
+        };
+        self.ticks.insert((pool, tick), TickWrite { info, in_base });
+        if info.is_some() == in_base {
+            self.flips.remove(&(pool, tick));
+        } else {
+            self.flips.insert((pool, tick), info.is_some());
+        }
     }
 
     /// `None` deletes the position.
@@ -211,8 +234,8 @@ impl<'a, S: Store> Overlay<'a, S> {
             ticks: self
                 .ticks
                 .into_iter()
-                .filter(|((pool, tick), info)| base.tick(*pool, *tick) != *info)
-                .map(|((pool, tick), info)| (pool, tick, info))
+                .filter(|((pool, tick), write)| base.tick(*pool, *tick) != write.info)
+                .map(|((pool, tick), write)| (pool, tick, write.info))
                 .collect(),
             positions: self
                 .positions
@@ -287,22 +310,31 @@ impl<S: Store> Store for Overlay<'_, S> {
 
     fn tick(&self, pool: PoolId, tick: i32) -> Option<TickInfo> {
         match self.ticks.get(&(pool, tick)) {
-            Some(info) => *info,
+            Some(write) => write.info,
             None => self.base.tick(pool, tick),
         }
     }
 
-    /// The base word with the bits of ticks this overlay created or deleted flipped.
+    /// The base word with the bits of ticks this overlay created or deleted flipped. It reads
+    /// no base tick row, so a swap step costs the same however many ticks the swap crossed.
     fn bitmap_word(&self, pool: PoolId, word: i16) -> U256 {
         let base_word = self.base.bitmap_word(pool, word);
+        // With no flipped tick in the pool the base word is the answer: no pool row is read.
+        if self
+            .flips
+            .range((pool, i32::MIN)..=(pool, i32::MAX))
+            .next()
+            .is_none()
+        {
+            return base_word;
+        }
         let Some(spacing) = self.pool(pool).map(|state| state.tick_spacing) else {
             return base_word;
         };
         let (low, high) = word_tick_range(word, spacing);
-        self.ticks
+        self.flips
             .range((pool, low)..=(pool, high))
-            .filter(|((_, tick), info)| info.is_some() != self.base.tick(pool, *tick).is_some())
-            .filter_map(|((_, tick), info)| Some((tick_bit(*tick, spacing)?, info.is_some())))
+            .filter_map(|((_, tick), exists)| Some((tick_bit(*tick, spacing)?, *exists)))
             .fold(base_word, |mut value, ((_, bit), exists)| {
                 value.set_bit(bit, exists);
                 value

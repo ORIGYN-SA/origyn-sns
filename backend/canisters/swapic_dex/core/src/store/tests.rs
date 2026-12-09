@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use alloy_primitives::U256;
 use proptest::prelude::*;
 
@@ -1489,5 +1492,290 @@ proptest! {
             // Whatever decodes encodes to bytes that decode to the same snapshot.
             prop_assert_eq!(Snapshot::decode(&snapshot.encode()).unwrap(), snapshot);
         }
+    }
+}
+
+/// The tick spacings of the pools of `pools_of_every_spacing`.
+const SPACINGS: [i32; 4] = [1, 10, 60, 200];
+
+/// One pool for each of `SPACINGS`, with tick rows at `ticks`: a pool, an index into
+/// `TICK_INDEXES` (times the pool's spacing) and a seed.
+fn pools_of_every_spacing(ticks: &[(usize, usize, u8)]) -> MemStore {
+    let mut store = MemStore::default();
+    let changes = Changes {
+        counters: Some(IdCounters {
+            next_token_id: TokenId(5),
+            next_pool_id: PoolId(4),
+            next_position_id: PositionId(0),
+            next_transfer_id: TransferId(0),
+        }),
+        tokens: (0..5u8)
+            .map(|i| (TokenId(u32::from(i)), token_info(ledger(i + 1))))
+            .collect(),
+        pools: (0..4u32)
+            .map(|i| (PoolId(i), pool_state(i, i + 1, SPACINGS[i as usize])))
+            .collect(),
+        ticks: ticks
+            .iter()
+            .map(|(pool, index, seed)| {
+                let (pool, tick) = slot(*pool, *index);
+                (pool, tick, Some(tick_info(*seed)))
+            })
+            .collect(),
+        ..Changes::default()
+    };
+    apply(&mut store, &changes).unwrap();
+    store
+}
+
+/// The pool and tick of a pool number and an index into `TICK_INDEXES`.
+fn slot(pool: usize, index: usize) -> (PoolId, i32) {
+    (
+        PoolId(pool as u32),
+        testing::TICK_INDEXES[index] * SPACINGS[pool],
+    )
+}
+
+/// The words of every pool of `pools_of_every_spacing` and of a pool that does not exist,
+/// over every word `TICK_INDEXES` reach and one more on each side.
+fn every_word<S: Store>(store: &S) -> Vec<U256> {
+    (0..=4)
+        .chain([9])
+        .flat_map(|pool| (-4i16..=3).map(move |word| (PoolId(pool), word)))
+        .map(|(pool, word)| store.bitmap_word(pool, word))
+        .collect()
+}
+
+/// The reference: an overlay's word as the overlay computed it before it remembered which
+/// ticks the base had, reading the base row of every tick written in the word.
+fn word_from_base_tick_rows<S: Store>(
+    base: &S,
+    ov: &Overlay<'_, S>,
+    written: &BTreeMap<(PoolId, i32), Option<TickInfo>>,
+    pool: PoolId,
+    word: i16,
+) -> U256 {
+    let base_word = base.bitmap_word(pool, word);
+    let Some(spacing) = ov.pool(pool).map(|state| state.tick_spacing) else {
+        return base_word;
+    };
+    let (low, high) = word_tick_range(word, spacing);
+    written
+        .range((pool, low)..=(pool, high))
+        .filter(|((_, tick), info)| info.is_some() != base.tick(pool, *tick).is_some())
+        .filter_map(|((_, tick), info)| Some((tick_bit(*tick, spacing)?, info.is_some())))
+        .fold(base_word, |mut value, ((_, bit), exists)| {
+            value.set_bit(bit, exists);
+            value
+        })
+}
+
+/// Writes the tick at `slot` and checks every word against the reference.
+fn write_and_compare(
+    base: &MemStore,
+    ov: &mut Overlay<'_, MemStore>,
+    written: &mut BTreeMap<(PoolId, i32), Option<TickInfo>>,
+    (pool, index): (usize, usize),
+    seed: Option<u8>,
+) {
+    let (pool, tick) = slot(pool, index);
+    let info = seed.map(tick_info);
+    ov.set_tick(pool, tick, info);
+    written.insert((pool, tick), info);
+    let reference: Vec<U256> = (0..=4)
+        .chain([9])
+        .flat_map(|pool| (-4i16..=3).map(move |word| (PoolId(pool), word)))
+        .map(|(pool, word)| word_from_base_tick_rows(base, ov, written, pool, word))
+        .collect();
+    assert_eq!(
+        every_word(ov),
+        reference,
+        "after {tick} of {pool:?} set to {seed:?}"
+    );
+}
+
+/// Commits the overlay and checks that the store's bitmap is the one the overlay read, and
+/// the one the store's tick rows imply.
+fn commit_and_check(base: &MemStore, ov: Overlay<'_, MemStore>) {
+    let words = every_word(&ov);
+    let mut store = base.clone();
+    apply(&mut store, &ov.into_changes()).unwrap();
+    assert_eq!(every_word(&store), words);
+    assert_eq!(invariants::check_bitmap(&store), vec![]);
+}
+
+#[test]
+fn overlay_words_follow_ticks_deleted_and_created_again_at_word_edges() {
+    // Base ticks at -257, -256, -1, 0, 255 and 256 times each spacing.
+    let edges = [1, 2, 4, 5, 7, 8];
+    let ticks: Vec<_> = (0..4)
+        .flat_map(|pool| edges.map(|index| (pool, index, 1)))
+        .collect();
+    let base = pools_of_every_spacing(&ticks);
+    let mut ov = Overlay::new(&base);
+    let mut written = BTreeMap::new();
+    // A base tick deleted, created again and deleted; a new tick created, deleted and created
+    // again; a base tick rewritten; a tick the base lacks deleted, then created and deleted.
+    let script = [
+        (2, None),
+        (2, Some(3)),
+        (2, None),
+        (6, Some(2)),
+        (6, None),
+        (6, Some(4)),
+        (5, Some(5)),
+        (3, None),
+        (3, Some(6)),
+        (3, None),
+        (8, None),
+        (7, Some(8)),
+    ];
+    for pool in 0..4 {
+        for (index, seed) in script {
+            write_and_compare(&base, &mut ov, &mut written, (pool, index), seed);
+        }
+    }
+    commit_and_check(&base, ov);
+}
+
+/// A store that names every read it serves.
+struct Counted<'a> {
+    inner: &'a MemStore,
+    reads: RefCell<Vec<&'static str>>,
+}
+
+impl Counted<'_> {
+    fn read(&self, name: &'static str) {
+        self.reads.borrow_mut().push(name);
+    }
+
+    /// The reads since the last call.
+    fn take(&self) -> Vec<&'static str> {
+        self.reads.take()
+    }
+}
+
+impl Store for Counted<'_> {
+    fn config(&self) -> Config {
+        self.read("config");
+        self.inner.config()
+    }
+    fn counters(&self) -> IdCounters {
+        self.read("counters");
+        self.inner.counters()
+    }
+    fn token(&self, id: TokenId) -> Option<TokenInfo> {
+        self.read("token");
+        self.inner.token(id)
+    }
+    fn token_by_ledger(&self, ledger: &Principal) -> Option<TokenId> {
+        self.read("token_by_ledger");
+        self.inner.token_by_ledger(ledger)
+    }
+    fn pool(&self, id: PoolId) -> Option<PoolState> {
+        self.read("pool");
+        self.inner.pool(id)
+    }
+    fn pool_by_key(&self, key: &PoolKey) -> Option<PoolId> {
+        self.read("pool_by_key");
+        self.inner.pool_by_key(key)
+    }
+    fn tick(&self, pool: PoolId, tick: i32) -> Option<TickInfo> {
+        self.read("tick");
+        self.inner.tick(pool, tick)
+    }
+    fn bitmap_word(&self, pool: PoolId, word: i16) -> U256 {
+        self.read("bitmap_word");
+        self.inner.bitmap_word(pool, word)
+    }
+    fn position(&self, id: PositionId) -> Option<PositionState> {
+        self.read("position");
+        self.inner.position(id)
+    }
+    fn balance(&self, account: &Account, token: TokenId) -> u128 {
+        self.read("balance");
+        self.inner.balance(account, token)
+    }
+    fn protocol_fees(&self, token: TokenId) -> u128 {
+        self.read("protocol_fees");
+        self.inner.protocol_fees(token)
+    }
+    fn transfer(&self, id: TransferId) -> Option<TransferRecord> {
+        self.read("transfer");
+        self.inner.transfer(id)
+    }
+}
+
+#[test]
+fn an_overlay_word_reads_one_base_row_however_many_ticks_the_overlay_wrote() {
+    // The pool of spacing 1, with a tick row at each of the 256 ticks of word 0.
+    let mut store = pools_of_every_spacing(&[]);
+    let full = Changes {
+        ticks: (0..256)
+            .map(|tick| (PoolId(0), tick, Some(tick_info(1))))
+            .collect(),
+        ..Changes::default()
+    };
+    apply(&mut store, &full).unwrap();
+    let counted = Counted {
+        inner: &store,
+        reads: RefCell::default(),
+    };
+    let mut ov = Overlay::new(&counted);
+    for crossed in [0, 1, 10, 256] {
+        // A swap rewrites each tick it crosses; none appears or disappears.
+        for tick in 0..crossed {
+            ov.set_tick(PoolId(0), tick, Some(tick_info(7)));
+        }
+        counted.take();
+        assert_eq!(ov.bitmap_word(PoolId(0), 0), U256::MAX);
+        assert_eq!(counted.take(), ["bitmap_word"], "after {crossed} ticks");
+    }
+    // Whether the base had a tick is read at its first write only.
+    ov.set_tick(PoolId(0), 5, Some(tick_info(9)));
+    assert_eq!(counted.take(), Vec::<&str>::new());
+    ov.set_tick(PoolId(0), 300, None);
+    assert_eq!(counted.take(), ["tick"]);
+    // Ticks that disappear and appear, in a pool the overlay wrote, as adding liquidity does.
+    for tick in 0..100 {
+        ov.set_tick(PoolId(0), tick, None);
+    }
+    for tick in 256..356 {
+        ov.set_tick(PoolId(0), tick, Some(tick_info(1)));
+    }
+    let pool = ov.pool(PoolId(0)).unwrap();
+    ov.set_pool(PoolId(0), pool);
+    counted.take();
+    assert_eq!(ov.bitmap_word(PoolId(0), 0), U256::MAX << 100);
+    assert_eq!(counted.take(), ["bitmap_word"]);
+    assert_eq!(ov.bitmap_word(PoolId(0), 1), (U256::ONE << 100) - U256::ONE);
+    assert_eq!(counted.take(), ["bitmap_word"]);
+    // With the pool not written here, its row is read too, for the tick spacing: still one
+    // row, whatever the number of ticks.
+    let mut fresh = Overlay::new(&counted);
+    for tick in 0..200 {
+        fresh.set_tick(PoolId(0), tick, None);
+    }
+    counted.take();
+    assert_eq!(fresh.bitmap_word(PoolId(0), 0), U256::MAX << 200);
+    assert_eq!(counted.take(), ["bitmap_word", "pool"]);
+}
+
+proptest! {
+    #[test]
+    fn overlay_words_equal_the_words_read_from_base_tick_rows(
+        base_ticks in prop::collection::vec((0..4usize, 0..11usize, any::<u8>()), 0..24),
+        writes in prop::collection::vec(
+            ((0..4usize, 0..11usize), prop::option::of(any::<u8>())),
+            1..48,
+        ),
+    ) {
+        let base = pools_of_every_spacing(&base_ticks);
+        let mut ov = Overlay::new(&base);
+        let mut written = BTreeMap::new();
+        for (slot, seed) in writes {
+            write_and_compare(&base, &mut ov, &mut written, slot, seed);
+        }
+        commit_and_check(&base, ov);
     }
 }
