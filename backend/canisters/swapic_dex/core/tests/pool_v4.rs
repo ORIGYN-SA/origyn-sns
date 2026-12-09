@@ -278,7 +278,7 @@ fn test_get_tick_info() {
     assert_eq!(info.liquidity_net, 10_000 * E18 as i128);
     assert_ne!(info.fee_growth_outside0_x128, U256::ZERO);
     assert_eq!(info.fee_growth_outside1_x128, U256::ZERO);
-    assert_eq!(pool.gross(-60), info.liquidity_gross);
+    assert_eq!(pool.liquidity_gross(-60), info.liquidity_gross);
 }
 
 #[test]
@@ -327,19 +327,19 @@ proptest! {
         let (a, b) = (i128::try_from(liquidity_a).unwrap(), i128::try_from(liquidity_b).unwrap());
         // Each tick holds the sum of what the two positions put there.
         let mut expected = std::collections::BTreeMap::<i32, (u128, i128)>::new();
-        for (tick, gross, net) in [
+        for (tick, liquidity, net) in [
             (lower_a, liquidity_a, a),
             (upper_a, liquidity_a, -a),
             (lower_b, liquidity_b, b),
             (upper_b, liquidity_b, -b),
         ] {
             let entry = expected.entry(tick).or_default();
-            entry.0 += gross;
+            entry.0 += liquidity;
             entry.1 += net;
         }
-        for (tick, (gross, net)) in expected {
+        for (tick, (liquidity, net)) in expected {
             let info = pool.tick(tick).unwrap();
-            prop_assert_eq!((info.liquidity_gross, info.liquidity_net), (gross, net));
+            prop_assert_eq!((info.liquidity_gross, info.liquidity_net), (liquidity, net));
         }
         pool.check();
     }
@@ -425,7 +425,7 @@ fn test_add_liquidity_fails_if_not_initialized() {
     let mut pool = default_pool();
     let missing = PoolId(7);
     let result = pool.run(|ov| pool::open_position(ov, wallet(), missing, -120, 120, 1));
-    assert_eq!(result, Err(PoolError::PoolNotFound(missing)));
+    assert_eq!(result, Err(PoolError::PoolNotInitialized(missing)));
 }
 
 #[test]
@@ -495,7 +495,10 @@ fn test_remove_liquidity_some_liquidity_remains_gas() {
         pool.position(wallet(), -300, -180).unwrap().liquidity,
         E18 / 2
     );
-    assert_eq!((pool.gross(-300), pool.gross(-180)), (E18 / 2, E18 / 2));
+    assert_eq!(
+        (pool.liquidity_gross(-300), pool.liquidity_gross(-180)),
+        (E18 / 2, E18 / 2)
+    );
     pool.check();
 }
 
@@ -515,7 +518,7 @@ fn test_swap_fails_if_not_initialized() {
             &mut budget,
         )
     });
-    assert_eq!(result, Err(PoolError::PoolNotFound(missing)));
+    assert_eq!(result, Err(PoolError::PoolNotInitialized(missing)));
 }
 
 /// v4's `Swap` event of `SWAP_PARAMS` (100 token0 in, limit 1:2): the pool gets 100 and pays
@@ -702,16 +705,17 @@ proptest! {
         let mut dex = initialize_dex();
         let result = dex.create_pool(token0, token1, fee, price);
         let valid_price = price >= U256::from(MIN_SQRT_PRICE) && price < U256::from(MAX_SQRT_PRICE);
-        let expected = if token0 == token1 {
-            Some(CreatePoolFailure::SameToken)
-        } else if token0 > token1 {
-            Some(CreatePoolFailure::TokensNotSorted)
+        let expected = if token0 >= token1 {
+            Some(CreatePoolFailure::TokensOutOfOrderOrEqual {
+                token0: pool_support::ledger(token0),
+                token1: pool_support::ledger(token1),
+            })
         } else if token1 == 3 {
             Some(CreatePoolFailure::TokenNotApproved(pool_support::ledger(3)))
         } else if fee == 1_234 {
             Some(CreatePoolFailure::FeeTierNotFound(fee))
         } else if !valid_price {
-            Some(CreatePoolFailure::InvalidPrice)
+            Some(CreatePoolFailure::InvalidSqrtPrice { sqrt_price_x96: price })
         } else {
             None
         };
@@ -739,20 +743,25 @@ proptest! {
     #[test]
     fn test_initialize_reverts_with_identical_tokens(price in valid_price()) {
         let mut dex = initialize_dex();
-        prop_assert_eq!(dex.create_pool(1, 1, 3_000, price), Err(CreatePoolFailure::SameToken));
+        let (token0, token1) = (pool_support::ledger(1), pool_support::ledger(1));
+        let refused = CreatePoolFailure::TokensOutOfOrderOrEqual { token0, token1 };
+        prop_assert_eq!(dex.create_pool(1, 1, 3_000, price), Err(refused));
     }
 
     #[test]
     fn test_initialize_reverts_with_same_token_combo(price in valid_price()) {
         let mut dex = initialize_dex();
-        prop_assert_eq!(dex.create_pool(2, 1, 3_000, price), Err(CreatePoolFailure::TokensNotSorted));
+        let (token0, token1) = (pool_support::ledger(2), pool_support::ledger(1));
+        let refused = CreatePoolFailure::TokensOutOfOrderOrEqual { token0, token1 };
+        prop_assert_eq!(dex.create_pool(2, 1, 3_000, price), Err(refused));
     }
 
     #[test]
     fn test_initialize_reverts_when_pool_already_initialized(price in valid_price()) {
         let mut dex = initialize_dex();
         let id = dex.create_pool(1, 2, 3_000, price).unwrap();
-        prop_assert_eq!(dex.create_pool(1, 2, 3_000, price), Err(CreatePoolFailure::PoolExists(id)));
+        let refused = CreatePoolFailure::PoolAlreadyInitialized { pool_id: id };
+        prop_assert_eq!(dex.create_pool(1, 2, 3_000, price), Err(refused));
     }
 
     #[test]
@@ -761,7 +770,7 @@ proptest! {
         let spacing = TickSpacing::new(SPACING).unwrap();
         let result = pool::initialize(key, spacing, price, EventId(0));
         if price < U256::from(MIN_SQRT_PRICE) || price >= U256::from(MAX_SQRT_PRICE) {
-            prop_assert_eq!(result, Err(PoolError::InvalidPrice));
+            prop_assert_eq!(result, Err(PoolError::InvalidSqrtPrice { sqrt_price_x96: price }));
         } else {
             let state = result.unwrap();
             prop_assert_eq!(state.sqrt_price_x96, price);
@@ -881,7 +890,7 @@ fn test_modify_liquidity_same_ticks_with_different_salt_is_not_updated() {
         (liquidity(&pool, salted), liquidity(&pool, plain)),
         (expand(2), E18)
     );
-    assert_eq!(pool.gross(-120), expand(3));
+    assert_eq!(pool.liquidity_gross(-120), expand(3));
 }
 
 #[test]
@@ -945,15 +954,28 @@ fn expected_open(
     delta: i128,
 ) -> Result<(), PoolError> {
     if lower >= upper {
-        return Err(PoolError::InvalidTicks(InvalidTicks::NotOrdered));
-    }
-    if lower < MIN_TICK || upper > MAX_TICK {
-        return Err(PoolError::InvalidTicks(InvalidTicks::OutOfRange));
-    }
-    if lower % spacing != 0 || upper % spacing != 0 {
-        return Err(PoolError::InvalidTicks(InvalidTicks::NotAligned {
-            tick_spacing: spacing,
+        return Err(PoolError::InvalidTicks(InvalidTicks::TicksMisordered {
+            tick_lower: lower,
+            tick_upper: upper,
         }));
+    }
+    if lower < MIN_TICK {
+        return Err(PoolError::InvalidTicks(
+            InvalidTicks::TickLowerOutOfBounds { tick_lower: lower },
+        ));
+    }
+    if upper > MAX_TICK {
+        return Err(PoolError::InvalidTicks(
+            InvalidTicks::TickUpperOutOfBounds { tick_upper: upper },
+        ));
+    }
+    for tick in [lower, upper] {
+        if tick % spacing != 0 {
+            return Err(PoolError::InvalidTicks(InvalidTicks::TickMisaligned {
+                tick,
+                tick_spacing: spacing,
+            }));
+        }
     }
     if delta <= 0 {
         return Err(PoolError::ZeroLiquidity);
@@ -1016,8 +1038,10 @@ proptest! {
         let price_limit = U160::from(price_limit);
         let result = pool.swap(zero_for_one, swap_amount, Some(price_limit));
         let limit_wide = U256::from(price_limit);
+        // v4's Pool library returns zero deltas for a zero amount; its manager, as the engine,
+        // refuses it first.
         if amount == 0 {
-            prop_assert!(result.is_ok());
+            prop_assert_eq!(result, Err(PoolError::SwapAmountCannotBeZero));
             prop_assert_eq!(pool.state().sqrt_price_x96, start);
         } else if (zero_for_one && limit_wide >= start) || (!zero_for_one && limit_wide <= start) {
             prop_assert_eq!(result, Err(PoolError::PriceLimitAlreadyExceeded {

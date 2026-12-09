@@ -69,7 +69,7 @@ pub(crate) struct Rerun {
 
 /// Re-runs every engine event of `events` (the whole log, from event 0) against the state
 /// rebuilt just before it: `PoolCreated`, `Swapped`, `LiquidityAdded`, `LiquidityRemoved`,
-/// `FeesCollected`, `TransferSettled` of a pull, and `FundingRefunded`. Every other event's
+/// `FeesCollected`, `TransferSettled` of a deposit, and `FundingRefunded`. Every other event's
 /// recorded changes are applied as recorded. Errors only when the recorded changes
 /// themselves do not apply.
 pub fn rerun(events: &[Event]) -> Result<RerunReport, ReplayError> {
@@ -315,13 +315,22 @@ fn pulled(delivery: &Delivery) -> Pulled {
     }
 }
 
-/// The amount of `token` among `deliveries`.
+/// The amount of `token` that left the books in `deliveries`.
 fn delivered(deliveries: &[Delivery], token: TokenId) -> u128 {
     deliveries
         .iter()
-        .map(pulled)
-        .filter(|pulled| pulled.token == token)
-        .fold(0, |sum, pulled| sum.saturating_add(pulled.amount))
+        .map(|delivery| match *delivery {
+            Delivery::DexBalance {
+                token: sent,
+                amount,
+                ..
+            } if sent == token => amount,
+            Delivery::Wallet {
+                token: sent, gross, ..
+            } if sent == token => gross,
+            _ => 0,
+        })
+        .fold(0, u128::saturating_add)
 }
 
 /// A recorded add. A wallet add records what went back, so its desired amounts are known
@@ -375,18 +384,21 @@ fn liquidity_added<S: Store>(
         .map_err(RerunFailure::Liquidity)
 }
 
-/// The destination of a recorded payout: the wallet of a push, else the account credited.
-/// A wallet payout at or below the fee went to the owner's DEX balance, and running it again
-/// as a payout to that balance writes the same rows.
+/// The destination of a recorded remove or collect: the wallet a withdrawal went to, else
+/// the account credited. A total for a wallet at or below the fee went to the owner's DEX
+/// balance, and running it again with that balance as the destination writes the same rows.
 fn destination(deliveries: &[Delivery], owner: Account) -> Destination {
     let wallet = deliveries.iter().find_map(|delivery| match delivery {
         Delivery::Wallet { to, .. } => Some(*to),
         Delivery::DexBalance { .. } => None,
     });
-    match (wallet, deliveries.first()) {
+    let credited = deliveries.iter().find_map(|delivery| match delivery {
+        Delivery::DexBalance { account, .. } => Some(*account),
+        Delivery::Wallet { .. } => None,
+    });
+    match (wallet, credited) {
         (Some(to), _) => Destination::Wallet(to),
-        (None, Some(first)) => Destination::DexBalance(pulled(first).account),
-        (None, None) => Destination::DexBalance(owner),
+        (None, credited) => Destination::DexBalance(credited.unwrap_or(owner)),
     }
 }
 

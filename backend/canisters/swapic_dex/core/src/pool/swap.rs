@@ -2,7 +2,10 @@
 
 use alloy_primitives::{U160, U256};
 
-use super::{fee_growth_global, load_pool, reserve_in, reserve_out, sqrt_price, PoolError};
+use super::{
+    count_initialized_ticks_crossed, fee_growth_global, load_pool, reserve_in, reserve_out,
+    sqrt_price, PoolError,
+};
 use crate::math::constants::Q128;
 use crate::math::full_math::mul_div;
 use crate::math::liquidity_math::add_delta;
@@ -76,6 +79,9 @@ pub struct HopOutcome {
     pub liquidity_after: u128,
     /// Loop passes this swap took from the budget.
     pub steps: u32,
+    /// The initialized ticks between the tick before and the tick after, as QuoterV2 counts
+    /// them (`count_initialized_ticks_crossed`).
+    pub initialized_ticks_crossed: u32,
     /// Whether the whole asked amount was swapped; false when the price limit stopped it.
     pub filled: bool,
 }
@@ -106,7 +112,8 @@ struct Run {
 ///
 /// Each loop pass costs one unit of `budget`; an empty budget stops the swap with
 /// `TooManySteps`. With `protocol_divisor` N above zero, the protocol takes `floor(fee / N)`
-/// of each step's fee; the trader's amounts do not change. A zero amount changes nothing.
+/// of each step's fee; the trader's amounts do not change. A zero amount is refused with
+/// `SwapAmountCannotBeZero` before anything else, as Uniswap refuses it.
 pub fn swap<S: Store>(
     ov: &mut Overlay<'_, S>,
     pool: PoolId,
@@ -116,11 +123,15 @@ pub fn swap<S: Store>(
     protocol_divisor: u8,
     budget: &mut StepBudget,
 ) -> Result<HopOutcome, PoolError> {
-    let mut state = load_pool(ov, pool)?;
     let (exact_in, specified) = match amount {
         SwapAmount::ExactIn(amount) => (true, amount),
         SwapAmount::ExactOut(amount) => (false, amount),
     };
+    if specified == 0 {
+        return Err(PoolError::SwapAmountCannotBeZero);
+    }
+    let mut state = load_pool(ov, pool)?;
+    let tick_before = state.tick;
     let global = fee_growth_global(&state);
     let mut run = Run {
         remaining: specified,
@@ -138,9 +149,6 @@ pub fn swap<S: Store>(
         },
         steps: 0,
     };
-    if specified == 0 {
-        return Ok(run.outcome());
-    }
     let limit = price_limit(zero_for_one, run.sqrt_price, sqrt_price_limit)?;
     while run.remaining > 0 && run.sqrt_price != limit {
         if !budget.charge() {
@@ -161,11 +169,17 @@ pub fn swap<S: Store>(
         )?;
     }
     finish(ov, pool, &mut state, &run, zero_for_one)?;
-    Ok(run.outcome())
+    // A swap crosses ticks but never flips one, so the bitmap is the one the loop read.
+    let crossed =
+        count_initialized_ticks_crossed(state.tick_spacing.get(), tick_before, run.tick, |word| {
+            ov.bitmap_word(pool, word)
+        })
+        .map_err(PoolError::Bitmap)?;
+    Ok(run.outcome(crossed))
 }
 
 impl Run {
-    fn outcome(&self) -> HopOutcome {
+    fn outcome(&self, initialized_ticks_crossed: u32) -> HopOutcome {
         HopOutcome {
             amount_in: self.amount_in,
             amount_out: self.amount_out,
@@ -175,6 +189,7 @@ impl Run {
             tick_after: self.tick,
             liquidity_after: self.liquidity,
             steps: self.steps,
+            initialized_ticks_crossed,
             filled: self.remaining == 0,
         }
     }

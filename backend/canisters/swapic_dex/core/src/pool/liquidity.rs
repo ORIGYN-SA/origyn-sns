@@ -24,23 +24,33 @@ pub struct ModifyResult {
     pub fees_earned1: u128,
 }
 
-/// The range checks of a new position: ordered, inside the tick range, on the spacing.
+/// The range checks of a new position, in Uniswap v4's order: ordered, inside the tick
+/// range (lower bound first), on the spacing (lower tick first).
 pub fn check_ticks(
     tick_lower: i32,
     tick_upper: i32,
     tick_spacing: TickSpacing,
 ) -> Result<(), InvalidTicks> {
     if tick_lower >= tick_upper {
-        return Err(InvalidTicks::NotOrdered);
+        return Err(InvalidTicks::TicksMisordered {
+            tick_lower,
+            tick_upper,
+        });
     }
-    if tick_lower < MIN_TICK || tick_upper > MAX_TICK {
-        return Err(InvalidTicks::OutOfRange);
+    if tick_lower < MIN_TICK {
+        return Err(InvalidTicks::TickLowerOutOfBounds { tick_lower });
+    }
+    if tick_upper > MAX_TICK {
+        return Err(InvalidTicks::TickUpperOutOfBounds { tick_upper });
     }
     let spacing = tick_spacing.get();
-    if tick_lower.checked_rem(spacing) != Some(0) || tick_upper.checked_rem(spacing) != Some(0) {
-        return Err(InvalidTicks::NotAligned {
-            tick_spacing: spacing,
-        });
+    for tick in [tick_lower, tick_upper] {
+        if tick.checked_rem(spacing) != Some(0) {
+            return Err(InvalidTicks::TickMisaligned {
+                tick,
+                tick_spacing: spacing,
+            });
+        }
     }
     Ok(())
 }

@@ -4,11 +4,11 @@ use alloy_primitives::U256;
 use candid::Principal;
 
 use super::{
-    deadline_passed, owns, paused, paused_token, push, send_back, token, Commit, Destination,
-    Unexpected,
+    deadline_passed, owns, paused, paused_token, send_back, token, withdraw_to_wallet, Commit,
+    Destination, Unexpected,
 };
 use crate::events::{Delivery, FeesCollected, LiquidityAdded, LiquidityRemoved, Minimums, Source};
-use crate::journal::{Purpose, PushAmounts};
+use crate::journal::Purpose;
 use crate::math::liquidity_amounts::get_liquidity_for_amounts;
 use crate::math::safe_cast::to_u160;
 use crate::math::tick_math::get_sqrt_price_at_tick;
@@ -82,21 +82,39 @@ pub enum LiquidityFailure {
     TokenPaused(TokenId),
     /// Removing zero liquidity.
     AmountZero,
-    PoolNotFound(PoolId),
-    InvalidTicks(InvalidTicks),
+    PoolNotInitialized(PoolId),
+    /// `tick_lower` is not below `tick_upper`.
+    TicksMisordered {
+        tick_lower: i32,
+        tick_upper: i32,
+    },
+    /// `tick_lower` is below `MIN_TICK`.
+    TickLowerOutOfBounds {
+        tick_lower: i32,
+    },
+    /// `tick_upper` is above `MAX_TICK`.
+    TickUpperOutOfBounds {
+        tick_upper: i32,
+    },
+    /// `tick` is not a multiple of the pool's spacing.
+    TickMisaligned {
+        tick: i32,
+        tick_spacing: i32,
+    },
     /// The amounts buy no liquidity at the current price.
     ZeroLiquidity,
     /// Adding: the amounts that enter the pool. Removing: the amounts that land.
-    SlippageExceeded {
+    PriceSlippageCheck {
         amount0: u128,
         amount1: u128,
         amount0_min: u128,
         amount1_min: u128,
     },
+    /// The tick's liquidity would pass the most one tick may hold.
     TickLiquidityOverflow {
         tick: i32,
     },
-    InsufficientBalance {
+    InsufficientDexBalance {
         token: TokenId,
         balance: u128,
         required: u128,
@@ -118,9 +136,9 @@ pub enum LiquidityFailure {
 impl From<PoolError> for LiquidityFailure {
     fn from(error: PoolError) -> Self {
         match error {
-            PoolError::PoolNotFound(pool) => Self::PoolNotFound(pool),
+            PoolError::PoolNotInitialized(pool) => Self::PoolNotInitialized(pool),
             PoolError::PositionNotFound(position) => Self::PositionNotFound(position),
-            PoolError::InvalidTicks(invalid) => Self::InvalidTicks(invalid),
+            PoolError::InvalidTicks(invalid) => invalid.into(),
             PoolError::ZeroLiquidity => Self::ZeroLiquidity,
             PoolError::Tick(TickError::TickLiquidityOverflow { tick }) => {
                 Self::TickLiquidityOverflow { tick }
@@ -133,6 +151,29 @@ impl From<PoolError> for LiquidityFailure {
     }
 }
 
+impl From<InvalidTicks> for LiquidityFailure {
+    fn from(invalid: InvalidTicks) -> Self {
+        match invalid {
+            InvalidTicks::TicksMisordered {
+                tick_lower,
+                tick_upper,
+            } => Self::TicksMisordered {
+                tick_lower,
+                tick_upper,
+            },
+            InvalidTicks::TickLowerOutOfBounds { tick_lower } => {
+                Self::TickLowerOutOfBounds { tick_lower }
+            }
+            InvalidTicks::TickUpperOutOfBounds { tick_upper } => {
+                Self::TickUpperOutOfBounds { tick_upper }
+            }
+            InvalidTicks::TickMisaligned { tick, tick_spacing } => {
+                Self::TickMisaligned { tick, tick_spacing }
+            }
+        }
+    }
+}
+
 impl From<OverlayError> for LiquidityFailure {
     fn from(error: OverlayError) -> Self {
         match error {
@@ -141,7 +182,7 @@ impl From<OverlayError> for LiquidityFailure {
                 balance,
                 required,
                 ..
-            } => Self::InsufficientBalance {
+            } => Self::InsufficientDexBalance {
                 token,
                 balance,
                 required,
@@ -172,7 +213,7 @@ impl From<MathError> for LiquidityFailure {
 
 /// Opens a position: the largest liquidity both desired amounts pay for at the current price,
 /// paid from the owner's DEX balance. The position gets the next number, never reused.
-/// With a wallet source the desired amounts were pulled into that DEX balance before; the
+/// With a wallet source the desired amounts were deposited into that DEX balance before; the
 /// unused part goes back to the wallet when it is above the fee and nothing is paused, and
 /// stays in the DEX balance otherwise. Fees the position earns stay on it until collected.
 pub fn open_position<S: Store>(
@@ -240,13 +281,13 @@ fn add<S: Store>(
     let target = target(ov, request)?;
     let state = ov
         .pool(target.pool)
-        .ok_or(LiquidityFailure::PoolNotFound(target.pool))?;
+        .ok_or(LiquidityFailure::PoolNotInitialized(target.pool))?;
     if let Some(token) = paused_token(ov, &[state.token0, state.token1])? {
         return Err(LiquidityFailure::TokenPaused(token));
     }
     if target.existing.is_none() {
         pool::check_ticks(target.tick_lower, target.tick_upper, state.tick_spacing)
-            .map_err(LiquidityFailure::InvalidTicks)?;
+            .map_err(LiquidityFailure::from)?;
     }
     let liquidity = match liquidity {
         Some(liquidity) => liquidity,
@@ -255,10 +296,8 @@ fn add<S: Store>(
     if liquidity == 0 {
         return Err(LiquidityFailure::ZeroLiquidity);
     }
-    let too_much = LiquidityFailure::TickLiquidityOverflow {
-        tick: target.tick_lower,
-    };
-    let delta = i128::try_from(liquidity).map_err(|_| too_much)?;
+    // A change of liquidity is signed: liquidity past `i128::MAX` cannot enter a pool.
+    let delta = i128::try_from(liquidity).map_err(|_| LiquidityFailure::AmountTooLarge)?;
     let (position, result) = match target.existing {
         Some(id) => (id, pool::modify_liquidity(ov, id, delta)?),
         None => pool::open_position(
@@ -273,7 +312,7 @@ fn add<S: Store>(
     let amount0 = paid_in(result.amount0)?;
     let amount1 = paid_in(result.amount1)?;
     if amount0 < amounts.amount0_min || amount1 < amounts.amount1_min {
-        return Err(LiquidityFailure::SlippageExceeded {
+        return Err(LiquidityFailure::PriceSlippageCheck {
             amount0,
             amount1,
             amount0_min: amounts.amount0_min,
@@ -363,7 +402,7 @@ fn owned<S: Store>(
 }
 
 /// The largest liquidity both desired amounts pay for at the pool's price (v3-periphery's
-/// formula). Liquidity past `u128` cannot be held by one tick either.
+/// formula).
 fn liquidity_for(
     state: &PoolState,
     target: &Target,
@@ -374,20 +413,27 @@ fn liquidity_for(
     let upper = get_sqrt_price_at_tick(target.tick_upper)?;
     let amount0 = U256::from(amounts.amount0_desired);
     let amount1 = U256::from(amounts.amount1_desired);
-    let too_much = LiquidityFailure::TickLiquidityOverflow {
-        tick: target.tick_lower,
-    };
-    get_liquidity_for_amounts(price, lower, upper, amount0, amount1).map_err(|_| too_much)
+    get_liquidity_for_amounts(price, lower, upper, amount0, amount1).map_err(liquidity_math_failure)
 }
 
-/// An amount an add paid into the pool; adding never pays out.
+/// A liquidity math error as a failure. Liquidity past `u128` means the desired amounts are
+/// too large; the other errors cannot happen on a valid range, so they are unexpected.
+pub(super) fn liquidity_math_failure(error: MathError) -> LiquidityFailure {
+    match error {
+        MathError::LiquidityTooLarge => LiquidityFailure::AmountTooLarge,
+        error => error.into(),
+    }
+}
+
+/// An amount an add paid into the pool; adding never takes tokens out.
 fn paid_in(amount: i128) -> Result<u128, LiquidityFailure> {
     Ok(u128::try_from(amount).map_err(|_| MathError::CastOverflow)?)
 }
 
 /// Removes liquidity and pays the principal and every unclaimed fee to the destination: a
-/// DEX balance credit, or a wallet push when the token's total is above its fee (the wallet
-/// gets the total minus the fee); a total at or below the fee goes to the owner's DEX balance.
+/// DEX balance credit, or a withdrawal to the wallet when the token's total is above its fee
+/// (the wallet gets the total minus the fee); a total at or below the fee goes to the owner's
+/// DEX balance.
 /// The minimums count what lands per token: the whole total in a DEX balance, the total
 /// minus the fee in a wallet. A position left with no liquidity is deleted; its number is
 /// never used again.
@@ -399,7 +445,7 @@ pub fn remove_liquidity<S: Store>(
     if let Some((deadline, now)) = deadline_passed(args.deadline, commit.now) {
         return Err(LiquidityFailure::DeadlinePassed { deadline, now });
     }
-    let (held, state) = payout_checks(ov, args.caller, args.position, args.to)?;
+    let (held, state) = delivery_checks(ov, args.caller, args.position, args.to)?;
     let liquidity = match args.liquidity {
         None => held.liquidity,
         Some(0) => return Err(LiquidityFailure::AmountZero),
@@ -429,7 +475,7 @@ pub fn remove_liquidity<S: Store>(
     let plans = plan(ov, &state, args.to, held.owner, totals)?;
     let landed = [plans[0].landed(), plans[1].landed()];
     if landed[0] < args.amount0_min || landed[1] < args.amount1_min {
-        return Err(LiquidityFailure::SlippageExceeded {
+        return Err(LiquidityFailure::PriceSlippageCheck {
             amount0: landed[0],
             amount1: landed[1],
             amount0_min: args.amount0_min,
@@ -464,7 +510,7 @@ pub fn collect_fees<S: Store>(
     args: &CollectFeesArgs,
     commit: Commit,
 ) -> Result<FeesCollected, LiquidityFailure> {
-    let (held, state) = payout_checks(ov, args.caller, args.position, args.to)?;
+    let (held, state) = delivery_checks(ov, args.caller, args.position, args.to)?;
     pool::modify_liquidity(ov, args.position, 0)?;
     let (fees0, fees1) = pool::take_owed(ov, args.position)?;
     let plans = plan(ov, &state, args.to, held.owner, [fees0, fees1])?;
@@ -481,9 +527,9 @@ pub fn collect_fees<S: Store>(
     })
 }
 
-/// The checks of a payout from a position: removing is on (withdrawals too for a wallet),
-/// the caller owns the position, and neither pool token is paused.
-fn payout_checks<S: Store>(
+/// The checks before a position's tokens are delivered: removing is on (withdrawals too for
+/// a wallet), the caller owns the position, and neither pool token is paused.
+fn delivery_checks<S: Store>(
     store: &S,
     caller: Principal,
     position: PositionId,
@@ -499,7 +545,7 @@ fn payout_checks<S: Store>(
     let held = owned(store, caller, position)?;
     let state = store
         .pool(held.pool)
-        .ok_or(LiquidityFailure::PoolNotFound(held.pool))?;
+        .ok_or(LiquidityFailure::PoolNotInitialized(held.pool))?;
     if let Some(token) = paused_token(store, &[state.token0, state.token1])? {
         return Err(LiquidityFailure::TokenPaused(token));
     }
@@ -512,27 +558,35 @@ fn total(principal: u128, fees: u128) -> Result<u128, LiquidityFailure> {
         .ok_or(LiquidityFailure::AmountTooLarge)
 }
 
-/// How one token's payout lands.
+/// How one token's total lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Landing {
     Nothing,
-    Credit { account: Account, amount: u128 },
-    Push { to: Account, amounts: PushAmounts },
+    Credit {
+        account: Account,
+        amount: u128,
+    },
+    /// A withdrawal of `amount` to the wallet `to`, which gets `amount - fee`.
+    Wallet {
+        to: Account,
+        amount: u128,
+        fee: u128,
+    },
 }
 
 impl Landing {
-    /// What arrives: a credit in full, a push minus the fee.
+    /// What arrives: a credit in full, a withdrawal minus the fee.
     fn landed(&self) -> u128 {
         match self {
             Self::Nothing => 0,
             Self::Credit { amount, .. } => *amount,
-            Self::Push { amounts, .. } => amounts.gross.saturating_sub(amounts.fee),
+            Self::Wallet { amount, fee, .. } => amount.saturating_sub(*fee),
         }
     }
 }
 
-/// How each token's total lands at `to`: a wallet push when above the token's fee, the
-/// owner's DEX balance otherwise.
+/// How each token's total lands at `to`: a withdrawal to the wallet when above the token's
+/// fee, the owner's DEX balance otherwise.
 fn plan<S: Store>(
     store: &S,
     state: &PoolState,
@@ -550,9 +604,10 @@ fn plan<S: Store>(
             account,
             amount: total,
         },
-        Destination::Wallet(wallet) if total > fee => Landing::Push {
+        Destination::Wallet(wallet) if total > fee => Landing::Wallet {
             to: wallet,
-            amounts: PushAmounts { gross: total, fee },
+            amount: total,
+            fee,
         },
         Destination::Wallet(_) => Landing::Credit {
             account: owner,
@@ -562,7 +617,7 @@ fn plan<S: Store>(
     Ok([landing(totals[0], fees[0]), landing(totals[1], fees[1])])
 }
 
-/// Writes the planned landings; a push's owner is the position's owner.
+/// Writes the planned landings; a withdrawal's owner is the position's owner.
 fn deliver<S: Store>(
     ov: &mut Overlay<'_, S>,
     state: &PoolState,
@@ -582,9 +637,11 @@ fn deliver<S: Store>(
                     amount,
                 });
             }
-            Landing::Push { to, amounts } => {
+            Landing::Wallet { to, amount, fee } => {
                 let purpose = Purpose::Payout(commit.event);
-                deliveries.push(push(ov, token, to, owner, amounts, purpose, commit.now)?);
+                let delivery =
+                    withdraw_to_wallet(ov, token, to, owner, amount, fee, purpose, commit.now)?;
+                deliveries.push(delivery);
             }
         }
     }

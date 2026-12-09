@@ -21,9 +21,9 @@
 //! - Flash loans do not exist. The fee overflow scenarios donate fees the way v3's `flash`
 //!   does (fee growth += paid * 2^128 / liquidity, wrapping) and check what each position is
 //!   owed; collecting `MaxUint128` of both tokens needs reserves past `u128`.
-//! - Swaps are paid from a DEX balance, never by a callback. The underpayment tests fund the
-//!   balance with what v3's payer sends: too little or the wrong token is refused with
-//!   `InsufficientBalance`, and paying more takes only the exact input.
+//! - Swaps are paid from a DEX balance, never by a callback. The underpayment tests deposit
+//!   into the balance what v3's payer sends: too little or the wrong token is refused with
+//!   `InsufficientDexBalance`, and paying more takes only the exact input.
 
 mod pool_support;
 
@@ -87,27 +87,27 @@ fn fails_if_already_initialized() {
         .unwrap();
     assert_eq!(
         dex.create_pool(1, 2, 3_000, encode_price_sqrt(1, 1)),
-        Err(CreatePoolFailure::PoolExists(pool))
+        Err(CreatePoolFailure::PoolAlreadyInitialized { pool_id: pool })
     );
     dex.check();
 }
 
 #[test]
 fn fails_if_starting_price_is_too_low() {
-    for price in [U256::ONE, U256::from(MIN_SQRT_PRICE) - U256::ONE] {
+    for sqrt_price_x96 in [U256::ONE, U256::from(MIN_SQRT_PRICE) - U256::ONE] {
         assert_eq!(
-            Engine::try_new(3_000, 60, price).err(),
-            Some(CreatePoolFailure::InvalidPrice)
+            Engine::try_new(3_000, 60, sqrt_price_x96).err(),
+            Some(CreatePoolFailure::InvalidSqrtPrice { sqrt_price_x96 })
         );
     }
 }
 
 #[test]
 fn fails_if_starting_price_is_too_high() {
-    for price in [U256::from(MAX_SQRT_PRICE), (U256::ONE << 160) - U256::ONE] {
+    for sqrt_price_x96 in [U256::from(MAX_SQRT_PRICE), (U256::ONE << 160) - U256::ONE] {
         assert_eq!(
-            Engine::try_new(3_000, 60, price).err(),
-            Some(CreatePoolFailure::InvalidPrice)
+            Engine::try_new(3_000, 60, sqrt_price_x96).err(),
+            Some(CreatePoolFailure::InvalidSqrtPrice { sqrt_price_x96 })
         );
     }
 }
@@ -157,7 +157,7 @@ fn fails_if_not_initialized() {
     let missing = pool.pool;
     assert_eq!(
         pool.mint(wallet(), -60, 60, 1),
-        Err(PoolError::PoolNotFound(missing))
+        Err(PoolError::PoolNotInitialized(missing))
     );
 }
 
@@ -166,7 +166,10 @@ fn fails_if_tick_lower_greater_than_tick_upper() {
     let mut pool = after_initialization();
     assert_eq!(
         pool.mint(wallet(), 1, 0, 1),
-        Err(PoolError::InvalidTicks(InvalidTicks::NotOrdered))
+        Err(PoolError::InvalidTicks(InvalidTicks::TicksMisordered {
+            tick_lower: 1,
+            tick_upper: 0
+        }))
     );
 }
 
@@ -175,7 +178,11 @@ fn fails_if_tick_lower_less_than_min_tick() {
     let mut pool = after_initialization();
     assert_eq!(
         pool.mint(wallet(), -887_273, 0, 1),
-        Err(PoolError::InvalidTicks(InvalidTicks::OutOfRange))
+        Err(PoolError::InvalidTicks(
+            InvalidTicks::TickLowerOutOfBounds {
+                tick_lower: -887_273
+            }
+        ))
     );
 }
 
@@ -184,7 +191,11 @@ fn fails_if_tick_upper_greater_than_max_tick() {
     let mut pool = after_initialization();
     assert_eq!(
         pool.mint(wallet(), 0, 887_273, 1),
-        Err(PoolError::InvalidTicks(InvalidTicks::OutOfRange))
+        Err(PoolError::InvalidTicks(
+            InvalidTicks::TickUpperOutOfBounds {
+                tick_upper: 887_273
+            }
+        ))
     );
 }
 
@@ -280,30 +291,30 @@ fn adds_liquidity_to_liquidity_gross() {
     pool.mint(wallet(), -240, 0, 100).unwrap();
     assert_eq!(
         [
-            pool.gross(-240),
-            pool.gross(0),
-            pool.gross(60),
-            pool.gross(120)
+            pool.liquidity_gross(-240),
+            pool.liquidity_gross(0),
+            pool.liquidity_gross(60),
+            pool.liquidity_gross(120)
         ],
         [100, 100, 0, 0]
     );
     pool.mint(wallet(), -240, 60, 150).unwrap();
     assert_eq!(
         [
-            pool.gross(-240),
-            pool.gross(0),
-            pool.gross(60),
-            pool.gross(120)
+            pool.liquidity_gross(-240),
+            pool.liquidity_gross(0),
+            pool.liquidity_gross(60),
+            pool.liquidity_gross(120)
         ],
         [250, 100, 150, 0]
     );
     pool.mint(wallet(), 0, 120, 60).unwrap();
     assert_eq!(
         [
-            pool.gross(-240),
-            pool.gross(0),
-            pool.gross(60),
-            pool.gross(120)
+            pool.liquidity_gross(-240),
+            pool.liquidity_gross(0),
+            pool.liquidity_gross(60),
+            pool.liquidity_gross(120)
         ],
         [250, 160, 150, 60]
     );
@@ -316,7 +327,10 @@ fn removes_liquidity_from_liquidity_gross() {
     pool.mint(wallet(), -240, 0, 100).unwrap();
     pool.mint(wallet(), -240, 0, 40).unwrap();
     pool.burn(wallet(), -240, 0, 90).unwrap();
-    assert_eq!([pool.gross(-240), pool.gross(0)], [50, 50]);
+    assert_eq!(
+        [pool.liquidity_gross(-240), pool.liquidity_gross(0)],
+        [50, 50]
+    );
     pool.check();
 }
 
@@ -363,7 +377,7 @@ fn initializes_lower_tick() {
     let mut pool = after_initialization();
     pool.mint(wallet(), min_tick(60) + 60, max_tick(60) - 60, 100)
         .unwrap();
-    assert_eq!(pool.gross(min_tick(60) + 60), 100);
+    assert_eq!(pool.liquidity_gross(min_tick(60) + 60), 100);
 }
 
 #[test]
@@ -371,7 +385,7 @@ fn initializes_upper_tick() {
     let mut pool = after_initialization();
     pool.mint(wallet(), min_tick(60) + 60, max_tick(60) - 60, 100)
         .unwrap();
-    assert_eq!(pool.gross(max_tick(60) - 60), 100);
+    assert_eq!(pool.liquidity_gross(max_tick(60) - 60), 100);
 }
 
 #[test]
@@ -528,7 +542,7 @@ fn clears_only_the_lower_tick_if_upper_is_still_used() {
     pool.swap_exact0_for1(E18);
     pool.burn(wallet(), lower, upper, 1).unwrap();
     assert_eq!(pool.tick(lower), None);
-    assert_ne!(pool.gross(upper), 0);
+    assert_ne!(pool.liquidity_gross(upper), 0);
     pool.check();
 }
 
@@ -540,7 +554,7 @@ fn clears_only_the_upper_tick_if_lower_is_still_used() {
     pool.mint(wallet(), lower, upper - 60, 1).unwrap();
     pool.swap_exact0_for1(E18);
     pool.burn(wallet(), lower, upper, 1).unwrap();
-    assert_ne!(pool.gross(lower), 0);
+    assert_ne!(pool.liquidity_gross(lower), 0);
     assert_eq!(pool.tick(upper), None);
     pool.check();
 }
@@ -1056,11 +1070,14 @@ fn spacing_12() -> Engine {
 #[test]
 fn mint_can_only_be_called_for_multiples_of_12() {
     let mut pool = spacing_12();
-    let misaligned = Err(PoolError::InvalidTicks(InvalidTicks::NotAligned {
-        tick_spacing: 12,
-    }));
-    assert_eq!(pool.mint(wallet(), -6, 0, 1), misaligned);
-    assert_eq!(pool.mint(wallet(), 0, 6, 1), misaligned);
+    let misaligned = |tick| {
+        Err(PoolError::InvalidTicks(InvalidTicks::TickMisaligned {
+            tick,
+            tick_spacing: 12,
+        }))
+    };
+    assert_eq!(pool.mint(wallet(), -6, 0, 1), misaligned(-6));
+    assert_eq!(pool.mint(wallet(), 0, 6, 1), misaligned(6));
 }
 
 #[test]
@@ -1270,7 +1287,7 @@ fn pay_and_swap(
 }
 
 fn underpaid(result: Result<u128, SwapFailure>) -> bool {
-    matches!(result, Err(SwapFailure::InsufficientBalance { .. }))
+    matches!(result, Err(SwapFailure::InsufficientDexBalance { .. }))
 }
 
 #[test]
@@ -1333,11 +1350,19 @@ fn overpay_one_for_zero_and_exact_out() {
     assert!(pay_and_swap(false, false, 0, 2_000).unwrap() > 1_000);
 }
 
+/// v3 refuses a zero amount with `AS`, v4's manager with `SwapAmountCannotBeZero`; nothing
+/// changes, in either direction or mode.
 #[test]
-fn a_zero_amount_swap_changes_nothing() {
+fn a_zero_amount_swap_is_refused() {
     let mut pool = at_zero_tick(MEDIUM);
-    let before = pool.state();
-    let outcome = pool.swap(true, SwapAmount::ExactIn(0), None).unwrap();
-    assert!(outcome.filled);
-    assert_eq!(pool.state(), before);
+    let before = pool.store.clone();
+    for zero_for_one in [true, false] {
+        for amount in [SwapAmount::ExactIn(0), SwapAmount::ExactOut(0)] {
+            assert_eq!(
+                pool.swap(zero_for_one, amount, None),
+                Err(PoolError::SwapAmountCannotBeZero)
+            );
+        }
+    }
+    assert!(pool.store == before);
 }

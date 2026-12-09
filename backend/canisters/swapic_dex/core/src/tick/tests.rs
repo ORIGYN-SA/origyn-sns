@@ -10,7 +10,7 @@
 //! - `..._for_max_tick_spacing` (v4 6076470837873901133274546561281575204)
 //! - `..._for2302` (v4 440780268032303709149448973357212709)
 //!
-//! v3 refuses removals that leave the gross liquidity above the maximum; v4 and this code
+//! v3 refuses removals that leave `liquidity_gross` above the maximum; v4 and this code
 //! check the maximum only when adding, so a position can always leave.
 
 use std::collections::BTreeMap;
@@ -33,17 +33,17 @@ fn growth(token0: u64, token1: u64) -> FeeGrowth {
     }
 }
 
-fn row(outside0: U256, outside1: U256, gross: u128, net: i128) -> TickInfo {
+fn row(outside0: U256, outside1: U256, liquidity_gross: u128, liquidity_net: i128) -> TickInfo {
     TickInfo {
-        liquidity_gross: gross,
-        liquidity_net: net,
+        liquidity_gross,
+        liquidity_net,
         fee_growth_outside0_x128: outside0,
         fee_growth_outside1_x128: outside1,
     }
 }
 
 /// Tick rows by index, like the `ticks` mapping of Uniswap's test contracts. It keeps every
-/// row `update` returns, even at zero gross liquidity, as the Solidity mapping does.
+/// row `update` returns, even at a zero `liquidity_gross`, as the Solidity mapping does.
 #[derive(Default)]
 struct Ticks(BTreeMap<i32, TickInfo>);
 
@@ -443,7 +443,7 @@ fn test_tick_get_fee_growth_inside_works_correctly_with_overflow_on_inside_tick(
     assert_eq!(ticks.inside(-2, 2, 0, growth(15, 15)), growth(16, 13));
 }
 
-/// v4's `update` helper returns the flip and the gross liquidity after.
+/// v4's `update` helper returns the flip and `liquidity_gross` after.
 fn update_v4(ticks: &mut Ticks, tick: i32, current: i32, delta: i128) -> (bool, u128) {
     let flipped = ticks
         .update(tick, current, delta, 0, 0, false, u128::MAX)
@@ -597,20 +597,21 @@ proptest! {
 
     #[test]
     fn test_tick_update_fuzz(
-        gross in any::<u128>(),
+        liquidity_gross in any::<u128>(),
         net in any::<i128>(),
         delta in any::<i128>(),
         upper in any::<bool>(),
     ) {
         let mut ticks = Ticks::default();
-        ticks.0.insert(2, row(U256::ZERO, U256::ZERO, gross, net));
+        ticks.0.insert(2, row(U256::ZERO, U256::ZERO, liquidity_gross, net));
         let result = ticks.update(2, 1, delta, 0, 0, upper, u128::MAX);
-        let gross_after = add_delta(gross, delta);
+        let liquidity_gross_after = add_delta(liquidity_gross, delta);
         let net_after = if upper { net.checked_sub(delta) } else { net.checked_add(delta) };
-        match (gross_after, net_after) {
-            (Ok(gross_after), Some(net_after)) => {
-                prop_assert_eq!(result, Ok((gross_after == 0) != (gross == 0)));
-                prop_assert_eq!(ticks.get(2).liquidity_gross, gross_after);
+        match (liquidity_gross_after, net_after) {
+            (Ok(liquidity_gross_after), Some(net_after)) => {
+                let flipped = (liquidity_gross_after == 0) != (liquidity_gross == 0);
+                prop_assert_eq!(result, Ok(flipped));
+                prop_assert_eq!(ticks.get(2).liquidity_gross, liquidity_gross_after);
                 prop_assert_eq!(ticks.get(2).liquidity_net, net_after);
             }
             (Err(error), _) => {
@@ -759,12 +760,12 @@ impl EchidnaState {
             return;
         };
         for (tick, flipped) in [(lower, flipped_lower), (upper, flipped_upper)] {
-            let gross = self.ticks.get(tick).liquidity_gross;
+            let liquidity_gross = self.ticks.get(tick).liquidity_gross;
             if flipped && delta < 0 {
-                assert_eq!(gross, 0);
+                assert_eq!(liquidity_gross, 0);
                 self.ticks.0.remove(&tick);
             } else if flipped {
-                assert!(gross > 0);
+                assert!(liquidity_gross > 0);
             }
         }
         self.total_liquidity += delta;

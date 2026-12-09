@@ -390,18 +390,20 @@ fn a_position_must_hold_liquidity() {
     );
 }
 
-/// A position of a pool that is not stored is left to `check`, which reports it.
+/// A position of a pool that is not stored is reported by both checks, and only that: it
+/// cannot be valued without its pool.
 #[test]
-fn a_position_without_its_pool_is_left_to_check() {
+fn a_position_must_have_its_pool() {
     let (mut store, _, [around, _]) = engine_pool();
     let mut row = store.position(around).unwrap();
     row.pool = PoolId(7);
     store.write_position(PositionId(9), Some(row));
-    assert_eq!(check_pools(&store), Vec::new());
-    assert!(check(&store).contains(&Violation::PositionWithoutPool {
+    let missing = Violation::PositionWithoutPool {
         position: PositionId(9),
-        pool: PoolId(7)
-    }));
+        pool: PoolId(7),
+    };
+    assert_eq!(check_pools(&store), vec![missing]);
+    assert!(check(&store).contains(&missing));
 }
 
 #[test]

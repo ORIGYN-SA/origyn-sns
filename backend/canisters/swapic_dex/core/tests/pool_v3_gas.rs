@@ -215,7 +215,7 @@ fn new_position_mint_first_in_range() {
     each_range(|pool, (lower, upper)| {
         let paid = pool.mint(wallet(), lower, upper, E18).unwrap();
         check_sides((lower, upper), paid);
-        assert_eq!(pool.gross(lower), E18);
+        assert_eq!(pool.liquidity_gross(lower), E18);
     });
 }
 
@@ -241,8 +241,8 @@ fn second_position_in_same_range() {
             pool.id(wallet(), lower, upper),
             pool.id(other(), lower, upper)
         );
-        assert_eq!(pool.gross(lower), expand(2));
-        assert_eq!(pool.gross(upper), expand(2));
+        assert_eq!(pool.liquidity_gross(lower), expand(2));
+        assert_eq!(pool.liquidity_gross(upper), expand(2));
     });
 }
 
@@ -271,7 +271,7 @@ fn partial_position_burn() {
         let (out0, out1) = pool.burn(wallet(), lower, upper, E18 / 2).unwrap();
         assert!(out0 * 2 <= paid.0 && paid.0 <= out0 * 2 + 2);
         assert!(out1 * 2 <= paid.1 && paid.1 <= out1 * 2 + 2);
-        assert_eq!(pool.gross(lower), E18 / 2);
+        assert_eq!(pool.liquidity_gross(lower), E18 / 2);
     });
 }
 
@@ -281,7 +281,10 @@ fn entire_position_burn_but_other_positions_are_using_the_ticks() {
         pool.mint(wallet(), lower, upper, E18).unwrap();
         pool.mint(other(), lower, upper, E18).unwrap();
         pool.burn(wallet(), lower, upper, E18).unwrap();
-        assert_eq!((pool.gross(lower), pool.gross(upper)), (E18, E18));
+        assert_eq!(
+            (pool.liquidity_gross(lower), pool.liquidity_gross(upper)),
+            (E18, E18)
+        );
     });
 }
 

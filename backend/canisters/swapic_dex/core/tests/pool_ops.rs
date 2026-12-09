@@ -1,5 +1,5 @@
 //! The operations the canister's trading flows call, driven through the event log: creating
-//! pools, the liquidity calls, swaps and quotes, crediting pulls and refunds. Where a
+//! pools, the liquidity calls, swaps and quotes, crediting deposits and refunds. Where a
 //! Uniswap periphery or factory test checks the same rule, the test carries its name and
 //! values (v3-periphery's `SwapRouter`, `Quoter` and `NonfungiblePositionManager` fixtures,
 //! v3-core's `UniswapV3Factory` and its test router's multi-swap).
@@ -27,7 +27,7 @@ use swapic_dex_core::ops::{
     LiquidityAmounts, LiquidityFailure, OpenPositionArgs, PoolKeyFailure, Pulled,
     RemoveLiquidityArgs, SwapArgs, SwapFailure, Unexpected,
 };
-use swapic_dex_core::pool::{self, HopOutcome, InvalidTicks, StepBudget, SwapAmount};
+use swapic_dex_core::pool::{self, HopOutcome, StepBudget, SwapAmount};
 use swapic_dex_core::replay::{self, RerunFailure};
 use swapic_dex_core::route::RouteRequest;
 use swapic_dex_core::store::{Changes, Overlay, OverlayError, Store};
@@ -152,7 +152,7 @@ fn single_pool_exact_input(first: u8, second: u8) {
     let request = exact_input(first, &[(second, MEDIUM)]);
     assert_eq!(
         refused_swap(&mut dex, &request, balance_swap(trader, 3, 2)),
-        SwapFailure::SlippageExceeded {
+        SwapFailure::TooLittleReceived {
             amount_out: 1,
             amount_out_minimum: 2
         }
@@ -178,7 +178,7 @@ fn multi_pool_exact_input(first: u8, hops: &[(u8, u32)], last: usize) {
     let request = exact_input(first, hops);
     assert!(matches!(
         refused_swap(&mut dex, &request, balance_swap(trader, 5, 2)),
-        SwapFailure::SlippageExceeded { amount_out: 1, .. }
+        SwapFailure::TooLittleReceived { amount_out: 1, .. }
     ));
     let before = balances(&dex, trader);
     dex.swap(&request, balance_swap(trader, 5, 1)).unwrap();
@@ -236,7 +236,7 @@ fn single_pool_exact_output(first: u8, second: u8) {
     let request = exact_output(&[(first, MEDIUM)], second);
     assert_eq!(
         refused_swap(&mut dex, &request, balance_swap(trader, 1, 2)),
-        SwapFailure::InputAboveMaximum {
+        SwapFailure::TooMuchRequested {
             amount_in: 3,
             amount_in_maximum: 2
         }
@@ -262,7 +262,7 @@ fn multi_pool_exact_output(first: u8, hops: &[(u8, u32)], last: u8) {
     let request = exact_output(hops, last);
     assert!(matches!(
         refused_swap(&mut dex, &request, balance_swap(trader, 1, 4)),
-        SwapFailure::InputAboveMaximum { amount_in: 5, .. }
+        SwapFailure::TooMuchRequested { amount_in: 5, .. }
     ));
     let before = balances(&dex, trader);
     dex.swap(&request, balance_swap(trader, 1, 5)).unwrap();
@@ -469,7 +469,7 @@ fn swap_refusals_write_nothing() {
     );
     assert_eq!(
         refused_swap(&mut dex, &request, balance_swap(account(7), 3, 0)),
-        SwapFailure::InsufficientBalance {
+        SwapFailure::InsufficientDexBalance {
             token: dex.token(1),
             balance: 0,
             required: 3
@@ -498,15 +498,15 @@ fn swap_refusals_write_nothing() {
         refused_swap(&mut dex, &request, balance_swap(whale, huge, 0)),
         SwapFailure::NotEnoughLiquidity { pool: PoolId(0) }
     );
-    // A wallet payout must be larger than the output token's fee.
+    // An output to a wallet must be larger than the output token's fee.
     let to_wallet = SwapArgs {
         to: Destination::Wallet(trader),
         ..balance_swap(trader, 3, 0)
     };
     assert_eq!(
         refused_swap(&mut dex, &request, to_wallet),
-        SwapFailure::PayoutBelowFee {
-            amount: 1,
+        SwapFailure::AmountOutBelowFee {
+            amount_out: 1,
             fee: TOKEN_FEE
         }
     );
@@ -555,10 +555,56 @@ fn swap_refusals_write_nothing() {
     dex.check();
 }
 
-/// With every transfer id used, no payout to a wallet can be recorded: the swap is refused
-/// as unexpected and writes nothing.
+/// A band of initialized ticks costs a loop pass per tick. A swap across the whole band runs
+/// out of steps and writes nothing; the same move in smaller swaps goes through, to the price
+/// a quote (with its larger budget) gives for the whole move.
 #[test]
-fn payouts_refuse_when_transfer_ids_run_out() {
+fn a_band_of_ticks_takes_a_large_swap_only_in_parts() {
+    let mut dex = Dex::new(&[(LOW, 10)], 2);
+    let (lp, trader) = (other(), wallet());
+    for index in 1..=2 {
+        let token = dex.token(index);
+        dex.deposit(lp, token, E18);
+        dex.deposit(trader, token, E18);
+    }
+    let pool = dex.create_pool(1, 2, LOW, price_1_1()).unwrap();
+    // Forty positions one spacing wide from the price up: ticks 0 to 400 initialized.
+    for band in 0..40 {
+        let range = (band * 10, band * 10 + 10);
+        dex.open(
+            lp,
+            pool,
+            range,
+            desired(1_000_000, 1_000_000),
+            Source::DexBalance,
+        )
+        .unwrap();
+    }
+    dex.set_config(|config| config.limits.max_swap_steps = 20);
+    let request = exact_input(2, &[(1, LOW)]);
+    let whole = 30_000_000;
+    let quote = dex.quote(&request, whole).unwrap();
+    assert!(quote.hops[0].steps > 20);
+    assert!(quote.hops[0].initialized_ticks_crossed >= 25);
+    assert_eq!(
+        refused_swap(&mut dex, &request, balance_swap(trader, whole, 0)),
+        SwapFailure::TooManySteps { limit: 20 }
+    );
+    for _ in 0..4 {
+        let part = dex
+            .swap(&request, balance_swap(trader, whole / 4, 0))
+            .unwrap();
+        assert!(part.hops[0].steps <= 20);
+    }
+    let tick = dex.pool(pool).tick;
+    assert!(tick.abs_diff(quote.hops[0].tick_after) <= 1, "{tick}");
+    dex.check();
+}
+
+/// With every transfer id used, no withdrawal to a wallet can be recorded: the swap is
+/// refused as unexpected and writes nothing.
+#[test]
+fn wallet_outputs_refuse_when_transfer_ids_run_out() {
     let (mut dex, trader) = router();
     let mut counters = dex.live.counters();
     counters.next_transfer_id = TransferId(u64::MAX);
@@ -576,7 +622,7 @@ fn payouts_refuse_when_transfer_ids_run_out() {
     };
     let request = exact_input(1, &[(2, MEDIUM)]);
     assert_eq!(refused_swap(&mut dex, &request, to_wallet), unexpected);
-    // The leftover of a wallet-funded exact output goes back by a push too.
+    // The leftover of an exact output paid from the wallet goes back by a withdrawal too.
     let from_wallet = SwapArgs {
         source: Source::Wallet,
         ..balance_swap(trader, 100, 1_000)
@@ -586,10 +632,10 @@ fn payouts_refuse_when_transfer_ids_run_out() {
     dex.check();
 }
 
-/// A wallet delivery is a push whose gross pays the fee on top; the minimum and the payload
-/// count what lands. An exact output to a wallet produces the amount plus the fee.
+/// A wallet delivery is a withdrawal whose amount pays the fee on top; the minimum and the
+/// payload count what lands. An exact output to a wallet produces the amount plus the fee.
 #[test]
-fn swap_to_a_wallet_pushes_the_output() {
+fn swap_to_a_wallet_withdraws_the_output() {
     let (mut dex, trader) = router();
     let to_other = SwapArgs {
         to: Destination::Wallet(account(5)),
@@ -599,7 +645,7 @@ fn swap_to_a_wallet_pushes_the_output() {
     let Delivery::Wallet {
         transfer,
         to,
-        gross,
+        gross: amount,
         fee,
         ..
     } = swapped.delivery
@@ -607,8 +653,8 @@ fn swap_to_a_wallet_pushes_the_output() {
         panic!("a wallet delivery");
     };
     assert_eq!((to, fee), (account(5), TOKEN_FEE));
-    assert_eq!(swapped.amount_out, gross - TOKEN_FEE);
-    assert_eq!(dex.live.transfer(transfer).unwrap().gross, gross);
+    assert_eq!(swapped.amount_out, amount - TOKEN_FEE);
+    assert_eq!(dex.live.transfer(transfer).unwrap().gross, amount);
     let exact = SwapArgs {
         to: Destination::Wallet(trader),
         ..balance_swap(trader, 100, u128::MAX)
@@ -622,7 +668,7 @@ fn swap_to_a_wallet_pushes_the_output() {
     dex.check();
 }
 
-/// An exact output funded from the wallet sends the unused input back when it is above the
+/// An exact output paid from the wallet sends the unused input back when it is above the
 /// fee, and keeps it in the DEX balance at or below the fee or while withdrawals are paused.
 #[test]
 fn exact_output_leftover_goes_back_to_the_wallet() {
@@ -638,7 +684,7 @@ fn exact_output_leftover_goes_back_to_the_wallet() {
     let unused = 1_000 - swapped.amount_in;
     assert!(matches!(
         swapped.leftover,
-        Some(Delivery::Wallet { gross, token, .. }) if gross == unused && token == token1
+        Some(Delivery::Wallet { gross: sent, token, .. }) if sent == unused && token == token1
     ));
     let exact = from_wallet(needed(&dex));
     assert_eq!(dex.swap(&request, exact).unwrap().leftover, None);
@@ -709,26 +755,28 @@ fn create_pool_succeeds_for_high_fee_pool() {
 #[test]
 fn create_pool_refuses_tokens_passed_in_reverse() {
     let mut dex = Dex::new(&tiers(), 2);
+    let (token0, token1) = (ledger(2), ledger(1));
     assert_eq!(
         dex.create_pool(2, 1, MEDIUM, price_1_1()),
-        Err(CreatePoolFailure::TokensNotSorted)
+        Err(CreatePoolFailure::TokensOutOfOrderOrEqual { token0, token1 })
     );
     assert_eq!(
-        ops::pool_for_key(&dex.live, ledger(2), ledger(1), MEDIUM),
-        Err(PoolKeyFailure::TokensNotSorted)
+        ops::pool_for_key(&dex.live, token0, token1, MEDIUM),
+        Err(PoolKeyFailure::TokensOutOfOrderOrEqual { token0, token1 })
     );
 }
 
 #[test]
 fn create_pool_fails_if_token_a_equals_token_b() {
     let mut dex = Dex::new(&tiers(), 2);
+    let (token0, token1) = (ledger(1), ledger(1));
     assert_eq!(
         dex.create_pool(1, 1, MEDIUM, price_1_1()),
-        Err(CreatePoolFailure::SameToken)
+        Err(CreatePoolFailure::TokensOutOfOrderOrEqual { token0, token1 })
     );
     assert_eq!(
-        ops::pool_for_key(&dex.live, ledger(1), ledger(1), MEDIUM),
-        Err(PoolKeyFailure::SameToken)
+        ops::pool_for_key(&dex.live, token0, token1, MEDIUM),
+        Err(PoolKeyFailure::TokensOutOfOrderOrEqual { token0, token1 })
     );
 }
 
@@ -759,11 +807,11 @@ fn create_pool_fails_if_fee_amount_is_not_enabled() {
     );
     assert_eq!(
         ops::pool_for_key(&dex.live, ledger(1), ledger(2), 250),
-        Err(PoolKeyFailure::PoolNotFound)
+        Err(PoolKeyFailure::PoolNotInitialized)
     );
     assert_eq!(
         ops::pool_for_key(&dex.live, ledger(1), ledger(2), MEDIUM),
-        Err(PoolKeyFailure::PoolNotFound)
+        Err(PoolKeyFailure::PoolNotInitialized)
     );
 }
 
@@ -790,7 +838,7 @@ fn create_and_initialize_pool_refuses_an_existing_pool() {
     let id = created(&mut dex, MEDIUM);
     assert_eq!(
         dex.create_pool(1, 2, MEDIUM, encode_price_sqrt(2, 1)),
-        Err(CreatePoolFailure::PoolExists(id))
+        Err(CreatePoolFailure::PoolAlreadyInitialized { pool_id: id })
     );
     let other_tier = created(&mut dex, LOW);
     assert_ne!(other_tier, id);
@@ -800,10 +848,10 @@ fn create_and_initialize_pool_refuses_an_existing_pool() {
 fn create_pool_refuses_a_price_out_of_range() {
     let mut dex = Dex::new(&tiers(), 2);
     let below_min = U256::from(4_295_128_738u64);
-    for price in [U256::ZERO, below_min, U256::from(U160::MAX)] {
+    for sqrt_price_x96 in [U256::ZERO, below_min, U256::from(U160::MAX)] {
         assert_eq!(
-            dex.create_pool(1, 2, MEDIUM, price),
-            Err(CreatePoolFailure::InvalidPrice)
+            dex.create_pool(1, 2, MEDIUM, sqrt_price_x96),
+            Err(CreatePoolFailure::InvalidSqrtPrice { sqrt_price_x96 })
         );
     }
 }
@@ -914,18 +962,18 @@ fn mint_fails_if_pool_does_not_exist() {
             desired(100, 100),
             Source::DexBalance
         ),
-        Err(LiquidityFailure::PoolNotFound(missing))
+        Err(LiquidityFailure::PoolNotInitialized(missing))
     );
 }
 
-/// v3 fails when the manager cannot pull the tokens; here the DEX balance must hold them.
+/// v3 fails when the manager cannot take the tokens; here the DEX balance must hold them.
 #[test]
 fn mint_fails_if_cannot_transfer() {
     let (mut dex, pool, _) = liquidity_fixture();
     let poor = account(8);
     assert_eq!(
         dex.open(poor, pool, full(), desired(10, 10), Source::DexBalance),
-        Err(LiquidityFailure::InsufficientBalance {
+        Err(LiquidityFailure::InsufficientDexBalance {
             token: dex.token(1),
             balance: 0,
             required: 10
@@ -1164,7 +1212,7 @@ fn collect_transfers_tokens_owed_from_burn() {
 }
 
 /// The fees of 100,000 swaps paying in each token of `inputs` (indexes from 1), collected
-/// to the owner's wallet: the tokens pushed.
+/// to the owner's wallet: the tokens withdrawn.
 fn collect_after(inputs: &[u8]) -> Vec<TokenId> {
     let (mut dex, pool, owner) = liquidity_fixture();
     let opened = open_full(&mut dex, pool, owner, 1_000_000);
@@ -1182,8 +1230,10 @@ fn collect_after(inputs: &[u8]) -> Vec<TokenId> {
         .deliveries
         .iter()
         .map(|delivery| match delivery {
-            Delivery::Wallet { token, gross, .. } if *gross > TOKEN_FEE => *token,
-            other => panic!("not a push: {other:?}"),
+            Delivery::Wallet {
+                token, gross: sent, ..
+            } if *sent > TOKEN_FEE => *token,
+            other => panic!("not a withdrawal: {other:?}"),
         })
         .collect()
 }
@@ -1260,15 +1310,15 @@ fn ten_k_of_token0_fees_collect_actually_collected() {
         let [Delivery::Wallet {
             to,
             token,
-            gross,
+            gross: amount,
             fee,
             ..
         }] = collected.deliveries[..]
         else {
-            panic!("one push");
+            panic!("one withdrawal");
         };
         assert_eq!(
-            (to, token, gross, fee),
+            (to, token, amount, fee),
             (owner, dex.token(1), expected, TOKEN_FEE)
         );
     }
@@ -1301,35 +1351,64 @@ fn liquidity_refusals_write_nothing() {
         now,
     };
     assert_eq!(open_args(&mut dex, late), Err(deadline.clone()));
+    let misaligned = |tick| LiquidityFailure::TickMisaligned {
+        tick,
+        tick_spacing: 60,
+    };
     let refusals = [
-        ((60, 0), InvalidTicks::NotOrdered),
-        ((-887_280, 60), InvalidTicks::OutOfRange),
-        ((-59, 60), InvalidTicks::NotAligned { tick_spacing: 60 }),
+        (
+            (60, 0),
+            LiquidityFailure::TicksMisordered {
+                tick_lower: 60,
+                tick_upper: 0,
+            },
+        ),
+        (
+            (-887_280, 887_280),
+            LiquidityFailure::TickLowerOutOfBounds {
+                tick_lower: -887_280,
+            },
+        ),
+        (
+            (-60, 887_280),
+            LiquidityFailure::TickUpperOutOfBounds {
+                tick_upper: 887_280,
+            },
+        ),
+        ((-59, 61), misaligned(-59)),
+        ((-60, 61), misaligned(61)),
     ];
-    for (range, invalid) in refusals {
+    for (range, failure) in refusals {
         assert_eq!(
             open_args(&mut dex, open(range, desired(10, 10))),
-            Err(LiquidityFailure::InvalidTicks(invalid))
+            Err(failure)
         );
     }
     assert_eq!(
         open_args(&mut dex, open(full(), desired(0, 0))),
         Err(LiquidityFailure::ZeroLiquidity)
     );
-    // Liquidity past u128, then liquidity past the most one tick may hold.
-    for amount in [u128::MAX, 10u128.pow(35)] {
+    // Liquidity past u128, then liquidity past i128 (a change of liquidity is signed): both
+    // amounts too large. Then liquidity past the most one tick may hold.
+    let above_i128 = (1u128 << 127) + (1u128 << 126);
+    for amount in [u128::MAX, above_i128] {
         assert_eq!(
             open_args(&mut dex, open(full(), desired(amount, amount))),
-            Err(LiquidityFailure::TickLiquidityOverflow { tick: min_tick(60) })
+            Err(LiquidityFailure::AmountTooLarge)
         );
     }
+    let amount = 10u128.pow(35);
+    assert_eq!(
+        open_args(&mut dex, open(full(), desired(amount, amount))),
+        Err(LiquidityFailure::TickLiquidityOverflow { tick: min_tick(60) })
+    );
     let tight = LiquidityAmounts {
         amount0_min: 11,
         ..desired(10, 10)
     };
     assert_eq!(
         open_args(&mut dex, open(full(), tight)),
-        Err(LiquidityFailure::SlippageExceeded {
+        Err(LiquidityFailure::PriceSlippageCheck {
             amount0: 10,
             amount1: 10,
             amount0_min: 11,
@@ -1395,14 +1474,14 @@ fn liquidity_refusals_write_nothing() {
     dex.check();
 }
 
-/// A wallet-funded open or add uses what the liquidity needs and sends the rest back above
-/// the fee; at or below the fee the rest stays in the DEX balance.
+/// An open or add paid from the wallet uses what the liquidity needs and sends the rest back
+/// above the fee; at or below the fee the rest stays in the DEX balance.
 #[test]
-fn wallet_funded_liquidity_returns_the_unused_amounts() {
+fn wallet_paid_liquidity_returns_the_unused_amounts() {
     let (mut dex, pool, owner) = liquidity_fixture();
     let (token1, token2) = (dex.token(1), dex.token(2));
-    let funding = FundingOf::OpenPosition { pool };
-    dex.fund(owner, &[(token1, 1_000), (token2, 1_000)], funding);
+    let call = FundingOf::OpenPosition { pool };
+    dex.deposit_for_call(owner, &[(token1, 1_000), (token2, 1_000)], call);
     // Above the price the range takes only token0: all of token1 goes back.
     let opened = dex
         .open(
@@ -1418,10 +1497,10 @@ fn wallet_funded_liquidity_returns_the_unused_amounts() {
         matches!(delivery, Delivery::Wallet { token, gross: 1_000, .. } if *token == token2)
     });
     assert!(sent_back);
-    let funding = FundingOf::AddLiquidity {
+    let call = FundingOf::AddLiquidity {
         position: opened.position,
     };
-    dex.fund(owner, &[(token1, 1_000), (token2, 5)], funding);
+    dex.deposit_for_call(owner, &[(token1, 1_000), (token2, 5)], call);
     let added = dex
         .add(owner, opened.position, desired(1_000, 5), Source::Wallet)
         .unwrap();
@@ -1503,7 +1582,7 @@ fn remove_minimum_counts_the_wallet_fee() {
     let to_wallet = Destination::Wallet(owner);
     assert_eq!(
         remove_with(&mut dex, position, owner, minimums, to_wallet),
-        Err(LiquidityFailure::SlippageExceeded {
+        Err(LiquidityFailure::PriceSlippageCheck {
             amount0: total0 - TOKEN_FEE,
             amount1: total1 - TOKEN_FEE,
             amount0_min: total0,
@@ -1523,7 +1602,7 @@ fn remove_minimum_counts_earned_fees() {
     let to = Destination::DexBalance(owner);
     assert_eq!(
         remove_with(&mut dex, position, owner, (landed0 + 1, 0), to),
-        Err(LiquidityFailure::SlippageExceeded {
+        Err(LiquidityFailure::PriceSlippageCheck {
             amount0: landed0,
             amount1: dry.amount1 + dry.fees1,
             amount0_min: landed0 + 1,
@@ -1536,7 +1615,7 @@ fn remove_minimum_counts_earned_fees() {
     dex.check();
 }
 
-/// A wallet payout at or below the token's fee lands in the owner's DEX balance in full, and
+/// A total for a wallet at or below the token's fee lands in the owner's DEX balance in full, and
 /// counts in full against the minimum.
 #[test]
 fn remove_minimum_counts_a_total_at_or_below_the_fee_in_full() {
@@ -1581,21 +1660,21 @@ fn remove_minimum_of_exactly_the_landed_amount_passes() {
     dex.check();
 }
 
-// Crediting pulls, and refunds.
+// Crediting deposits, and refunds.
 
 #[test]
-fn credit_closes_a_pull_once() {
+fn credit_closes_a_deposit_once() {
     let (mut dex, _, owner) = liquidity_fixture();
     let token = dex.token(1);
-    let (_, transfer) = dex.start_pull(owner, token, 500, FundingOf::Swap);
+    let (_, transfer) = dex.start_late_deposit(owner, token, 500, FundingOf::Swap);
     let before = dex.balance(owner, token);
-    let pulled = dex.settle(transfer).unwrap();
+    let credited = dex.settle(transfer).unwrap();
     let expected = Pulled {
         account: owner,
         token,
         amount: 500,
     };
-    assert_eq!(pulled, expected);
+    assert_eq!(credited, expected);
     assert_eq!(dex.balance(owner, token), before + 500);
     let missing = Err(FundingFailure::TransferNotFound(transfer));
     assert_eq!(dex.settle(transfer), missing);
@@ -1603,7 +1682,7 @@ fn credit_closes_a_pull_once() {
 }
 
 #[test]
-fn credit_refuses_a_push() {
+fn credit_refuses_a_withdrawal() {
     let (mut dex, trader) = router();
     let args = SwapArgs {
         to: Destination::Wallet(trader),
@@ -1611,7 +1690,7 @@ fn credit_refuses_a_push() {
     };
     let swapped = dex.swap(&exact_input(1, &[(2, MEDIUM)]), args).unwrap();
     let Delivery::Wallet { transfer, .. } = swapped.delivery else {
-        panic!("a push");
+        panic!("a withdrawal");
     };
     assert_eq!(
         dex.settle(transfer),
@@ -1627,9 +1706,9 @@ fn refunds_go_back_to_the_wallet_above_the_fee() {
         error: ErrorText::new(text),
     };
     let amounts = [(token1, 1_000), (token2, TOKEN_FEE)];
-    let (event, pulled) = dex.fund(owner, &amounts, FundingOf::Swap);
+    let (event, credited) = dex.deposit_for_call(owner, &amounts, FundingOf::Swap);
     let refund = dex
-        .refund(event, FundingOf::Swap, failed("slippage"), &pulled)
+        .refund(event, FundingOf::Swap, failed("slippage"), &credited)
         .unwrap();
     let kept = Delivery::DexBalance {
         account: owner,
@@ -1640,15 +1719,15 @@ fn refunds_go_back_to_the_wallet_above_the_fee() {
         refund.refunds[..],
         [Delivery::Wallet { gross: 1_000, .. }, second] if second == kept
     ));
-    // A pull that settles after its call ended is credited, then sent back.
-    let (event, transfer) = dex.start_pull(owner, token1, 700, FundingOf::Swap);
+    // A deposit that settles after its call ended is credited, then sent back.
+    let (event, transfer) = dex.start_late_deposit(owner, token1, 700, FundingOf::Swap);
     let late = RefundReason::LateSettle { transfer };
     let refund = dex.refund(event, FundingOf::Swap, late, &[]).unwrap();
     assert!(matches!(
         refund.refunds[..],
         [Delivery::Wallet { gross: 700, .. }]
     ));
-    // A companion pull of zero leaves nothing to send.
+    // A companion deposit of zero leaves nothing to send.
     let companion = RefundReason::CompanionPull {
         transfer: TransferId(0),
     };
@@ -1663,9 +1742,9 @@ fn refunds_go_back_to_the_wallet_above_the_fee() {
     assert_eq!(refund.refunds, Vec::new());
     // Withdrawals paused: everything stays in the DEX balance.
     pause(&mut dex, PauseSwitch::Withdrawals, true);
-    let (event, pulled) = dex.fund(owner, &[(token1, 1_000)], FundingOf::Swap);
+    let (event, credited) = dex.deposit_for_call(owner, &[(token1, 1_000)], FundingOf::Swap);
     let refund = dex
-        .refund(event, FundingOf::Swap, failed("paused"), &pulled)
+        .refund(event, FundingOf::Swap, failed("paused"), &credited)
         .unwrap();
     let kept = Delivery::DexBalance {
         account: owner,
@@ -1685,9 +1764,9 @@ fn refunds_go_back_to_the_wallet_above_the_fee() {
 
 // The re-run of a log.
 
-/// Every engine event is executed again; a settled push only closes its record.
+/// Every engine event is executed again; a settled withdrawal only closes its record.
 #[test]
-fn rerun_executes_every_engine_event_and_applies_settled_pushes() {
+fn rerun_executes_every_engine_event_and_applies_settled_withdrawals() {
     let (mut dex, trader) = router();
     let args = SwapArgs {
         to: Destination::Wallet(trader),
@@ -1695,13 +1774,13 @@ fn rerun_executes_every_engine_event_and_applies_settled_pushes() {
     };
     let swapped = dex.swap(&exact_input(1, &[(2, MEDIUM)]), args).unwrap();
     let Delivery::Wallet { transfer, .. } = swapped.delivery else {
-        panic!("a push");
+        panic!("a withdrawal");
     };
-    dex.settle_push(transfer);
+    dex.settle_withdrawal(transfer);
     let report = replay::rerun(&dex.events).unwrap();
     assert_eq!(report.divergences, Vec::new());
     assert_eq!(report.events, dex.events.len());
-    // Six settled deposits, two pools, two opens and the swap; not the settled push.
+    // Six settled deposits, two pools, two opens and the swap; not the settled withdrawal.
     assert_eq!(report.rerun, 6 + 2 + 2 + 1);
     dex.check();
 }
@@ -1725,7 +1804,7 @@ fn rerun_reports_a_refused_intent() {
     assert_eq!(divergence.event.0, u64::try_from(last).unwrap());
     assert!(matches!(
         divergence.refused,
-        Some(RerunFailure::Swap(SwapFailure::SlippageExceeded { .. }))
+        Some(RerunFailure::Swap(SwapFailure::TooLittleReceived { .. }))
     ));
     assert_eq!(divergence.payload, None);
 }

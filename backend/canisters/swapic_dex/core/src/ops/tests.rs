@@ -1,5 +1,6 @@
 use alloy_primitives::{U160, U256};
 
+use super::liquidity::liquidity_math_failure;
 use super::swap::{hop_failure, run_hops};
 use super::*;
 use crate::math::MathError;
@@ -189,7 +190,7 @@ fn overlay_errors_map_to_each_failure() {
     let (token, balance, required) = (TokenId(1), 1, 2);
     let unexpected = |error| Box::new(Unexpected::Overlay(error));
 
-    let swap = SwapFailure::InsufficientBalance {
+    let swap = SwapFailure::InsufficientDexBalance {
         token,
         balance,
         required,
@@ -207,7 +208,7 @@ fn overlay_errors_map_to_each_failure() {
         );
     }
 
-    let liquidity = LiquidityFailure::InsufficientBalance {
+    let liquidity = LiquidityFailure::InsufficientDexBalance {
         token,
         balance,
         required,
@@ -224,12 +225,12 @@ fn overlay_errors_map_to_each_failure() {
         assert_eq!(LiquidityFailure::from(error), failure);
     }
 
-    let funding = FundingFailure::InsufficientBalance {
+    let credit = FundingFailure::InsufficientBalance {
         token,
         balance,
         required,
     };
-    assert_eq!(FundingFailure::from(short), funding);
+    assert_eq!(FundingFailure::from(short), credit);
     assert_eq!(
         FundingFailure::from(overflow),
         FundingFailure::AmountTooLarge
@@ -255,7 +256,7 @@ fn unexpected_errors_map_to_each_failure() {
 
     assert!(matches!(
         SwapFailure::from(Unexpected::Overlay(short)),
-        SwapFailure::InsufficientBalance { .. }
+        SwapFailure::InsufficientDexBalance { .. }
     ));
     assert!(matches!(
         FundingFailure::from(Unexpected::Overlay(short)),
@@ -263,7 +264,7 @@ fn unexpected_errors_map_to_each_failure() {
     ));
     assert!(matches!(
         LiquidityFailure::from(Unexpected::Overlay(short)),
-        LiquidityFailure::InsufficientBalance { .. }
+        LiquidityFailure::InsufficientDexBalance { .. }
     ));
     assert_eq!(
         LiquidityFailure::from(engine),
@@ -275,8 +276,8 @@ fn unexpected_errors_map_to_each_failure() {
             SwapFailure::from(cause),
             SwapFailure::Unexpected(boxed.clone())
         );
-        let funding = FundingFailure::Unexpected(boxed.clone());
-        assert_eq!(FundingFailure::from(cause), funding);
+        let credit = FundingFailure::Unexpected(boxed.clone());
+        assert_eq!(FundingFailure::from(cause), credit);
         let liquidity = LiquidityFailure::Unexpected(boxed.clone());
         assert_eq!(LiquidityFailure::from(cause), liquidity);
         let create = CreatePoolFailure::Unexpected(boxed);
@@ -292,21 +293,53 @@ fn unexpected_errors_map_to_each_failure() {
 fn engine_errors_map_to_liquidity_failures() {
     let (pool, position) = (PoolId(2), PositionId(5));
     let overlay = overlay_errors()[1];
-    let invalid = InvalidTicks::NotAligned { tick_spacing: 60 };
     let overflow = TickError::TickLiquidityOverflow { tick: -60 };
     let net = PoolError::Tick(TickError::LiquidityNetOverflow { tick: -60 });
+    let ticks = |invalid| PoolError::InvalidTicks(invalid);
     let cases = [
         (
-            PoolError::PoolNotFound(pool),
-            LiquidityFailure::PoolNotFound(pool),
+            PoolError::PoolNotInitialized(pool),
+            LiquidityFailure::PoolNotInitialized(pool),
         ),
         (
             PoolError::PositionNotFound(position),
             LiquidityFailure::PositionNotFound(position),
         ),
         (
-            PoolError::InvalidTicks(invalid),
-            LiquidityFailure::InvalidTicks(invalid),
+            ticks(InvalidTicks::TicksMisordered {
+                tick_lower: 60,
+                tick_upper: 0,
+            }),
+            LiquidityFailure::TicksMisordered {
+                tick_lower: 60,
+                tick_upper: 0,
+            },
+        ),
+        (
+            ticks(InvalidTicks::TickLowerOutOfBounds {
+                tick_lower: -887_280,
+            }),
+            LiquidityFailure::TickLowerOutOfBounds {
+                tick_lower: -887_280,
+            },
+        ),
+        (
+            ticks(InvalidTicks::TickUpperOutOfBounds {
+                tick_upper: 887_280,
+            }),
+            LiquidityFailure::TickUpperOutOfBounds {
+                tick_upper: 887_280,
+            },
+        ),
+        (
+            ticks(InvalidTicks::TickMisaligned {
+                tick: -59,
+                tick_spacing: 60,
+            }),
+            LiquidityFailure::TickMisaligned {
+                tick: -59,
+                tick_spacing: 60,
+            },
         ),
         (PoolError::ZeroLiquidity, LiquidityFailure::ZeroLiquidity),
         (
@@ -342,11 +375,29 @@ fn engine_errors_map_to_liquidity_failures() {
     );
 }
 
+/// Liquidity past `u128` from the desired amounts is an amount too large; the other errors of
+/// the liquidity math need a range no position has, so they stay unexpected.
+#[test]
+fn liquidity_math_errors_map_to_liquidity_failures() {
+    assert_eq!(
+        liquidity_math_failure(MathError::LiquidityTooLarge),
+        LiquidityFailure::AmountTooLarge
+    );
+    for error in [MathError::MulDivByZero, MathError::MulDivOverflow] {
+        let failure = Unexpected::Pool(PoolError::Math(error));
+        assert_eq!(
+            liquidity_math_failure(error),
+            LiquidityFailure::Unexpected(Box::new(failure))
+        );
+    }
+}
+
 #[test]
 fn engine_errors_map_to_create_pool_failures() {
+    let sqrt_price_x96 = U256::from(1u8) << 160;
     assert_eq!(
-        CreatePoolFailure::from(PoolError::InvalidPrice),
-        CreatePoolFailure::InvalidPrice
+        CreatePoolFailure::from(PoolError::InvalidSqrtPrice { sqrt_price_x96 }),
+        CreatePoolFailure::InvalidSqrtPrice { sqrt_price_x96 }
     );
     let other = PoolError::AmountOverflow;
     assert_eq!(

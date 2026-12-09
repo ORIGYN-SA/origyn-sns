@@ -19,10 +19,10 @@ mod tests;
 pub enum TickError {
     /// The tick spacing is not positive.
     InvalidTickSpacing(i32),
-    /// Adding would take the tick's gross liquidity above the per-tick maximum
+    /// Adding would take the tick's `liquidity_gross` above the per-tick maximum
     /// (Uniswap's `TickLiquidityOverflow`, v3 `LO`).
     TickLiquidityOverflow { tick: i32 },
-    /// The gross liquidity would leave the `u128` range.
+    /// `liquidity_gross` would leave the `u128` range.
     LiquidityGross { tick: i32, error: MathError },
     /// The net liquidity would leave the `i128` range.
     LiquidityNetOverflow { tick: i32 },
@@ -95,7 +95,7 @@ pub fn max_liquidity_per_tick(tick_spacing: i32) -> Result<u128, TickError> {
 ///
 /// `info` is the stored row, if any. A tick that starts being used at or below the current
 /// tick takes the global fee growth as its outside value: by convention all growth so far
-/// happened below it. Adding is refused when the gross liquidity would pass `max_liquidity`;
+/// happened below it. Adding is refused when `liquidity_gross` would pass `max_liquidity`;
 /// removing never is, so a position can always leave.
 pub fn update(
     info: Option<TickInfo>,

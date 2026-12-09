@@ -2,8 +2,8 @@
 //! through its event log. Deposits and withdrawals, pools at assorted tiers and prices (the
 //! ends of the price range included, each first pool seeded with a full range position),
 //! positions opened (often several of one owner on one range), liquidity added and removed,
-//! fees collected and multi-hop swaps sized to the pools they enter, each funded from the
-//! DEX balance or the wallet and paid to either.
+//! fees collected and multi-hop swaps sized to the pools they enter, each paid from the
+//! DEX balance or the wallet and delivered to either.
 //!
 //! After every step: every invariant (ticks and bitmap, pool collateral, active liquidity,
 //! books never negative and holding exactly what came in), and no refusal a sound state
@@ -113,7 +113,7 @@ enum Step {
         token: u8,
         percent: u128,
     },
-    SettlePush {
+    SettleWithdrawal {
         pick: usize,
     },
     CreatePool {
@@ -178,7 +178,7 @@ fn step() -> impl Strategy<Value = Step> {
             .prop_map(|(account, token, amount)| Step::Deposit { account, token, amount }),
         1 => (0..ACCOUNTS, 1..=TOKENS, 1..=100u128)
             .prop_map(|(account, token, percent)| Step::Withdraw { account, token, percent }),
-        1 => any::<usize>().prop_map(|pick| Step::SettlePush { pick }),
+        1 => any::<usize>().prop_map(|pick| Step::SettleWithdrawal { pick }),
         1 => ((1..=TOKENS, 1..=TOKENS), 0..TIERS.len(), 0..prices().len()).prop_map(
             |((token0, token1), tier, price)| Step::CreatePool { token0, token1, tier, price }
         ),
@@ -255,15 +255,19 @@ fn pick<T: Copy>(items: &[T], index: usize) -> Option<T> {
     items.get(index.checked_rem(items.len())?).copied()
 }
 
-/// What lands of `wanted` from a payout's deliveries: a credit in full, a push minus its fee.
+/// What lands of `wanted` from an operation's deliveries: a credit in full, a withdrawal
+/// minus its fee.
 fn landed(deliveries: &[Delivery], wanted: TokenId) -> u128 {
     deliveries
         .iter()
         .map(|delivery| match *delivery {
             Delivery::DexBalance { token, amount, .. } if token == wanted => amount,
             Delivery::Wallet {
-                token, gross, fee, ..
-            } if token == wanted => gross - fee,
+                token,
+                gross: amount,
+                fee,
+                ..
+            } if token == wanted => amount - fee,
             _ => 0,
         })
         .sum()
@@ -301,7 +305,7 @@ fn destination(account: Account, to_wallet: bool) -> Destination {
 /// Refusals a sound state gives for amounts the caller chose.
 fn refused_liquidity(failure: LiquidityFailure) {
     match failure {
-        LiquidityFailure::InsufficientBalance { .. }
+        LiquidityFailure::InsufficientDexBalance { .. }
         | LiquidityFailure::ZeroLiquidity
         | LiquidityFailure::TickLiquidityOverflow { .. }
         | LiquidityFailure::AmountTooLarge => {}
@@ -311,17 +315,17 @@ fn refused_liquidity(failure: LiquidityFailure) {
 
 fn refused_swap(failure: SwapFailure) {
     match failure {
-        SwapFailure::InsufficientBalance { .. }
+        SwapFailure::InsufficientDexBalance { .. }
         | SwapFailure::NotEnoughLiquidity { .. }
         | SwapFailure::ZeroOutput { .. }
-        | SwapFailure::InputAboveMaximum { .. }
-        | SwapFailure::PayoutBelowFee { .. }
+        | SwapFailure::TooMuchRequested { .. }
+        | SwapFailure::AmountOutBelowFee { .. }
         | SwapFailure::AmountTooLarge => {}
         failure => panic!("a swap refused for {failure:?}"),
     }
 }
 
-fn failed_after_pull() -> RefundReason {
+fn failed_after_deposit() -> RefundReason {
     RefundReason::FailedAfterPull {
         error: ErrorText::new("refused"),
     }
@@ -372,7 +376,7 @@ impl Machine {
                 token,
                 percent,
             } => self.withdraw(account(index), self.dex.token(token), percent),
-            Step::SettlePush { pick } => self.settle_push(pick),
+            Step::SettleWithdrawal { pick } => self.settle_withdrawal(pick),
             Step::CreatePool {
                 token0,
                 token1,
@@ -477,14 +481,14 @@ impl Machine {
     }
 
     fn withdraw(&mut self, account: Account, token: TokenId, percent: u128) {
-        let gross = self.dex.balance(account, token) / 100 * percent;
-        if gross > TOKEN_FEE {
-            self.dex.withdraw(account, token, gross);
+        let amount = self.dex.balance(account, token) / 100 * percent;
+        if amount > TOKEN_FEE {
+            self.dex.withdraw(account, token, amount);
         }
     }
 
-    fn settle_push(&mut self, index: usize) {
-        let pushes: Vec<TransferId> = self
+    fn settle_withdrawal(&mut self, index: usize) {
+        let withdrawals: Vec<TransferId> = self
             .dex
             .live
             .scan_transfers()
@@ -492,8 +496,8 @@ impl Machine {
             .filter(|(_, record)| record.is_push())
             .map(|(id, _)| id)
             .collect();
-        if let Some(transfer) = pick(&pushes, index) {
-            self.dex.settle_push(transfer);
+        if let Some(transfer) = pick(&withdrawals, index) {
+            self.dex.settle_withdrawal(transfer);
         }
     }
 
@@ -505,9 +509,8 @@ impl Machine {
                 Some(pool)
             }
             Err(
-                CreatePoolFailure::SameToken
-                | CreatePoolFailure::TokensNotSorted
-                | CreatePoolFailure::PoolExists(_),
+                CreatePoolFailure::TokensOutOfOrderOrEqual { .. }
+                | CreatePoolFailure::PoolAlreadyInitialized { .. },
             ) => None,
             Err(failure) => panic!("create pool refused for {failure:?}"),
         }
@@ -532,23 +535,23 @@ impl Machine {
         (lower < upper).then_some((lower, upper))
     }
 
-    /// Pulls `amounts` of the pool's tokens from the wallet of `owner`, runs `op` on them and
-    /// sends them back if it refuses, as the canister's wallet flows do.
-    fn funded<T>(
+    /// Deposits `amounts` of the pool's tokens from the wallet of `owner`, runs `op` on them
+    /// and sends them back if it refuses, as the canister's wallet flows do.
+    fn paid_from_wallet<T>(
         &mut self,
         owner: Account,
         pool: PoolId,
         amounts: (u128, u128),
-        funding: FundingOf,
+        call: FundingOf,
         op: impl FnOnce(&mut Dex) -> Result<T, LiquidityFailure>,
     ) -> Result<T, LiquidityFailure> {
         let state = self.dex.pool(pool);
-        let pulls = [(state.token0, amounts.0), (state.token1, amounts.1)];
-        let (event, pulled) = self.dex.fund(owner, &pulls, funding);
+        let deposits = [(state.token0, amounts.0), (state.token1, amounts.1)];
+        let (event, credited) = self.dex.deposit_for_call(owner, &deposits, call);
         let result = op(&mut self.dex);
         if result.is_err() {
-            let reason = failed_after_pull();
-            self.dex.refund(event, funding, reason, &pulled).unwrap();
+            let reason = failed_after_deposit();
+            self.dex.refund(event, call, reason, &credited).unwrap();
         }
         result
     }
@@ -563,8 +566,8 @@ impl Machine {
     ) {
         let desired = desired(amounts.0, amounts.1);
         let result = if wallet {
-            let funding = FundingOf::OpenPosition { pool };
-            self.funded(owner, pool, amounts, funding, |dex| {
+            let call = FundingOf::OpenPosition { pool };
+            self.paid_from_wallet(owner, pool, amounts, call, |dex| {
                 dex.open(owner, pool, range, desired, Source::Wallet)
             })
         } else {
@@ -590,8 +593,8 @@ impl Machine {
         };
         let desired = desired(amounts.0, amounts.1);
         let result = if wallet {
-            let funding = FundingOf::AddLiquidity { position };
-            self.funded(held.owner, held.pool, amounts, funding, |dex| {
+            let call = FundingOf::AddLiquidity { position };
+            self.paid_from_wallet(held.owner, held.pool, amounts, call, |dex| {
                 dex.add(held.owner, position, desired, Source::Wallet)
             })
         } else {
@@ -645,7 +648,7 @@ impl Machine {
             ..args
         });
         match (minimums, result) {
-            (Minimums::AboveLanded, Err(LiquidityFailure::SlippageExceeded { .. })) => {}
+            (Minimums::AboveLanded, Err(LiquidityFailure::PriceSlippageCheck { .. })) => {}
             (Minimums::Zero, Ok(removed)) => assert_eq!(removed, dry),
             (Minimums::Landed, Ok(removed)) => {
                 assert_eq!(removed.deliveries, dry.deliveries);
@@ -765,17 +768,17 @@ impl Machine {
             deadline: None,
         };
         let result = if from_wallet {
-            let pulled = if exact_in { amount } else { limit };
-            let (event, credited) = self
-                .dex
-                .fund(trader, &[(token_in, pulled)], FundingOf::Swap);
+            let deposited = if exact_in { amount } else { limit };
+            let (event, credited) =
+                self.dex
+                    .deposit_for_call(trader, &[(token_in, deposited)], FundingOf::Swap);
             let wallet = SwapArgs {
                 source: Source::Wallet,
                 ..args
             };
             let result = self.dex.swap(&request, wallet);
             if result.is_err() {
-                let reason = failed_after_pull();
+                let reason = failed_after_deposit();
                 self.dex
                     .refund(event, FundingOf::Swap, reason, &credited)
                     .unwrap();

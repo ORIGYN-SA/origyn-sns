@@ -101,8 +101,8 @@ pub enum Violation {
     PositionWithoutLiquidity { position: PositionId },
     /// A position whose range is not a valid range of its pool.
     PositionRange { position: PositionId },
-    /// A tick whose gross or net liquidity is not the sum of the positions using it, or a
-    /// tick a position uses without a row.
+    /// A tick whose `liquidity_gross` or `liquidity_net` is not the sum over the positions
+    /// using it, or a tick a position uses without a row.
     TickLiquidity { pool: PoolId, tick: i32 },
     /// A pool's active liquidity is not the sum over the positions whose range holds the
     /// current tick.

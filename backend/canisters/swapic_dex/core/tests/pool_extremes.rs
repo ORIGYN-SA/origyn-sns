@@ -221,8 +221,9 @@ fn amounts_at_i128_max() {
 }
 
 /// The operations at the same amounts: desired amounts of `i128::MAX` or `u128::MAX` buy more
-/// than the per-tick maximum and are refused; a deposit of `i128::MAX` swapped whole through
-/// a pool near the maximum fills, and the books still hold exactly what came in.
+/// liquidity than a signed change carries (`i128::MAX`), or more than `u128` holds, and are
+/// refused as too large; a deposit of `i128::MAX` swapped whole through a pool near the
+/// per-tick maximum fills, and the books still hold exactly what came in.
 #[test]
 fn operations_at_i128_max() {
     let big = u128::try_from(i128::MAX).unwrap();
@@ -237,10 +238,7 @@ fn operations_at_i128_max() {
     let full = (min_tick(60), max_tick(60));
     for amount in [big, u128::MAX] {
         let refused = dex.open(lp, pool, full, desired(amount, amount), Source::DexBalance);
-        assert_eq!(
-            refused,
-            Err(LiquidityFailure::TickLiquidityOverflow { tick: full.0 })
-        );
+        assert_eq!(refused, Err(LiquidityFailure::AmountTooLarge));
     }
     let near_max = max_liquidity_per_tick(60).unwrap() / 10 * 9;
     dex.open(

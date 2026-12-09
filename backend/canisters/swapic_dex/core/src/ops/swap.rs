@@ -3,10 +3,11 @@
 use alloy_primitives::U256;
 
 use super::{
-    deadline_passed, paused, paused_token, push, send_back, token, Commit, Destination, Unexpected,
+    deadline_passed, paused, paused_token, send_back, token, withdraw_to_wallet, Commit,
+    Destination, Unexpected,
 };
 use crate::events::{Delivery, HopRecord, Source, Swapped};
-use crate::journal::{Purpose, PushAmounts};
+use crate::journal::Purpose;
 use crate::math::MathError;
 use crate::pool::{self, HopOutcome, PoolError, StepBudget, SwapAmount};
 use crate::route::{Hop, SwapMode, ValidatedRoute};
@@ -16,7 +17,7 @@ use crate::types::{Account, PauseSwitch, PoolId, TokenId};
 /// A swap's caller side. The route says which amount is fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwapArgs {
-    /// The caller's account that pays: its DEX balance, or the DEX balance the wallet pull
+    /// The caller's account that pays: its DEX balance, or the DEX balance a wallet deposit
     /// was credited to.
     pub from: Account,
     pub source: Source,
@@ -24,7 +25,7 @@ pub struct SwapArgs {
     /// Exact input: what enters the route. Exact output: what lands at `to`.
     pub amount: u128,
     /// Exact input: the least that must land at `to`. Exact output: the most the route may
-    /// take; with a wallet source it is also what was pulled.
+    /// take; with a wallet source it is also what was deposited.
     pub limit: u128,
     pub deadline: Option<u64>,
 }
@@ -51,12 +52,12 @@ pub enum SwapFailure {
     TokenPaused(TokenId),
     AmountZero,
     /// Exact input: what would land is below the minimum.
-    SlippageExceeded {
+    TooLittleReceived {
         amount_out: u128,
         amount_out_minimum: u128,
     },
     /// Exact output: the route needs more than the maximum.
-    InputAboveMaximum {
+    TooMuchRequested {
         amount_in: u128,
         amount_in_maximum: u128,
     },
@@ -71,14 +72,14 @@ pub enum SwapFailure {
     TooManySteps {
         limit: u32,
     },
-    InsufficientBalance {
+    InsufficientDexBalance {
         token: TokenId,
         balance: u128,
         required: u128,
     },
-    /// A wallet payout at or below the output token's fee would deliver nothing.
-    PayoutBelowFee {
-        amount: u128,
+    /// An output to a wallet at or below the output token's fee would deliver nothing.
+    AmountOutBelowFee {
+        amount_out: u128,
         fee: u128,
     },
     ReserveShortfall {
@@ -97,7 +98,7 @@ impl From<OverlayError> for SwapFailure {
                 balance,
                 required,
                 ..
-            } => Self::InsufficientBalance {
+            } => Self::InsufficientDexBalance {
                 token,
                 balance,
                 required,
@@ -137,12 +138,12 @@ pub(super) fn hop_failure(error: PoolError, pool: PoolId) -> SwapFailure {
 ///
 /// Checks the deadline and the switches (swaps; deposits for a wallet source; withdrawals for
 /// a wallet destination) and that no route token is paused. Then it debits the route input
-/// from `from`'s DEX balance (a wallet source's pull was credited there before), runs the
+/// from `from`'s DEX balance (a wallet source's deposit was credited there before), runs the
 /// hops on this overlay with a fresh budget of `max_swap_steps`, checks slippage on what
-/// lands, and delivers: a DEX balance credit, or a wallet push owned by `from` whose gross
-/// pays the output token's fee on top. An exact output with a wallet source sends the unused
-/// input back to the wallet when it is above the fee and nothing is paused; otherwise it stays
-/// in the DEX balance.
+/// lands, and delivers: a DEX balance credit, or a withdrawal to the wallet, owned by `from`,
+/// whose amount pays the output token's fee on top. An exact output with a wallet source
+/// sends the unused input back to the wallet when it is above the fee and nothing is paused;
+/// otherwise it stays in the DEX balance.
 pub fn swap<S: Store>(
     ov: &mut Overlay<'_, S>,
     route: &ValidatedRoute,
@@ -180,22 +181,16 @@ pub fn swap<S: Store>(
                 amount: run.amount_out,
             }
         }
-        Destination::Wallet(to) => {
-            let amounts = PushAmounts {
-                gross: run.amount_out,
-                fee: out_fee,
-            };
-            let purpose = Purpose::Payout(commit.event);
-            push(
-                ov,
-                route.token_out(),
-                to,
-                args.from,
-                amounts,
-                purpose,
-                commit.now,
-            )?
-        }
+        Destination::Wallet(to) => withdraw_to_wallet(
+            ov,
+            route.token_out(),
+            to,
+            args.from,
+            run.amount_out,
+            out_fee,
+            Purpose::Payout(commit.event),
+            commit.now,
+        )?,
     };
     let leftover = leftover(ov, route, args, run.amount_in, commit)?;
     Ok(Swapped {
@@ -224,8 +219,8 @@ fn exact_input<S: Store>(
 ) -> Result<(RouteRun, u128), SwapFailure> {
     ov.sub_balance(&args.from, route.token_in(), args.amount)?;
     let run = swap_route(ov, route, args.amount, divisor, budget)?;
-    let below_fee = SwapFailure::PayoutBelowFee {
-        amount: run.amount_out,
+    let below_fee = SwapFailure::AmountOutBelowFee {
+        amount_out: run.amount_out,
         fee: out_fee,
     };
     let landed = match args.to {
@@ -237,7 +232,7 @@ fn exact_input<S: Store>(
             .ok_or(below_fee)?,
     };
     if landed < args.limit {
-        return Err(SwapFailure::SlippageExceeded {
+        return Err(SwapFailure::TooLittleReceived {
             amount_out: landed,
             amount_out_minimum: args.limit,
         });
@@ -264,7 +259,7 @@ fn exact_output<S: Store>(
     };
     let run = swap_route(ov, route, produce, divisor, budget)?;
     if run.amount_in > args.limit {
-        return Err(SwapFailure::InputAboveMaximum {
+        return Err(SwapFailure::TooMuchRequested {
             amount_in: run.amount_in,
             amount_in_maximum: args.limit,
         });
@@ -273,7 +268,7 @@ fn exact_output<S: Store>(
     Ok((run, args.amount))
 }
 
-/// The unused input of a wallet-funded exact output swap.
+/// The unused input of an exact output swap paid from the wallet.
 fn leftover<S: Store>(
     ov: &mut Overlay<'_, S>,
     route: &ValidatedRoute,
@@ -400,6 +395,7 @@ fn record(hop: &Hop, outcome: &HopOutcome) -> HopRecord {
         tick_after: outcome.tick_after,
         liquidity_after: outcome.liquidity_after,
         steps: outcome.steps,
+        initialized_ticks_crossed: outcome.initialized_ticks_crossed,
     }
 }
 

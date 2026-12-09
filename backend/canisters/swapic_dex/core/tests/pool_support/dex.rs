@@ -40,7 +40,8 @@ pub struct Dex {
     pub live: MemStore,
     pub events: Vec<Event>,
     tip: [u8; 32],
-    /// Everything deposited or pulled in, per token: the books must hold exactly this.
+    /// Everything deposited, per token, less what withdrawals took out: the books must hold
+    /// exactly this.
     deposited: BTreeMap<TokenId, u128>,
 }
 
@@ -117,13 +118,13 @@ impl Dex {
         let mut ov = Overlay::new(&self.live);
         write(&mut ov);
         let changes = ov.into_changes();
-        self.push(caller, kind, changes);
+        self.append(caller, kind, changes);
     }
 
     /// Stores an event with exactly `changes`, then applies them: for states no operation
     /// reaches in a test's time, such as a counter at its end.
     pub fn record_changes(&mut self, caller: Principal, kind: EventKind, changes: Changes) {
-        self.push(caller, kind, changes);
+        self.append(caller, kind, changes);
     }
 
     /// One call: runs `op` at the next commit. On success the event is stored and its rows
@@ -137,11 +138,11 @@ impl Dex {
         let mut ov = Overlay::new(&self.live);
         let (kind, out) = op(&mut ov, commit)?;
         let changes = ov.into_changes();
-        self.push(caller, kind, changes);
+        self.append(caller, kind, changes);
         Ok(out)
     }
 
-    fn push(&mut self, caller: Principal, kind: EventKind, changes: Changes) {
+    fn append(&mut self, caller: Principal, kind: EventKind, changes: Changes) {
         let commit = self.next_commit();
         let event = Event {
             time: commit.now,
@@ -201,7 +202,7 @@ impl Dex {
         })
     }
 
-    /// A deposit: the pull is recorded, then it settles and is credited.
+    /// A deposit: the transfer is recorded, then it settles and is credited.
     pub fn deposit(&mut self, account: Account, token: TokenId, amount: u128) {
         let commit = self.next_commit();
         let mut ov = Overlay::new(&self.live);
@@ -223,18 +224,18 @@ impl Dex {
             from: account,
             amount,
         };
-        self.push(account.owner, kind, changes);
+        self.append(account.owner, kind, changes);
         self.settle(transfer).unwrap();
         *self.deposited.entry(token).or_default() += amount;
     }
 
-    /// Pulls that fund one call: recorded together, then each settles. Returns the number of
-    /// the `PullStarted` event and what each pull credited.
-    pub fn fund(
+    /// Deposits for one call: recorded together, then each settles. Returns the number of the
+    /// event that started them and what each one credited.
+    pub fn deposit_for_call(
         &mut self,
         account: Account,
         amounts: &[(TokenId, u128)],
-        funding_of: FundingOf,
+        call: FundingOf,
     ) -> (EventId, Vec<Pulled>) {
         let commit = self.next_commit();
         let mut ov = Overlay::new(&self.live);
@@ -250,24 +251,24 @@ impl Dex {
         let changes = ov.into_changes();
         let kind = EventKind::PullStarted {
             transfers: transfers.clone(),
-            funding_of,
+            funding_of: call,
         };
-        self.push(account.owner, kind, changes);
-        let mut pulled = Vec::new();
+        self.append(account.owner, kind, changes);
+        let mut credited = Vec::new();
         for (transfer, (token, amount)) in transfers.into_iter().zip(amounts) {
-            pulled.push(self.settle(transfer).unwrap());
+            credited.push(self.settle(transfer).unwrap());
             *self.deposited.entry(*token).or_default() += amount;
         }
-        (commit.event, pulled)
+        (commit.event, credited)
     }
 
-    /// Records a pull for a call that ended before it settled; `settle_late` closes it.
-    pub fn start_pull(
+    /// Records a deposit for a call that ended before the deposit settled.
+    pub fn start_late_deposit(
         &mut self,
         account: Account,
         token: TokenId,
         amount: u128,
-        funding_of: FundingOf,
+        call: FundingOf,
     ) -> (EventId, TransferId) {
         let commit = self.next_commit();
         let mut ov = Overlay::new(&self.live);
@@ -278,14 +279,14 @@ impl Dex {
         let changes = ov.into_changes();
         let kind = EventKind::PullStarted {
             transfers: vec![id],
-            funding_of,
+            funding_of: call,
         };
-        self.push(account.owner, kind, changes);
+        self.append(account.owner, kind, changes);
         *self.deposited.entry(token).or_default() += amount;
         (commit.event, id)
     }
 
-    /// A settled pull: credits it to the account it came from.
+    /// A settled deposit: credits it to the account it came from.
     pub fn settle(&mut self, transfer: TransferId) -> Result<Pulled, FundingFailure> {
         let block_index = u128::from(transfer.0) + 1_000;
         self.call(dex_principal(), |ov, _| {
@@ -294,15 +295,16 @@ impl Dex {
         })
     }
 
-    /// A withdrawal of `gross` from the DEX balance of `account` to its own wallet: the
-    /// balance is debited and a push recorded; `settle_push` closes it.
-    pub fn withdraw(&mut self, account: Account, token: TokenId, gross: u128) -> TransferId {
+    /// A withdrawal of `amount` from the DEX balance of `account` to its own wallet, which
+    /// gets `amount` less the fee: the balance is debited and the withdrawal recorded;
+    /// `settle_withdrawal` closes it.
+    pub fn withdraw(&mut self, account: Account, token: TokenId, amount: u128) -> TransferId {
         let commit = self.next_commit();
         let fee = self.live.token(token).unwrap().fee;
         let mut ov = Overlay::new(&self.live);
-        ov.sub_balance(&account, token, gross).unwrap();
+        ov.sub_balance(&account, token, amount).unwrap();
         let id = ov.alloc_transfer_id().unwrap();
-        let amounts = PushAmounts { gross, fee };
+        let amounts = PushAmounts { gross: amount, fee };
         let owner = Owner::Account(account);
         let record = TransferRecord::push(
             id,
@@ -321,15 +323,16 @@ impl Dex {
             token,
             from: account,
             to: account,
-            gross,
+            gross: amount,
             fee,
         };
-        self.push(account.owner, kind, changes);
+        self.append(account.owner, kind, changes);
         id
     }
 
-    /// A push the ledger executed: its record closes and its gross has left the DEX.
-    pub fn settle_push(&mut self, transfer: TransferId) {
+    /// A withdrawal the ledger executed: its record closes and its whole amount, fee
+    /// included, has left the DEX.
+    pub fn settle_withdrawal(&mut self, transfer: TransferId) {
         let record = self.live.transfer(transfer).unwrap();
         assert!(record.is_push());
         let kind = EventKind::TransferSettled {
@@ -343,13 +346,13 @@ impl Dex {
 
     pub fn refund(
         &mut self,
-        pull_event: EventId,
-        funding_of: FundingOf,
+        deposit_event: EventId,
+        call: FundingOf,
         reason: RefundReason,
         credited: &[Pulled],
     ) -> Result<FundingRefund, FundingFailure> {
         self.call(dex_principal(), |ov, commit| {
-            let refund = ops::refund_funding(ov, pull_event, funding_of, reason, credited, commit)?;
+            let refund = ops::refund_funding(ov, deposit_event, call, reason, credited, commit)?;
             Ok((refund.kind(), refund))
         })
     }

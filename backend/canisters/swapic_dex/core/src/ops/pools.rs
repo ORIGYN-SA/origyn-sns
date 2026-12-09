@@ -23,15 +23,22 @@ pub struct CreatePoolArgs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreatePoolFailure {
     Paused(PauseSwitch),
-    SameToken,
-    /// The key must name token0 first; it is never re-sorted, because amount0 and amount1
-    /// would swap meaning.
-    TokensNotSorted,
+    /// `token0` must sort before `token1`. A key is never re-sorted, because amount0 and
+    /// amount1 would swap meaning.
+    TokensOutOfOrderOrEqual {
+        token0: Principal,
+        token1: Principal,
+    },
     TokenNotApproved(Principal),
     TokenPaused(TokenId),
     FeeTierNotFound(u32),
-    PoolExists(PoolId),
-    InvalidPrice,
+    PoolAlreadyInitialized {
+        pool_id: PoolId,
+    },
+    /// The starting price is outside `[MIN_SQRT_PRICE, MAX_SQRT_PRICE)`.
+    InvalidSqrtPrice {
+        sqrt_price_x96: U256,
+    },
     Unexpected(Box<Unexpected>),
 }
 
@@ -82,8 +89,8 @@ pub fn create_pool<S: Store>(
         token1,
         fee: tier.fee,
     };
-    if let Some(existing) = ov.pool_by_key(&key) {
-        return Err(CreatePoolFailure::PoolExists(existing));
+    if let Some(pool_id) = ov.pool_by_key(&key) {
+        return Err(CreatePoolFailure::PoolAlreadyInitialized { pool_id });
     }
     let state = pool::initialize(key, tier.tick_spacing, args.sqrt_price_x96, commit.event)?;
     let id = ov.alloc_pool_id().map_err(Unexpected::Overlay)?;
@@ -100,7 +107,9 @@ impl From<Unexpected> for CreatePoolFailure {
 impl From<PoolError> for CreatePoolFailure {
     fn from(error: PoolError) -> Self {
         match error {
-            PoolError::InvalidPrice => Self::InvalidPrice,
+            PoolError::InvalidSqrtPrice { sqrt_price_x96 } => {
+                Self::InvalidSqrtPrice { sqrt_price_x96 }
+            }
             error => Self::Unexpected(Box::new(Unexpected::Pool(error))),
         }
     }
@@ -109,16 +118,19 @@ impl From<PoolError> for CreatePoolFailure {
 /// Why two ledgers are not a pool's pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PairFailure {
-    SameToken,
-    TokensNotSorted,
+    TokensOutOfOrderOrEqual {
+        token0: Principal,
+        token1: Principal,
+    },
     TokenNotApproved(Principal),
 }
 
 impl From<PairFailure> for CreatePoolFailure {
     fn from(failure: PairFailure) -> Self {
         match failure {
-            PairFailure::SameToken => Self::SameToken,
-            PairFailure::TokensNotSorted => Self::TokensNotSorted,
+            PairFailure::TokensOutOfOrderOrEqual { token0, token1 } => {
+                Self::TokensOutOfOrderOrEqual { token0, token1 }
+            }
             PairFailure::TokenNotApproved(ledger) => Self::TokenNotApproved(ledger),
         }
     }
@@ -127,24 +139,23 @@ impl From<PairFailure> for CreatePoolFailure {
 impl From<PairFailure> for PoolKeyFailure {
     fn from(failure: PairFailure) -> Self {
         match failure {
-            PairFailure::SameToken => Self::SameToken,
-            PairFailure::TokensNotSorted => Self::TokensNotSorted,
+            PairFailure::TokensOutOfOrderOrEqual { token0, token1 } => {
+                Self::TokensOutOfOrderOrEqual { token0, token1 }
+            }
             PairFailure::TokenNotApproved(ledger) => Self::TokenNotApproved(ledger),
         }
     }
 }
 
-/// The ids of two different approved tokens given in pool order.
+/// The ids of two different approved tokens given in pool order (Uniswap v4's
+/// `CurrenciesOutOfOrderOrEqual` check).
 fn approved_pair<S: Store>(
     store: &S,
     token0: Principal,
     token1: Principal,
 ) -> Result<(TokenId, TokenId), PairFailure> {
-    if token0 == token1 {
-        return Err(PairFailure::SameToken);
-    }
-    if token0 > token1 {
-        return Err(PairFailure::TokensNotSorted);
+    if token0 >= token1 {
+        return Err(PairFailure::TokensOutOfOrderOrEqual { token0, token1 });
     }
     let id0 = store
         .token_by_ledger(&token0)
@@ -158,10 +169,12 @@ fn approved_pair<S: Store>(
 /// Why a key names no pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolKeyFailure {
-    SameToken,
-    TokensNotSorted,
+    TokensOutOfOrderOrEqual {
+        token0: Principal,
+        token1: Principal,
+    },
     TokenNotApproved(Principal),
-    PoolNotFound,
+    PoolNotInitialized,
 }
 
 /// The pool a key names, for calls that take a key. An unsorted key is refused, never
@@ -176,11 +189,13 @@ pub fn pool_for_key<S: Store>(
     let tier = store
         .config()
         .fee_tier(fee)
-        .ok_or(PoolKeyFailure::PoolNotFound)?;
+        .ok_or(PoolKeyFailure::PoolNotInitialized)?;
     let key = PoolKey {
         token0: id0,
         token1: id1,
         fee: tier.fee,
     };
-    store.pool_by_key(&key).ok_or(PoolKeyFailure::PoolNotFound)
+    store
+        .pool_by_key(&key)
+        .ok_or(PoolKeyFailure::PoolNotInitialized)
 }

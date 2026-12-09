@@ -135,13 +135,16 @@ fn every_operation() -> Dex {
     let (mut dex, trader) = market();
     let (token1, token2) = (dex.token(1), dex.token(2));
     let pool = dex.create_pool(1, 2, LOW, encode_price_sqrt(1, 1));
-    assert!(matches!(pool, Err(CreatePoolFailure::PoolExists(_))));
-    let (_, pulled) = dex.fund(
+    assert!(matches!(
+        pool,
+        Err(CreatePoolFailure::PoolAlreadyInitialized { .. })
+    ));
+    let (_, credited) = dex.deposit_for_call(
         trader,
         &[(token1, expand(2)), (token2, expand(2))],
         FundingOf::OpenPosition { pool: PoolId(0) },
     );
-    assert_eq!(pulled.len(), 2);
+    assert_eq!(credited.len(), 2);
     let pool = PoolId(0);
     let opened = dex
         .open(
@@ -176,11 +179,12 @@ fn every_operation() -> Dex {
     .unwrap();
     dex.remove_to_balance(trader, opened.position, Some(E18 / 4));
     dex.remove_to_balance(trader, opened.position, None);
-    let (pull_event, pulled) = dex.fund(trader, &[(token1, expand(1))], FundingOf::Swap);
+    let (deposit_event, credited) =
+        dex.deposit_for_call(trader, &[(token1, expand(1))], FundingOf::Swap);
     let reason = RefundReason::FailedAfterPull {
         error: ErrorText::new("slippage"),
     };
-    dex.refund(pull_event, FundingOf::Swap, reason, &pulled)
+    dex.refund(deposit_event, FundingOf::Swap, reason, &credited)
         .unwrap();
     dex.check();
     dex
@@ -353,7 +357,7 @@ fn finding_n1_min_amounts_enforced() {
             amount1_min: min1,
             ..desired(E18, E18)
         };
-        let refused = Err(LiquidityFailure::SlippageExceeded {
+        let refused = Err(LiquidityFailure::PriceSlippageCheck {
             amount0,
             amount1,
             amount0_min: min0,
@@ -536,7 +540,7 @@ fn with_reserves(pool: &mut Engine, reserve0: u128, reserve1: u128) {
     );
 }
 
-/// A reserve never goes below zero: a payout larger than the reserve fails the whole
+/// A reserve never goes below zero: taking out more than the reserve fails the whole
 /// operation with `ReserveShortfall`, for a removal, a fee collection and a swap, and the
 /// failed operation writes nothing.
 #[test]

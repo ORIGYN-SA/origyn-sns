@@ -1,14 +1,15 @@
 //! Pool invariants: what the engine keeps true after every operation.
 //!
-//! - Each position holds liquidity on a valid range of its pool.
-//! - Each tick row's gross and net liquidity are exactly the sums of the positions using the
-//!   tick, and no tick row exists without one.
+//! - Each position holds liquidity on a valid range of its pool, and its pool exists.
+//! - Each tick row's `liquidity_gross` and `liquidity_net` are exactly the sums over the
+//!   positions using the tick, and no tick row exists without one.
 //! - Each pool's active liquidity is the sum over the positions whose range holds the
 //!   current tick.
 //! - Each pool's reserves cover what every position would get if fully removed now: its
 //!   principal at the current price, rounded down, its owed fees and the fees it earned since
 //!   its last update.
-//! - The books of each token (balances, reserves, protocol fees, open pushes) fit `u128`.
+//! - The books of each token (balances, reserves, protocol fees, withdrawals in flight) fit
+//!   `u128`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +46,10 @@ pub fn check_pools<S: StoreScan>(store: &S) -> Vec<Violation> {
             found.push(Violation::PositionWithoutLiquidity { position: id });
         }
         let Some(pool) = pools.get(&position.pool) else {
+            found.push(Violation::PositionWithoutPool {
+                position: id,
+                pool: position.pool,
+            });
             continue;
         };
         if check_ticks(position.tick_lower, position.tick_upper, pool.tick_spacing).is_err() {
@@ -195,7 +200,8 @@ fn value(
 }
 
 /// What the DEX owes in each token: every DEX balance, every pool reserve, the protocol fees
-/// and the gross of every push not yet settled. The ledger balance of the DEX must cover it.
+/// and every withdrawal not yet settled, its ledger fee included. The ledger balance of the
+/// DEX must cover it.
 /// Errors with `HoldingsOverflow` when a token's books pass `u128`.
 pub fn holdings<S: StoreScan>(store: &S) -> Result<BTreeMap<TokenId, u128>, Violation> {
     let pools = store
@@ -207,13 +213,13 @@ pub fn holdings<S: StoreScan>(store: &S) -> Result<BTreeMap<TokenId, u128>, Viol
         .into_iter()
         .map(|(_, token, amount)| (token, amount));
     let fees = store.scan_protocol_fees();
-    let pushes = store
+    let withdrawals = store
         .scan_transfers()
         .into_iter()
         .filter(|(_, record)| matches!(record.kind, TransferKind::Push { .. }))
         .map(|(_, record)| (record.token, record.gross));
     let mut totals: BTreeMap<TokenId, u128> = BTreeMap::new();
-    for (token, amount) in pools.chain(balances).chain(fees).chain(pushes) {
+    for (token, amount) in pools.chain(balances).chain(fees).chain(withdrawals) {
         let total = totals.entry(token).or_default();
         *total = total
             .checked_add(amount)

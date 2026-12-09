@@ -6,9 +6,9 @@
 //!
 //! Each pool keeps `reserve0` and `reserve1`: the tokens it holds for its liquidity providers.
 //! They grow by what adds and swaps pay in (LP fees included, the protocol share excluded) and
-//! shrink by what removes, swaps and fee payments pay out. A payout above the reserve fails
-//! the whole operation with `ReserveShortfall`, so a math error can never pay one pool's
-//! providers with another pool's tokens.
+//! shrink by what removes, swaps and fee collections take out. Taking out more than the
+//! reserve fails the whole operation with `ReserveShortfall`, so a math error can never pay
+//! one pool's providers with another pool's tokens.
 
 use alloy_primitives::{U160, U256};
 
@@ -23,33 +23,42 @@ use crate::types::{EventId, PoolId, PoolKey, PoolState, PositionId, TickSpacing}
 
 mod liquidity;
 mod swap;
+mod ticks_crossed;
 
 pub use liquidity::{check_ticks, modify_liquidity, open_position, take_owed, ModifyResult};
 pub use swap::{swap, HopOutcome, StepBudget, SwapAmount};
+pub use ticks_crossed::count_initialized_ticks_crossed;
 
 #[cfg(test)]
 mod tests;
 
-/// Why a position's range is refused.
+/// Why a position's range is refused, with Uniswap v4's names. The checks run in v4's
+/// order: the order of the ticks, the lower bound, the upper bound, then the spacing (lower
+/// tick first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvalidTicks {
     /// `tick_lower` is not below `tick_upper`.
-    NotOrdered,
-    /// A tick is outside `[MIN_TICK, MAX_TICK]`.
-    OutOfRange,
-    /// A tick is not a multiple of the pool's spacing.
-    NotAligned { tick_spacing: i32 },
+    TicksMisordered { tick_lower: i32, tick_upper: i32 },
+    /// `tick_lower` is below `MIN_TICK`.
+    TickLowerOutOfBounds { tick_lower: i32 },
+    /// `tick_upper` is above `MAX_TICK`.
+    TickUpperOutOfBounds { tick_upper: i32 },
+    /// `tick` is not a multiple of the pool's spacing.
+    TickMisaligned { tick: i32, tick_spacing: i32 },
 }
 
 /// Why the engine refused an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolError {
-    PoolNotFound(PoolId),
+    /// No pool has this id (Uniswap's `PoolNotInitialized`).
+    PoolNotInitialized(PoolId),
     /// No such position, or a zero change on a position without liquidity (Uniswap's
     /// `CannotUpdateEmptyPosition`).
     PositionNotFound(PositionId),
     /// The starting price is outside `[MIN_SQRT_PRICE, MAX_SQRT_PRICE)`.
-    InvalidPrice,
+    InvalidSqrtPrice {
+        sqrt_price_x96: U256,
+    },
     InvalidTicks(InvalidTicks),
     /// A new position needs positive liquidity.
     ZeroLiquidity,
@@ -58,7 +67,7 @@ pub enum PoolError {
     /// An amount does not fit: a liquidity change's amount above `i128::MAX`, or a swap's
     /// total above `u128::MAX`.
     AmountOverflow,
-    /// The pool's reserve of a token is smaller than a payout.
+    /// The pool's reserve of a token is smaller than what an operation takes out.
     ReserveShortfall(PoolId),
     /// The pool's reserve of a token would pass `u128::MAX`.
     ReserveOverflow(PoolId),
@@ -71,6 +80,8 @@ pub enum PoolError {
     PriceLimitOutOfBounds {
         limit: U160,
     },
+    /// A swap of zero (v3's `AS`, v4's `SwapAmountCannotBeZero`).
+    SwapAmountCannotBeZero,
     /// The swap used its whole step budget before it finished.
     TooManySteps {
         limit: u32,
@@ -111,8 +122,9 @@ pub fn initialize(
     sqrt_price_x96: U256,
     created_event: EventId,
 ) -> Result<PoolState, PoolError> {
-    let price = to_u160(sqrt_price_x96).map_err(|_| PoolError::InvalidPrice)?;
-    let tick = get_tick_at_sqrt_price(price).map_err(|_| PoolError::InvalidPrice)?;
+    let invalid = PoolError::InvalidSqrtPrice { sqrt_price_x96 };
+    let price = to_u160(sqrt_price_x96).map_err(|_| invalid)?;
+    let tick = get_tick_at_sqrt_price(price).map_err(|_| invalid)?;
     Ok(PoolState {
         token0: key.token0,
         token1: key.token1,
@@ -130,7 +142,7 @@ pub fn initialize(
 }
 
 fn load_pool<S: Store>(store: &S, pool: PoolId) -> Result<PoolState, PoolError> {
-    store.pool(pool).ok_or(PoolError::PoolNotFound(pool))
+    store.pool(pool).ok_or(PoolError::PoolNotInitialized(pool))
 }
 
 /// The stored price as the math's type; every stored price is below 2^160.
@@ -152,7 +164,7 @@ fn reserve_in(reserve: u128, amount: u128, pool: PoolId) -> Result<u128, PoolErr
         .ok_or(PoolError::ReserveOverflow(pool))
 }
 
-/// Takes tokens paid out of the pool from its reserve.
+/// Takes tokens that leave the pool from its reserve.
 fn reserve_out(reserve: u128, amount: u128, pool: PoolId) -> Result<u128, PoolError> {
     reserve
         .checked_sub(amount)

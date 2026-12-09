@@ -94,19 +94,23 @@ fn paused_token<S: Store>(store: &S, tokens: &[TokenId]) -> Result<Option<TokenI
     Ok(None)
 }
 
-/// A push of `gross` to the wallet `to`: the recipient gets `gross - fee`, and `owner` gets
-/// `gross` back if the ledger refuses it for sure. The tokens must already be off the books
-/// (out of a reserve or debited from a balance).
-fn push<S: Store>(
+/// A withdrawal of `amount` to the wallet `to`, recorded in the journal: the books pay
+/// `amount`, the recipient gets `amount - fee`, and `owner` gets `amount` back if the ledger
+/// refuses it for sure. The tokens must already be off the books (out of a reserve or
+/// debited from a balance).
+#[allow(clippy::too_many_arguments)]
+fn withdraw_to_wallet<S: Store>(
     ov: &mut Overlay<'_, S>,
     token: TokenId,
     to: Account,
     owner: Account,
-    amounts: PushAmounts,
+    amount: u128,
+    fee: u128,
     purpose: Purpose,
     now: u64,
 ) -> Result<Delivery, Unexpected> {
     let id = ov.alloc_transfer_id().map_err(Unexpected::Overlay)?;
+    let amounts = PushAmounts { gross: amount, fee };
     let record = TransferRecord::push(id, token, to, Owner::Account(owner), amounts, purpose, now)
         .map_err(Unexpected::Journal)?;
     ov.set_transfer(id, Some(record));
@@ -114,8 +118,8 @@ fn push<S: Store>(
         transfer: id,
         to,
         token,
-        gross: amounts.gross,
-        fee: amounts.fee,
+        gross: amount,
+        fee,
     })
 }
 
@@ -140,16 +144,13 @@ fn send_back<S: Store>(
     }
     ov.sub_balance(&account, token_id, amount)
         .map_err(Unexpected::Overlay)?;
-    let amounts = PushAmounts {
-        gross: amount,
-        fee: info.fee,
-    };
-    push(
+    withdraw_to_wallet(
         ov,
         token_id,
         account,
         account,
-        amounts,
+        amount,
+        info.fee,
         Purpose::Refund(commit.event),
         commit.now,
     )

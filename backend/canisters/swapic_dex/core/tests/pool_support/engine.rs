@@ -96,8 +96,8 @@ impl Engine {
         self.store.tick(self.pool, tick)
     }
 
-    /// The liquidity gross of a tick, zero when it has no row.
-    pub fn gross(&self, tick: i32) -> u128 {
+    /// The `liquidity_gross` of a tick, zero when it has no row.
+    pub fn liquidity_gross(&self, tick: i32) -> u128 {
         self.tick(tick).map_or(0, |info| info.liquidity_gross)
     }
 

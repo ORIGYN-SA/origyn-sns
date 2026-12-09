@@ -16,6 +16,9 @@
 //! - Swap amounts are `u128` here and `int128` in v4: v4's `SafeCastOverflow` may be a success
 //!   here, with an amount of at least 2^127. The test then undoes the swap, so the rest of the
 //!   scenario runs on the state v4 kept.
+//! - A swap of zero: v4's Pool library returns zero amounts, the engine refuses it with
+//!   `SwapAmountCannotBeZero` as v4's manager does before the library runs. Neither changes
+//!   the state.
 
 mod pool_support;
 
@@ -68,13 +71,21 @@ fn v4_result(text: &str) -> V4 {
 /// The v4 errors that `error` stands for.
 fn same_error(v4: &str, error: &PoolError) -> bool {
     match v4 {
-        "TicksMisordered" => error == &PoolError::InvalidTicks(InvalidTicks::NotOrdered),
-        "TickLowerOutOfBounds" | "TickUpperOutOfBounds" => {
-            error == &PoolError::InvalidTicks(InvalidTicks::OutOfRange)
-        }
+        "TicksMisordered" => matches!(
+            error,
+            PoolError::InvalidTicks(InvalidTicks::TicksMisordered { .. })
+        ),
+        "TickLowerOutOfBounds" => matches!(
+            error,
+            PoolError::InvalidTicks(InvalidTicks::TickLowerOutOfBounds { .. })
+        ),
+        "TickUpperOutOfBounds" => matches!(
+            error,
+            PoolError::InvalidTicks(InvalidTicks::TickUpperOutOfBounds { .. })
+        ),
         "TickMisaligned" => matches!(
             error,
-            PoolError::InvalidTicks(InvalidTicks::NotAligned { .. })
+            PoolError::InvalidTicks(InvalidTicks::TickMisaligned { .. })
         ),
         "TickLiquidityOverflow" => {
             matches!(
@@ -240,6 +251,9 @@ impl Run {
             }
             (Err(error), V4::Err(v4)) => {
                 assert!(same_error(&v4, &error), "{name}: ours {error:?}, v4 {v4}");
+            }
+            (Err(PoolError::SwapAmountCannotBeZero), V4::Ok(values)) if magnitude == 0 => {
+                assert_eq!(values, [0, 0], "{name}");
             }
             (Ok(outcome), V4::Err(v4)) => {
                 let wide = 1u128 << 127;
