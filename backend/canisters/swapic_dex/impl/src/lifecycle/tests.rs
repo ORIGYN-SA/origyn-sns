@@ -217,7 +217,7 @@ fn the_install_refuses_invalid_guardian_lists() {
         ..init_args()
     };
     let mut four = GUARDIANS.to_vec();
-    four.push(user(0xA4));
+    four.extend([user(0xA4)]);
     assert_eq!(
         install_with(with_guardians(four)),
         Err(InstallError::Guardians(GuardianListError::TooMany {

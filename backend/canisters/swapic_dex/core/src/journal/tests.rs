@@ -341,7 +341,7 @@ fn table_withdrawal_insufficient_funds_fails_and_pauses_withdrawals() {
 fn table_other_errors_fail_before_a_lost_reply() {
     let mut replies = other_errors();
     // A withdrawal cannot be refused for allowance; if a ledger says so, it is just another error.
-    replies.push(refused(LedgerError::InsufficientAllowance { allowance: 0 }));
+    replies.extend([refused(LedgerError::InsufficientAllowance { allowance: 0 })]);
     for reply in replies {
         assert_eq!(dfinity(&withdrawal(), &reply), failed(&reply), "{reply:?}");
     }

@@ -685,7 +685,7 @@ fn hardening_77_every_transfer_outcome_has_an_event() {
     let mut numbers = Vec::new();
     for (record, ledger, reply) in replies {
         let kind = recorded(on_reply(&record, ledger, &reply, 2), record.id, &reply);
-        numbers.push(kind.number());
+        numbers.extend([kind.number()]);
         assert_eq!(
             minicbor::decode::<EventKind>(&minicbor::to_vec(&kind).unwrap()).unwrap(),
             kind
@@ -728,7 +728,7 @@ fn trailing_bytes_are_refused() {
     ))
     .unwrap();
     let end = bytes.len();
-    bytes.push(0x00);
+    bytes.extend([0x00]);
     assert_eq!(decode(&bytes), Err(DecodeError::TrailingBytes { at: end }));
 }
 
@@ -818,7 +818,7 @@ fn newer_events_with_extra_fields_still_decode() {
     let mut bytes = encode(&event).unwrap();
     assert_eq!(bytes[0], 0x85);
     bytes[0] = 0x86;
-    bytes.push(0xf6);
+    bytes.extend([0xf6]);
     assert_eq!(decode(&bytes).unwrap(), event);
 }
 

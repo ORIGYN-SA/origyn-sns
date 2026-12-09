@@ -421,24 +421,24 @@ fn plan_refunds(
                     purpose: Purpose::Refund,
                 };
                 let record = add_withdrawal(&mut overlay, &withdrawal, event, now)?;
-                refunds.push(Delivery::Wallet {
+                refunds.extend([Delivery::Wallet {
                     transfer: record.id,
                     to: from,
                     token,
                     amount: amounts.amount,
                     fee: amounts.fee,
-                });
-                sends.push((record, info));
+                }]);
+                sends.extend([(record, info)]);
             }
             None => {
                 overlay
                     .add_balance(&from, token, amount)
                     .map_err(SaveError::Overlay)?;
-                refunds.push(Delivery::DexBalance {
+                refunds.extend([Delivery::DexBalance {
                     account: from,
                     token,
                     amount,
-                });
+                }]);
             }
         }
     }

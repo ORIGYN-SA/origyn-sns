@@ -189,8 +189,8 @@ fn record_moves(store: &impl Store, changes: &Changes) -> (Vec<TokenId>, Vec<Tok
     let mut closed = Vec::new();
     for (id, row) in &changes.transfers {
         match (store.transfer(*id), row) {
-            (None, Some(record)) => opened.push(record.token),
-            (Some(record), None) => closed.push(record.token),
+            (None, Some(record)) => opened.extend([record.token]),
+            (Some(record), None) => closed.extend([record.token]),
             _ => {}
         }
     }

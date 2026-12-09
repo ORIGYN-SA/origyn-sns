@@ -141,7 +141,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 Some((due_now(record, step)?, token))
             });
             if let Some(found) = found {
-                due.push(found);
+                due.extend([found]);
                 if due.len() >= batch {
                     break;
                 }
