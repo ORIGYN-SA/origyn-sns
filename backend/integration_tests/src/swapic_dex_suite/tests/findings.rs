@@ -522,7 +522,7 @@ fn finding_13_create_pool_bounded() {
 
 /// Another account, `i`: half sort before alice, half after.
 fn stranger(i: u32) -> Account {
-    let side = if i % 2 == 0 { 0x10 } else { 0xF0 };
+    let side = if i.is_multiple_of(2) { 0x10 } else { 0xF0 };
     let [_, _, high, low] = i.to_be_bytes();
     Account {
         owner: candid::Principal::from_slice(&[side, 7, high, low]),
@@ -1272,7 +1272,10 @@ fn hardening_67_quotes_refuse_every_route_a_swap_refuses() {
             );
             let quote = quote_of(&route);
             assert_eq!(c.quote(&quote), Err(failure.clone()));
-            assert_eq!(c.quote_many(&[quote.clone()]), vec![Err(failure.clone())]);
+            assert_eq!(
+                c.quote_many(std::slice::from_ref(&quote)),
+                vec![Err(failure.clone())]
+            );
             let replicated: quote::Response = c.update(payer.owner, "quote", &quote);
             assert_eq!(replicated, Err(failure));
         }

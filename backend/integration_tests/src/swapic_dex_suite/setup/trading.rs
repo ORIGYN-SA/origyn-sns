@@ -432,8 +432,8 @@ pub fn add_from(
         delivered(pool, &ok.refunds, unused, paid)
     } else {
         assert_eq!(ok.refunds, vec![]);
-        for i in 0..2 {
-            paid.balance[i] -= used[i];
+        for (balance, used) in paid.balance.iter_mut().zip(used) {
+            *balance -= used;
         }
         paid
     };

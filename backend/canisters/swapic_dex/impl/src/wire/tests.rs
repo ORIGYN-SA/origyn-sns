@@ -1790,7 +1790,7 @@ fn a_key_that_names_no_pool_is_never_sorted_for_the_caller() {
         fee: 3_000,
     };
     assert_eq!(
-        pool_key_failure(PoolKeyFailure::TokenNotApproved(ledger(7)), key.clone()),
+        pool_key_failure(PoolKeyFailure::TokenNotApproved(ledger(7)), key),
         api::LiquidityFailure::TokenNotApproved { token: ledger(7) }
     );
     let unsorted = PoolKeyFailure::TokensOutOfOrderOrEqual {
@@ -1799,8 +1799,8 @@ fn a_key_that_names_no_pool_is_never_sorted_for_the_caller() {
     };
     for failure in [unsorted, PoolKeyFailure::PoolNotInitialized] {
         assert_eq!(
-            pool_key_failure(failure, key.clone()),
-            api::LiquidityFailure::PoolNotInitialized { pool: key.clone() }
+            pool_key_failure(failure, key),
+            api::LiquidityFailure::PoolNotInitialized { pool: key }
         );
     }
 }
