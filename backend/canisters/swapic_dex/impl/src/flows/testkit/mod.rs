@@ -22,7 +22,10 @@ use swapic_dex_api_canister::Args;
 use swapic_dex_core::events::{self, EventKind, PauseBy, TokenPauseBy};
 use swapic_dex_core::journal::{ErrorText, TransferRecord};
 use swapic_dex_core::store::{Changes, Overlay, Store, StoreScan};
-use swapic_dex_core::types::{Account, Config, EventId, Limits, PauseSwitch, TokenId, TokenInfo};
+use swapic_dex_core::types::{
+    Account, Config, EventId, IdCounters, Limits, PauseSwitch, PoolId, PoolState, PositionId,
+    PositionState, TickInfo, TokenId, TokenInfo, TransferId,
+};
 
 use crate::custody::{with_waiting, Custody};
 use crate::ledger::LedgerOutcome;
@@ -197,11 +200,78 @@ pub fn key(a: u8, b: u8) -> api::PoolKey {
 
 /// Creates the 0.3% pool of `ledger(a)` and `ledger(b)` at price 1 through `create_pool`.
 pub fn create_pool(custody: &TestCustody, a: u8, b: u8) -> api::PoolView {
+    create_pool_at(custody, a, b, PRICE_ONE)
+}
+
+/// Creates the 0.3% pool of `ledger(a)` and `ledger(b)` at `sqrt_price_x96` through
+/// `create_pool`.
+pub fn create_pool_at(custody: &TestCustody, a: u8, b: u8, sqrt_price_x96: U256) -> api::PoolView {
     let args = CreatePoolArgs {
         pool: key(a, b),
-        sqrt_price_x96: crate::wire::nat_from_u256(PRICE_ONE),
+        sqrt_price_x96: crate::wire::nat_from_u256(sqrt_price_x96),
     };
     super::create_pool(custody, &args).unwrap()
+}
+
+/// Sets the protocol's share of the LP fees to one `divisor`th, as an SNS proposal would.
+pub fn set_protocol_fee(env: &TestEnv, divisor: u8) {
+    let mut config = config();
+    config.protocol_fee_divisor = divisor;
+    commit_direct(
+        env,
+        EventKind::ProtocolFeeSet { divisor },
+        changes(|overlay| overlay.set_config(config)),
+    );
+}
+
+/// Every stored row, for before and after comparisons of the whole store.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoreRows {
+    pub config: Config,
+    pub counters: IdCounters,
+    pub tokens: Vec<(TokenId, TokenInfo)>,
+    pub pools: Vec<(PoolId, PoolState)>,
+    pub ticks: Vec<(PoolId, i32, TickInfo)>,
+    pub words: Vec<(PoolId, i16, U256)>,
+    pub positions: Vec<(PositionId, PositionState)>,
+    pub position_index: Vec<(Account, PositionId)>,
+    pub balances: Vec<(Account, TokenId, u128)>,
+    pub protocol_fees: Vec<(TokenId, u128)>,
+    pub transfers: Vec<(TransferId, TransferRecord)>,
+    pub transfer_index: Vec<(Account, TransferId)>,
+}
+
+pub fn store_rows() -> StoreRows {
+    read_state(|state| {
+        let store = &state.store;
+        StoreRows {
+            config: store.config(),
+            counters: store.counters(),
+            tokens: store.scan_tokens(),
+            pools: store.scan_pools(),
+            ticks: store.scan_ticks(),
+            words: store.scan_words(),
+            positions: store.scan_positions(),
+            position_index: store.scan_position_index(),
+            balances: store.scan_balances(),
+            protocol_fees: store.scan_protocol_fees(),
+            transfers: store.scan_transfers(),
+            transfer_index: store.scan_transfer_index(),
+        }
+    })
+}
+
+/// The stored row of the pool with the wire key `key`.
+pub fn pool_row(key: &api::PoolKey) -> PoolState {
+    read_state(|state| {
+        let token = |ledger| state.store.token_by_ledger(ledger).unwrap();
+        let tokens = (token(&key.token0), token(&key.token1));
+        let found =
+            state.store.scan_pools().into_iter().find(|(_, pool)| {
+                (pool.token0, pool.token1) == tokens && pool.fee.pips() == key.fee
+            });
+        found.unwrap().1
+    })
 }
 
 /// Liquidity amounts with no minimums.

@@ -1,13 +1,16 @@
 use std::time::Duration;
 
+use alloy_primitives::U256;
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister as api;
+use swapic_dex_api_canister::open_position::OpenPositionArgs;
 use swapic_dex_api_canister::quote::QuoteOk;
 use swapic_dex_api_canister::{
     Credit, Delivery as WireDelivery, QuoteArgs, Withdrawal, WithdrawalStatus,
 };
 use swapic_dex_core::events::RefundReason;
-use swapic_dex_core::types::{Account, Limits};
+use swapic_dex_core::types::{Account, IdCounters, Limits, PoolState};
 
 use super::*;
 use crate::custody::fail_commits;
@@ -855,4 +858,265 @@ fn the_largest_swap_event_at_the_step_ceiling_fits_one_reply() {
     );
     assert!(bytes_reply < REPLY_LIMIT, "{bytes_reply} bytes");
     assert!(views_reply < REPLY_LIMIT, "{views_reply} bytes");
+}
+
+// ICPSwap, 2 Dec 2026: 6,227 ICP drained from 21 pools. Its swap charged the caller's input
+// only when the output was above zero, yet saved the pool's new price, tick, crossed ticks
+// and fee growth either way (fixed in f840997, "reject zero-output swaps"). These tests
+// replay those swaps here: each one is refused before anything is saved, or it pays.
+
+/// Swaps `args` and checks that the swap was refused and moved nothing: every stored row and
+/// the event log are as they were, and no ledger was called. Returns why it was refused.
+fn refused_moving_nothing(market: &Market, args: &SwapArgs) -> SwapFailure {
+    let (rows, events, calls) = (store_rows(), log_len(), market.icrc.calls().len());
+    let reply = swap_now(market, args);
+    assert_eq!(store_rows(), rows, "a refused swap changed the store");
+    assert_eq!(log_len(), events, "a refused swap wrote an event");
+    assert_eq!(
+        market.icrc.calls().len(),
+        calls,
+        "a refused swap called a ledger"
+    );
+    match reply {
+        Err(SwapError::Rejected(failure)) => failure,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn icpswap_2026_12_02_zero_output_swap_changes_nothing_on_one_hop() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    fund(&market.env, alice(), market.tokens[1], 1_000);
+    // At price 1 the fee takes all of 1 unit, and 2 units buy less than 1 unit back.
+    for (ledgers, amount_in) in [([1, 2], 1), ([1, 2], 2), ([2, 1], 1), ([2, 1], 2)] {
+        let args = exact_input(&ledgers, amount_in, 0, dex_balance(), to_dex());
+        assert_eq!(
+            refused_moving_nothing(&market, &args),
+            SwapFailure::ZeroOutput { pool: key(1, 2) }
+        );
+    }
+    assert_books();
+}
+
+#[test]
+fn icpswap_2026_12_02_zero_output_swap_changes_nothing_at_hop_2_of_3() {
+    let (custody, env, icrc) = setup();
+    let tokens = [1, 2, 3, 4, 5].map(|byte| approve(&env, byte));
+    // Pool 2/3 prices token 2 at a millionth of token 3: what the first hop gives buys
+    // nothing there.
+    create_pool(&custody, 1, 2);
+    create_pool_at(&custody, 2, 3, PRICE_ONE / U256::from(1_000));
+    create_pool(&custody, 3, 4);
+    for pair in [(1, 2), (2, 3), (3, 4)] {
+        provide(&custody, &env, pair, DEPTH);
+    }
+    let market = Market {
+        custody,
+        env,
+        icrc,
+        tokens,
+    };
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let first_hop = amount(&quote_in(&[1, 2], 1_000).amount_out);
+    assert!(first_hop > 990, "{first_hop}");
+    let args = exact_input(&[1, 2, 3, 4], 1_000, 0, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::ZeroOutput { pool: key(2, 3) }
+    );
+    assert_eq!(balance(alice(), market.tokens[0]), 1_000);
+    assert_books();
+}
+
+#[test]
+fn icpswap_2026_12_02_zero_output_swap_changes_nothing_from_a_wallet() {
+    let market = market();
+    // 20 units of token 1 buy about 19 units of token 2 at price 1.
+    let args = exact_input(&[1, 2], 20, 0, wallet(), to_dex());
+    assert!(amount(&quote_in(&[1, 2], 20).amount_out) > 0);
+    let held = market.icrc.hold_transfer_from();
+    let mut call = {
+        let (custody, args) = (market.custody.clone(), args.clone());
+        start(async move { swap(&custody, &args).await })
+    };
+    // While the deposit is on its way, bob sells so much token 1 that 20 units of it buy
+    // nothing.
+    let sold = 4 * DEPTH;
+    fund(&market.env, bob(), market.tokens[0], sold);
+    market.env.set_caller(bob().owner);
+    swap_now(
+        &market,
+        &exact_input(&[1, 2], sold, 0, dex_balance(), to_dex()),
+    )
+    .unwrap();
+    market.env.set_caller(alice().owner);
+    let (rows, start) = (store_rows(), log_len());
+    market.icrc.reply_transfer(executed_at(8));
+    held.send(executed_at(7)).unwrap();
+    let reply = call.poll().unwrap();
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, SwapFailure::ZeroOutput { pool: key(1, 2) });
+    assert_eq!(*refund, withdrawal(0, 1, 10, 8), "20 less the fee of 10");
+    // Nothing of the swap was saved: the deposit came in and went out again, and the only
+    // events are its way back. The transfer counter moved for the refund.
+    let after = store_rows();
+    let moved = IdCounters {
+        next_transfer_id: after.counters.next_transfer_id,
+        ..rows.counters
+    };
+    assert_eq!(after.counters, moved, "only the refund took a transfer id");
+    assert_eq!(
+        StoreRows {
+            counters: rows.counters,
+            ..after
+        },
+        rows
+    );
+    assert_eq!(swaps_since(start), 0);
+    let reasons = refunds_since(start);
+    assert!(
+        matches!(&reasons[..], [RefundReason::OperationFailed { .. }]),
+        "{reasons:?}"
+    );
+    assert!(records().is_empty() && waiting() == 0);
+    // Tried again, the swap is refused before its deposit is asked for.
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::ZeroOutput { pool: key(1, 2) }
+    );
+    assert_books();
+}
+
+/// Swaps `args`, which must commit, and checks that its event saved what the reply says.
+fn committed_swap(market: &Market, args: &SwapArgs) -> SwapOk {
+    let reply = swap_now(market, args);
+    let Ok(ok) = reply else {
+        panic!("the swap failed: {reply:?} {:?}", args.route)
+    };
+    let saved = swapped(events_since(ok.event_id).remove(0));
+    assert_eq!(
+        (saved.amount_in, saved.amount_out),
+        (amount(&ok.amount_in), amount(&ok.amount_out))
+    );
+    ok
+}
+
+#[test]
+fn icpswap_2026_12_02_no_price_move_without_payment() {
+    let market = market();
+    set_protocol_fee(&market.env, 4);
+    for token in market.tokens {
+        fund(&market.env, alice(), token, 10 * DEPTH);
+    }
+    let max = 10 * DEPTH;
+    let cases: [(&[u8], bool, u128); 10] = [
+        (&[1, 2], true, 3),
+        (&[2, 1], true, 50_000),
+        (&[1, 2, 3, 4, 5], true, DEPTH / 2),
+        (&[5, 4, 3], true, 999),
+        (&[1, 2], false, 1),
+        (&[2, 1], false, 1),
+        (&[5, 4, 3, 2, 1], false, 1),
+        (&[3, 2, 1], false, 77_777),
+        (&[1, 2, 3, 4, 5], false, DEPTH / 100),
+        (&[2, 3], true, 2 * DEPTH),
+    ];
+    for (ledgers, exact_in, amount_given) in cases {
+        let args = match exact_in {
+            true => exact_input(ledgers, amount_given, 0, dex_balance(), to_dex()),
+            false => exact_output(ledgers, amount_given, max, dex_balance(), to_dex()),
+        };
+        let pools: Vec<api::PoolKey> = ledgers
+            .windows(2)
+            .map(|pair| key(pair[0].min(pair[1]), pair[0].max(pair[1])))
+            .collect();
+        let before: Vec<PoolState> = pools.iter().map(pool_row).collect();
+        let (first, last) = (ledgers[0], ledgers[ledgers.len() - 1]);
+        let token = |byte: u8| market.tokens[usize::from(byte) - 1];
+        let paid_before = balance(alice(), token(first));
+        let got_before = balance(alice(), token(last));
+        let ok = committed_swap(&market, &args);
+        let (paid, got) = (amount(&ok.amount_in), amount(&ok.amount_out));
+        assert!(paid >= 1 && got >= 1, "{ok:?}");
+        assert_eq!(balance(alice(), token(first)), paid_before - paid);
+        assert_eq!(balance(alice(), token(last)), got_before + got);
+        match exact_in {
+            true => assert_eq!(paid, amount_given),
+            false => assert_eq!(got, amount_given),
+        }
+        for ((hop, key), before) in ok.hops.iter().zip(&pools).zip(before) {
+            assert_eq!(&hop.pool, key);
+            let after = pool_row(key);
+            let (hop_in, hop_out) = (amount(&hop.amount_in), amount(&hop.amount_out));
+            let kept = hop_in - amount(&hop.protocol_fee);
+            assert!(hop_in >= 1 && hop_out >= 1, "{hop:?}");
+            let zero_for_one = hop.token_in == key.token0;
+            let (reserve_in, reserve_out) = match zero_for_one {
+                true => (
+                    (before.reserve0, after.reserve0),
+                    (before.reserve1, after.reserve1),
+                ),
+                false => (
+                    (before.reserve1, after.reserve1),
+                    (before.reserve0, after.reserve0),
+                ),
+            };
+            assert_eq!(reserve_in.1, reserve_in.0 + kept, "{hop:?}");
+            assert_eq!(reserve_out.1, reserve_out.0 - hop_out, "{hop:?}");
+        }
+    }
+
+    // Pool 1/3 holds liquidity only over [60, 600], above its price: selling token 1 (price
+    // down) finds none, buying it (price up) crosses the empty range [0, 60] and then pays.
+    create_pool(&market.custody, 1, 3);
+    fund(&market.env, bob(), market.tokens[0], DEPTH);
+    market.env.set_caller(bob().owner);
+    let above = OpenPositionArgs {
+        tick_lower: 60,
+        tick_upper: 600,
+        ..open_args((1, 3), DEPTH, 0, dex_balance())
+    };
+    run(crate::flows::open_position(&market.custody, &above)).unwrap();
+    market.env.set_caller(alice().owner);
+    let gap = key(1, 3);
+    for amount_given in [1, 2, 3, 10, 1_000, 1_000_000] {
+        for exact_in in [true, false] {
+            let args = match exact_in {
+                true => exact_input(&[1, 3], amount_given, 0, dex_balance(), to_dex()),
+                false => exact_output(&[1, 3], amount_given, max, dex_balance(), to_dex()),
+            };
+            assert_eq!(
+                refused_moving_nothing(&market, &args),
+                SwapFailure::NotEnoughLiquidity { pool: gap },
+                "{amount_given}"
+            );
+        }
+    }
+    let mut paid_some = false;
+    for amount_given in [1, 2, 3, 10, 1_000, 1_000_000] {
+        for exact_in in [true, false] {
+            let args = match exact_in {
+                true => exact_input(&[3, 1], amount_given, 0, dex_balance(), to_dex()),
+                false => exact_output(&[3, 1], amount_given, max, dex_balance(), to_dex()),
+            };
+            let rows = store_rows();
+            match swap_now(&market, &args) {
+                Ok(ok) => {
+                    assert!(amount(&ok.amount_out) > 0 && amount(&ok.amount_in) > 0);
+                    assert!(pool_row(&gap).tick >= 60, "the swap reached the liquidity");
+                    paid_some = true;
+                }
+                Err(SwapError::Rejected(failure)) => {
+                    assert_eq!(failure, SwapFailure::ZeroOutput { pool: gap });
+                    assert_eq!(store_rows(), rows);
+                }
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+    }
+    assert!(paid_some);
+    assert_books();
 }
