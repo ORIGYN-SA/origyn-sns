@@ -11,11 +11,11 @@ use swapic_dex_api_canister::get_pools::GetPoolsArgs;
 use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::open_position::{self, OpenPositionArgs};
 use swapic_dex_api_canister::remove_liquidity::{self, RemoveLiquidityArgs};
-use swapic_dex_api_canister::swap::{self, SwapArgs};
+use swapic_dex_api_canister::swap::{self, SwapArgs, SwapOk};
 use swapic_dex_api_canister::{
     quote, quote_many, Delivery, Destination, ExactInputParams, ExactOutputParams, LedgerKind,
     LiquidityAmounts, PathKey, PoolKey, PoolView, PositionView, QuoteArgs, Source, SwapRoute,
-    WithdrawalStatus,
+    Withdrawal, WithdrawalStatus,
 };
 use swapic_dex_core::events::{Event, EventKind};
 use swapic_dex_core::store::Snapshot;
@@ -462,6 +462,14 @@ pub fn took_out(
     );
     let given = [0, 1].map(|i| reserves_before[i] - totals[i]);
     assert_eq!(reserves(c, pool), given);
+}
+
+/// The withdrawal that delivers the output of a swap to a wallet.
+pub fn withdrawal_of(ok: &SwapOk) -> Withdrawal {
+    match &ok.delivery {
+        Delivery::Wallet(withdrawal) => withdrawal.clone(),
+        other => panic!("not a withdrawal: {other:?}"),
+    }
 }
 
 impl CustodyEnv {

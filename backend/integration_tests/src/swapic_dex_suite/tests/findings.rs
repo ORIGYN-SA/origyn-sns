@@ -18,7 +18,7 @@ use swapic_dex_api_canister::swap::{self, SwapError, SwapOk};
 use swapic_dex_api_canister::{
     deposit, get_pool, open_position, quote, quote_many, Delivery, LiquidityAmounts,
     LiquidityFailure, PauseState, PoolKey, PoolView, QuoteArgs, SwapFailure, SwapRoute, TickView,
-    TransferPurpose, Withdrawal, WithdrawalStatus,
+    TransferPurpose, WithdrawalStatus,
 };
 use swapic_dex_core::events::{self, Event, EventKind};
 use swapic_dex_core::journal::{memo, Purpose, DEPOSIT_MEMO_PREFIX};
@@ -33,8 +33,8 @@ use crate::swapic_dex_suite::setup::fake_ledger::{Method, ReceivedArg};
 use crate::swapic_dex_suite::setup::trading::{
     add_from, amounts, collect_args, delivered, exact_input, exact_output, from_dex, from_wallet,
     fund, holdings, lands, nat, open_args, path, price_one, provider, quote_of, raw, remove_args,
-    reserve, swap_args, to_dex, to_wallet, took_out, Pool, DEPTH, FEE_HIGH, FEE_LOW, FEE_LOWEST,
-    FEE_MEDIUM,
+    reserve, swap_args, to_dex, to_wallet, took_out, withdrawal_of, Pool, DEPTH, FEE_HIGH, FEE_LOW,
+    FEE_LOWEST, FEE_MEDIUM,
 };
 
 /// The most a call may cost, in instructions.
@@ -1355,13 +1355,6 @@ fn settle_lost(c: &CustodyEnv) {
     c.advance(TIMEOUT_SECONDS);
     c.run_settle_timer();
     c.run_settle_timer();
-}
-
-fn withdrawal_of(ok: &SwapOk) -> Withdrawal {
-    match &ok.delivery {
-        Delivery::Wallet(withdrawal) => withdrawal.clone(),
-        other => panic!("not a withdrawal: {other:?}"),
-    }
 }
 
 #[test]
