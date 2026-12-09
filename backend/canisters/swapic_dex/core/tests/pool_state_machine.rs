@@ -1,0 +1,903 @@
+//! The property state machine: random sequences of the trading operations on one DEX,
+//! through its event log. Deposits and withdrawals, pools at assorted tiers and prices (the
+//! ends of the price range included, each first pool seeded with a full range position),
+//! positions opened (often several of one owner on one range), liquidity added and removed,
+//! fees collected and multi-hop swaps sized to the pools they enter, each paid from the
+//! DEX balance or the wallet and delivered to either.
+//!
+//! After every step: every invariant (ticks and bitmap, pool collateral, active liquidity,
+//! books never negative and holding exactly what came in), and no refusal a sound state
+//! cannot give. Probe steps check the swap properties on the state reached: a round trip
+//! makes no money, more in never gives less out, exact input and exact output agree, and a
+//! multi-hop route equals its hops one by one. After every sequence: the log rebuilds the
+//! live state and re-runs with no divergence.
+
+mod pool_support;
+
+use alloy_primitives::U256;
+use pool_support::dex::{balance_swap, desired, exact_input, exact_output, Dex, TOKEN_FEE};
+use pool_support::{account, encode_price_sqrt, ledger};
+use proptest::prelude::*;
+use swapic_dex_core::events::{Delivery, FundingOf, LiquidityRemoved, RefundReason, Source};
+use swapic_dex_core::journal::ErrorText;
+use swapic_dex_core::math::tick_math::{MAX_SQRT_PRICE, MAX_TICK, MIN_SQRT_PRICE, MIN_TICK};
+use swapic_dex_core::ops::{
+    self, CollectFeesArgs, CreatePoolFailure, Destination, LiquidityFailure, Quote,
+    RemoveLiquidityArgs, SwapArgs, SwapFailure,
+};
+use swapic_dex_core::route::RouteRequest;
+use swapic_dex_core::store::{Overlay, Store, StoreScan};
+use swapic_dex_core::types::{Account, PoolId, PositionId, PositionState, TokenId, TransferId};
+
+const TOKENS: u8 = 4;
+const ACCOUNTS: u8 = 3;
+/// Uniswap v3's tiers. A spacing of 1 has a bitmap word every 256 ticks, so a swap to the
+/// edge of the range takes thousands of passes; the extremes and the v3 suites cover it.
+const TIERS: [(u32, i32); 3] = [(500, 10), (3_000, 60), (10_000, 200)];
+/// Position ranges in tick spacings, around tick zero or the pool's tick; `None` is the full
+/// range.
+const RANGES: [Option<(i32, i32)>; 6] = [
+    Some((-1, 1)),
+    Some((-10, 10)),
+    Some((-100, 30)),
+    Some((5, 50)),
+    Some((-60, -5)),
+    None,
+];
+const START_BALANCE: u128 = 1_000_000_000_000_000_000_000_000_000_000;
+
+fn prices() -> [U256; 7] {
+    [
+        encode_price_sqrt(1, 1),
+        encode_price_sqrt(2, 1),
+        encode_price_sqrt(1, 3),
+        encode_price_sqrt(1_000_000, 1),
+        encode_price_sqrt(1, 1_000_000),
+        U256::from(MIN_SQRT_PRICE),
+        U256::from(MAX_SQRT_PRICE) - U256::from(1u8),
+    ]
+}
+
+/// Amounts from 1 to 10^28, spread about evenly over their number of digits.
+fn amount() -> impl Strategy<Value = u128> {
+    (0u32..28).prop_flat_map(|digits| {
+        let low = 10u128.pow(digits);
+        low..low * 10
+    })
+}
+
+/// The share of a position's liquidity a removal takes; 100 takes it all and closes the
+/// position.
+fn percent() -> impl Strategy<Value = u128> {
+    prop_oneof![3 => 1..=99u128, 1 => Just(100u128)]
+}
+
+/// A swap amount relative to a pool's reserve: `permille` thousandths of it, shifted right
+/// by `shift` bits.
+fn size() -> impl Strategy<Value = (u32, u128)> {
+    (0u32..48, 1..=1_000u128)
+}
+
+/// The amount `size` picks for a pool holding `reserve` of the token: at least 1.
+fn sized(reserve: u128, (shift, permille): (u32, u128)) -> u128 {
+    (reserve / 1_000 * permille)
+        .checked_shr(shift)
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// A route as a walk over the pools: its first token, then a pick among the pools to a
+/// token not yet visited for each further hop.
+fn walk() -> impl Strategy<Value = (u8, Vec<usize>)> {
+    (1..=TOKENS, prop::collection::vec(any::<usize>(), 1..=3))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Minimums {
+    Zero,
+    /// Exactly what a dry run says lands: must pass.
+    Landed,
+    /// One more of token0 than lands: must be refused.
+    AboveLanded,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Deposit {
+        account: u8,
+        token: u8,
+        amount: u128,
+    },
+    Withdraw {
+        account: u8,
+        token: u8,
+        percent: u128,
+    },
+    SettleWithdrawal {
+        pick: usize,
+    },
+    CreatePool {
+        token0: u8,
+        token1: u8,
+        tier: usize,
+        price: usize,
+    },
+    Open {
+        owner: u8,
+        pool: usize,
+        range: usize,
+        at_price: bool,
+        amounts: (u128, u128),
+        wallet: bool,
+    },
+    /// Another position of an open position's owner on the same range.
+    Reopen {
+        position: usize,
+        amounts: (u128, u128),
+        wallet: bool,
+    },
+    Add {
+        position: usize,
+        amounts: (u128, u128),
+        wallet: bool,
+    },
+    Remove {
+        position: usize,
+        percent: u128,
+        minimums: Minimums,
+        to_wallet: bool,
+    },
+    Collect {
+        position: usize,
+        to_wallet: bool,
+    },
+    Swap {
+        trader: u8,
+        walk: (u8, Vec<usize>),
+        exact_in: bool,
+        size: (u32, u128),
+        from_wallet: bool,
+        to_wallet: bool,
+    },
+    Probe {
+        trader: u8,
+        walk: (u8, Vec<usize>),
+        size: (u32, u128),
+        more: (u32, u128),
+    },
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let minimums = prop_oneof![
+        Just(Minimums::Zero),
+        Just(Minimums::Landed),
+        Just(Minimums::AboveLanded)
+    ];
+    prop_oneof![
+        1 => (0..ACCOUNTS, 1..=TOKENS, amount())
+            .prop_map(|(account, token, amount)| Step::Deposit { account, token, amount }),
+        1 => (0..ACCOUNTS, 1..=TOKENS, 1..=100u128)
+            .prop_map(|(account, token, percent)| Step::Withdraw { account, token, percent }),
+        1 => any::<usize>().prop_map(|pick| Step::SettleWithdrawal { pick }),
+        1 => ((1..=TOKENS, 1..=TOKENS), 0..TIERS.len(), 0..prices().len()).prop_map(
+            |((token0, token1), tier, price)| Step::CreatePool { token0, token1, tier, price }
+        ),
+        4 => (
+            (0..ACCOUNTS, any::<usize>()),
+            (0..RANGES.len(), any::<bool>()),
+            (amount(), amount()),
+            any::<bool>(),
+        )
+            .prop_map(|((owner, pool), (range, at_price), amounts, wallet)| Step::Open {
+                owner,
+                pool,
+                range,
+                at_price,
+                amounts,
+                wallet,
+            }),
+        2 => (any::<usize>(), (amount(), amount()), any::<bool>())
+            .prop_map(|(position, amounts, wallet)| Step::Reopen { position, amounts, wallet }),
+        2 => (any::<usize>(), (amount(), amount()), any::<bool>())
+            .prop_map(|(position, amounts, wallet)| Step::Add { position, amounts, wallet }),
+        3 => (any::<usize>(), percent(), minimums, any::<bool>()).prop_map(
+            |(position, percent, minimums, to_wallet)| Step::Remove {
+                position,
+                percent,
+                minimums,
+                to_wallet,
+            }
+        ),
+        2 => (any::<usize>(), any::<bool>())
+            .prop_map(|(position, to_wallet)| Step::Collect { position, to_wallet }),
+        8 => (
+            (0..ACCOUNTS, walk()),
+            (any::<bool>(), size()),
+            (any::<bool>(), any::<bool>()),
+        )
+            .prop_map(|((trader, walk), (exact_in, size), (from_wallet, to_wallet))| {
+                Step::Swap { trader, walk, exact_in, size, from_wallet, to_wallet }
+            }),
+        3 => (0..ACCOUNTS, walk(), size(), size()).prop_map(|(trader, walk, size, more)| {
+            Step::Probe { trader, walk, size, more }
+        }),
+    ]
+}
+
+/// A pool a sequence starts with: a sorted pair, a tier, a price and the amounts of its
+/// full range seed position.
+#[derive(Clone, Debug)]
+struct FirstPool {
+    tokens: (u8, u8),
+    tier: usize,
+    price: usize,
+    seed: (u128, u128),
+}
+
+fn first_pools() -> impl Strategy<Value = Vec<FirstPool>> {
+    let pair = (1..TOKENS).prop_flat_map(|token0| (Just(token0), token0 + 1..=TOKENS));
+    let pool = (
+        pair,
+        0..TIERS.len(),
+        0..prices().len(),
+        (amount(), amount()),
+    )
+        .prop_map(|(tokens, tier, price, seed)| FirstPool {
+            tokens,
+            tier,
+            price,
+            seed,
+        });
+    prop::collection::vec(pool, 1..=5)
+}
+
+fn pick<T: Copy>(items: &[T], index: usize) -> Option<T> {
+    items.get(index.checked_rem(items.len())?).copied()
+}
+
+/// What lands of `wanted` from an operation's deliveries: a credit in full, a withdrawal
+/// minus its fee.
+fn landed(deliveries: &[Delivery], wanted: TokenId) -> u128 {
+    deliveries
+        .iter()
+        .map(|delivery| match *delivery {
+            Delivery::DexBalance { token, amount, .. } if token == wanted => amount,
+            Delivery::Wallet {
+                token,
+                gross: amount,
+                fee,
+                ..
+            } if token == wanted => amount - fee,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// An exact input route through `tokens` and the pools of `fees`.
+fn input_route(tokens: &[u8], fees: &[u32]) -> RouteRequest {
+    let hops: Vec<(u8, u32)> = tokens[1..]
+        .iter()
+        .copied()
+        .zip(fees.iter().copied())
+        .collect();
+    exact_input(tokens[0], &hops)
+}
+
+/// The same route, the output amount fixed.
+fn output_route(tokens: &[u8], fees: &[u32]) -> RouteRequest {
+    let last = tokens.len() - 1;
+    let hops: Vec<(u8, u32)> = tokens[..last]
+        .iter()
+        .copied()
+        .zip(fees.iter().copied())
+        .collect();
+    exact_output(&hops, tokens[last])
+}
+
+fn destination(account: Account, to_wallet: bool) -> Destination {
+    if to_wallet {
+        Destination::Wallet(account)
+    } else {
+        Destination::DexBalance(account)
+    }
+}
+
+/// Refusals a sound state gives for amounts the caller chose.
+fn refused_liquidity(failure: LiquidityFailure) {
+    match failure {
+        LiquidityFailure::InsufficientDexBalance { .. }
+        | LiquidityFailure::ZeroLiquidity
+        | LiquidityFailure::TickLiquidityOverflow { .. }
+        | LiquidityFailure::AmountTooLarge => {}
+        failure => panic!("a liquidity call refused for {failure:?}"),
+    }
+}
+
+fn refused_swap(failure: SwapFailure) {
+    match failure {
+        SwapFailure::InsufficientDexBalance { .. }
+        | SwapFailure::NotEnoughLiquidity { .. }
+        | SwapFailure::ZeroOutput { .. }
+        | SwapFailure::TooMuchRequested { .. }
+        | SwapFailure::AmountOutBelowFee { .. }
+        | SwapFailure::AmountTooLarge => {}
+        failure => panic!("a swap refused for {failure:?}"),
+    }
+}
+
+fn failed_after_deposit() -> RefundReason {
+    RefundReason::FailedAfterPull {
+        error: ErrorText::new("refused"),
+    }
+}
+
+struct Machine {
+    dex: Dex,
+    pools: Vec<PoolId>,
+    /// Every position opened, closed ones included.
+    positions: Vec<PositionId>,
+}
+
+impl Machine {
+    fn new(first_pools: &[FirstPool]) -> Self {
+        let mut machine = Self {
+            dex: Dex::new(&TIERS, TOKENS),
+            pools: Vec::new(),
+            positions: Vec::new(),
+        };
+        for index in 0..ACCOUNTS {
+            for token in 1..=TOKENS {
+                let id = machine.dex.token(token);
+                machine.dex.deposit(account(index), id, START_BALANCE);
+            }
+        }
+        for first in first_pools {
+            let (token0, token1) = first.tokens;
+            if let Some(pool) = machine.create_pool(token0, token1, first.tier, first.price) {
+                let full = machine.range_of(pool, RANGES.len() - 1, false).unwrap();
+                machine.open(account(0), pool, full, first.seed, false);
+            }
+        }
+        machine
+    }
+
+    fn run(&mut self, step: &Step) {
+        match step.clone() {
+            Step::Deposit {
+                account: index,
+                token,
+                amount,
+            } => {
+                let token = self.dex.token(token);
+                self.dex.deposit(account(index), token, amount);
+            }
+            Step::Withdraw {
+                account: index,
+                token,
+                percent,
+            } => self.withdraw(account(index), self.dex.token(token), percent),
+            Step::SettleWithdrawal { pick } => self.settle_withdrawal(pick),
+            Step::CreatePool {
+                token0,
+                token1,
+                tier,
+                price,
+            } => {
+                self.create_pool(token0, token1, tier, price);
+            }
+            Step::Open {
+                owner,
+                pool,
+                range,
+                at_price,
+                amounts,
+                wallet,
+            } => {
+                let pool = pick(&self.pools, pool);
+                if let Some((pool, range)) =
+                    pool.and_then(|pool| Some((pool, self.range_of(pool, range, at_price)?)))
+                {
+                    self.open(account(owner), pool, range, amounts, wallet);
+                }
+            }
+            Step::Reopen {
+                position,
+                amounts,
+                wallet,
+            } => {
+                let open: Vec<PositionState> = self
+                    .dex
+                    .live
+                    .scan_positions()
+                    .into_iter()
+                    .map(|(_, held)| held)
+                    .collect();
+                if let Some(held) = pick(&open, position) {
+                    let range = (held.tick_lower, held.tick_upper);
+                    self.open(held.owner, held.pool, range, amounts, wallet);
+                }
+            }
+            Step::Add {
+                position,
+                amounts,
+                wallet,
+            } => {
+                if let Some(position) = pick(&self.positions, position) {
+                    self.add(position, amounts, wallet);
+                }
+            }
+            Step::Remove {
+                position,
+                percent,
+                minimums,
+                to_wallet,
+            } => {
+                if let Some(position) = pick(&self.positions, position) {
+                    self.remove(position, percent, minimums, to_wallet);
+                }
+            }
+            Step::Collect {
+                position,
+                to_wallet,
+            } => {
+                if let Some(position) = pick(&self.positions, position) {
+                    self.collect(position, to_wallet);
+                }
+            }
+            Step::Swap {
+                trader,
+                walk,
+                exact_in,
+                size,
+                from_wallet,
+                to_wallet,
+            } => {
+                if let Some((tokens, fees)) = self.route(walk) {
+                    let reserve = if exact_in {
+                        self.reserve(&tokens[..2], fees[0])
+                    } else {
+                        let last = tokens.len() - 1;
+                        self.reserve(&[tokens[last], tokens[last - 1]], fees[last - 1])
+                    };
+                    let amount = sized(reserve, size);
+                    let wallets = (from_wallet, to_wallet);
+                    self.swap(account(trader), (&tokens, &fees), exact_in, amount, wallets);
+                }
+            }
+            Step::Probe {
+                trader,
+                walk,
+                size,
+                more,
+            } => {
+                if let Some((tokens, fees)) = self.route(walk) {
+                    let reserve = self.reserve(&tokens[..2], fees[0]);
+                    let amounts = (sized(reserve, size), sized(reserve, more));
+                    self.probe(account(trader), &tokens, &fees, amounts);
+                }
+            }
+        }
+        self.dex.check_state();
+    }
+
+    fn withdraw(&mut self, account: Account, token: TokenId, percent: u128) {
+        let amount = self.dex.balance(account, token) / 100 * percent;
+        if amount > TOKEN_FEE {
+            self.dex.withdraw(account, token, amount);
+        }
+    }
+
+    fn settle_withdrawal(&mut self, index: usize) {
+        let withdrawals: Vec<TransferId> = self
+            .dex
+            .live
+            .scan_transfers()
+            .into_iter()
+            .filter(|(_, record)| record.is_push())
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(transfer) = pick(&withdrawals, index) {
+            self.dex.settle_withdrawal(transfer);
+        }
+    }
+
+    fn create_pool(&mut self, token0: u8, token1: u8, tier: usize, price: usize) -> Option<PoolId> {
+        let fee = TIERS[tier].0;
+        match self.dex.create_pool(token0, token1, fee, prices()[price]) {
+            Ok(pool) => {
+                self.pools.push(pool);
+                Some(pool)
+            }
+            Err(
+                CreatePoolFailure::TokensOutOfOrderOrEqual { .. }
+                | CreatePoolFailure::PoolAlreadyInitialized { .. },
+            ) => None,
+            Err(failure) => panic!("create pool refused for {failure:?}"),
+        }
+    }
+
+    /// The range `RANGES[index]` of `pool`, around tick zero or the pool's tick, cut to the
+    /// ticks the spacing can use; `None` when nothing is left of it.
+    fn range_of(&self, pool: PoolId, index: usize, at_price: bool) -> Option<(i32, i32)> {
+        let state = self.dex.pool(pool);
+        let spacing = state.tick_spacing.get();
+        let (min, max) = (MIN_TICK / spacing * spacing, MAX_TICK / spacing * spacing);
+        let Some((lower, upper)) = RANGES[index] else {
+            return Some((min, max));
+        };
+        let center = if at_price {
+            state.tick.div_euclid(spacing) * spacing
+        } else {
+            0
+        };
+        let lower = (center + lower * spacing).clamp(min, max);
+        let upper = (center + upper * spacing).clamp(min, max);
+        (lower < upper).then_some((lower, upper))
+    }
+
+    /// Deposits `amounts` of the pool's tokens from the wallet of `owner`, runs `op` on them
+    /// and sends them back if it refuses, as the canister's wallet flows do.
+    fn paid_from_wallet<T>(
+        &mut self,
+        owner: Account,
+        pool: PoolId,
+        amounts: (u128, u128),
+        call: FundingOf,
+        op: impl FnOnce(&mut Dex) -> Result<T, LiquidityFailure>,
+    ) -> Result<T, LiquidityFailure> {
+        let state = self.dex.pool(pool);
+        let deposits = [(state.token0, amounts.0), (state.token1, amounts.1)];
+        let (event, credited) = self.dex.deposit_for_call(owner, &deposits, call);
+        let result = op(&mut self.dex);
+        if result.is_err() {
+            let reason = failed_after_deposit();
+            self.dex.refund(event, call, reason, &credited).unwrap();
+        }
+        result
+    }
+
+    fn open(
+        &mut self,
+        owner: Account,
+        pool: PoolId,
+        range: (i32, i32),
+        amounts: (u128, u128),
+        wallet: bool,
+    ) {
+        let desired = desired(amounts.0, amounts.1);
+        let result = if wallet {
+            let call = FundingOf::OpenPosition { pool };
+            self.paid_from_wallet(owner, pool, amounts, call, |dex| {
+                dex.open(owner, pool, range, desired, Source::Wallet)
+            })
+        } else {
+            self.dex
+                .open(owner, pool, range, desired, Source::DexBalance)
+        };
+        match result {
+            Ok(added) => {
+                assert!(added.opened);
+                self.positions.push(added.position);
+            }
+            Err(failure) => refused_liquidity(failure),
+        }
+    }
+
+    fn add(&mut self, position: PositionId, amounts: (u128, u128), wallet: bool) {
+        let Some(held) = self.dex.live.position(position) else {
+            let closed = self
+                .dex
+                .add(account(0), position, desired(1, 1), Source::DexBalance);
+            assert_eq!(closed, Err(LiquidityFailure::PositionNotFound(position)));
+            return;
+        };
+        let desired = desired(amounts.0, amounts.1);
+        let result = if wallet {
+            let call = FundingOf::AddLiquidity { position };
+            self.paid_from_wallet(held.owner, held.pool, amounts, call, |dex| {
+                dex.add(held.owner, position, desired, Source::Wallet)
+            })
+        } else {
+            self.dex
+                .add(held.owner, position, desired, Source::DexBalance)
+        };
+        if let Err(failure) = result {
+            refused_liquidity(failure);
+        }
+    }
+
+    fn remove(&mut self, position: PositionId, percent: u128, minimums: Minimums, to_wallet: bool) {
+        let Some(held) = self.dex.live.position(position) else {
+            let closed = self.dex.remove(RemoveLiquidityArgs {
+                caller: account(0).owner,
+                position,
+                liquidity: None,
+                amount0_min: 0,
+                amount1_min: 0,
+                to: Destination::DexBalance(account(0)),
+                deadline: None,
+            });
+            assert_eq!(closed, Err(LiquidityFailure::PositionNotFound(position)));
+            return;
+        };
+        let liquidity = (percent < 100).then(|| (held.liquidity / 100 * percent).max(1));
+        let args = RemoveLiquidityArgs {
+            caller: held.owner.owner,
+            position,
+            liquidity,
+            amount0_min: 0,
+            amount1_min: 0,
+            to: destination(held.owner, to_wallet),
+            deadline: None,
+        };
+        let state = self.dex.pool(held.pool);
+        let dry = self.dry_remove(&args);
+        let deliveries = &dry.deliveries;
+        let lands = (
+            landed(deliveries, state.token0),
+            landed(deliveries, state.token1),
+        );
+        let (amount0_min, amount1_min) = match minimums {
+            Minimums::Zero => (0, 0),
+            Minimums::Landed => lands,
+            Minimums::AboveLanded => (lands.0 + 1, lands.1),
+        };
+        let result = self.dex.remove(RemoveLiquidityArgs {
+            amount0_min,
+            amount1_min,
+            ..args
+        });
+        match (minimums, result) {
+            (Minimums::AboveLanded, Err(LiquidityFailure::PriceSlippageCheck { .. })) => {}
+            (Minimums::Zero, Ok(removed)) => assert_eq!(removed, dry),
+            (Minimums::Landed, Ok(removed)) => {
+                assert_eq!(removed.deliveries, dry.deliveries);
+                assert_eq!(
+                    (removed.amount0, removed.amount1),
+                    (dry.amount0, dry.amount1)
+                );
+            }
+            (minimums, result) => panic!("a removal with {minimums:?} minimums: {result:?}"),
+        }
+    }
+
+    fn dry_remove(&self, args: &RemoveLiquidityArgs) -> LiquidityRemoved {
+        let mut dry_run = Overlay::new(&self.dex.live);
+        ops::remove_liquidity(&mut dry_run, args, self.dex.next_commit()).unwrap()
+    }
+
+    fn collect(&mut self, position: PositionId, to_wallet: bool) {
+        let Some(held) = self.dex.live.position(position) else {
+            let closed = self.dex.collect(CollectFeesArgs {
+                caller: account(0).owner,
+                position,
+                to: Destination::DexBalance(account(0)),
+            });
+            assert_eq!(closed, Err(LiquidityFailure::PositionNotFound(position)));
+            return;
+        };
+        let args = CollectFeesArgs {
+            caller: held.owner.owner,
+            position,
+            to: destination(held.owner, to_wallet),
+        };
+        let collected = self.dex.collect(args).unwrap();
+        let state = self.dex.pool(held.pool);
+        let deliveries = &collected.deliveries;
+        for (token, fees) in [
+            (state.token0, collected.fees0),
+            (state.token1, collected.fees1),
+        ] {
+            let fee = if to_wallet && fees > TOKEN_FEE {
+                TOKEN_FEE
+            } else {
+                0
+            };
+            assert_eq!(landed(deliveries, token), fees - fee);
+        }
+    }
+
+    /// What the pool between `pair` with `fee` holds of the pair's first token.
+    fn reserve(&self, pair: &[u8], fee: u32) -> u128 {
+        let (token0, token1) = (ledger(pair[0].min(pair[1])), ledger(pair[0].max(pair[1])));
+        let pool = ops::pool_for_key(&self.dex.live, token0, token1, fee).unwrap();
+        let state = self.dex.pool(pool);
+        if pair[0] < pair[1] {
+            state.reserve0
+        } else {
+            state.reserve1
+        }
+    }
+
+    /// The tokens and pool fees of a walk from `start`: each pick chooses among the pools
+    /// from the last token to one not yet visited, and the walk stops where there is none.
+    /// `None` when it has no hop.
+    fn route(&self, (start, picks): (u8, Vec<usize>)) -> Option<(Vec<u8>, Vec<u32>)> {
+        let mut tokens = vec![start];
+        let mut fees = Vec::new();
+        for choice in picks {
+            let last = TokenId(u32::from(tokens[tokens.len() - 1]) - 1);
+            let options: Vec<(u8, u32)> = self
+                .pools
+                .iter()
+                .map(|pool| self.dex.pool(*pool))
+                .filter_map(|state| {
+                    let next = match (state.token0 == last, state.token1 == last) {
+                        (true, _) => state.token1,
+                        (_, true) => state.token0,
+                        _ => return None,
+                    };
+                    let next = u8::try_from(next.0 + 1).unwrap();
+                    (!tokens.contains(&next)).then_some((next, state.fee.pips()))
+                })
+                .collect();
+            let Some((next, fee)) = pick(&options, choice) else {
+                break;
+            };
+            tokens.push(next);
+            fees.push(fee);
+        }
+        (!fees.is_empty()).then_some((tokens, fees))
+    }
+
+    fn swap(
+        &mut self,
+        trader: Account,
+        (tokens, fees): (&[u8], &[u32]),
+        exact_in: bool,
+        amount: u128,
+        (from_wallet, to_wallet): (bool, bool),
+    ) {
+        let request = if exact_in {
+            input_route(tokens, fees)
+        } else {
+            output_route(tokens, fees)
+        };
+        let token_in = self.dex.token(tokens[0]);
+        let limit = match (exact_in, from_wallet) {
+            (true, _) => 0,
+            (false, true) => amount.saturating_mul(3).saturating_add(100),
+            (false, false) => self.dex.balance(trader, token_in),
+        };
+        let args = SwapArgs {
+            from: trader,
+            source: Source::DexBalance,
+            to: destination(trader, to_wallet),
+            amount,
+            limit,
+            deadline: None,
+        };
+        let result = if from_wallet {
+            let deposited = if exact_in { amount } else { limit };
+            let (event, credited) =
+                self.dex
+                    .deposit_for_call(trader, &[(token_in, deposited)], FundingOf::Swap);
+            let wallet = SwapArgs {
+                source: Source::Wallet,
+                ..args
+            };
+            let result = self.dex.swap(&request, wallet);
+            if result.is_err() {
+                let reason = failed_after_deposit();
+                self.dex
+                    .refund(event, FundingOf::Swap, reason, &credited)
+                    .unwrap();
+            }
+            result
+        } else {
+            self.dex.swap(&request, args)
+        };
+        match result {
+            Ok(swapped) => {
+                assert_eq!(swapped.hops.len(), tokens.len() - 1);
+                let delivered = std::slice::from_ref(&swapped.delivery);
+                assert_eq!(landed(delivered, swapped.token_out), swapped.amount_out);
+                if exact_in {
+                    assert_eq!(swapped.amount_in, amount);
+                    assert!(swapped.amount_out > 0);
+                } else {
+                    assert_eq!(swapped.amount_out, amount);
+                    assert!(swapped.amount_in > 0 && swapped.amount_in <= limit);
+                }
+            }
+            Err(failure) => refused_swap(failure),
+        }
+    }
+
+    /// The swap properties on the state reached, nothing written.
+    fn probe(&self, trader: Account, tokens: &[u8], fees: &[u32], (amount, more): (u128, u128)) {
+        let forward = input_route(tokens, fees);
+        let Ok(quoted) = self.dex.quote(&forward, amount) else {
+            return;
+        };
+        assert_eq!(quoted.amount_in, amount);
+        self.input_hop_by_hop(tokens, fees, &quoted);
+        if let Ok(bigger) = self.dex.quote(&forward, amount + more) {
+            assert!(
+                bigger.amount_out >= quoted.amount_out,
+                "more in gave less out"
+            );
+        }
+        // Exact output of what an exact input gives may cost more than that input: when the
+        // output's rounding equals a whole step's, the output side takes the whole step. What
+        // it asks for always buys at least the output.
+        let backward = output_route(tokens, fees);
+        let needed = self.dex.quote(&backward, quoted.amount_out).unwrap();
+        assert_eq!(needed.amount_out, quoted.amount_out);
+        self.output_hop_by_hop(tokens, fees, &needed);
+        let again = self.dex.quote(&forward, needed.amount_in).unwrap();
+        assert!(
+            again.amount_out >= quoted.amount_out,
+            "exact in and exact out disagree"
+        );
+        if let Ok(larger) = self.dex.quote(&backward, quoted.amount_out + more) {
+            assert!(
+                larger.amount_in >= needed.amount_in,
+                "more out needed less in"
+            );
+        }
+        self.round_trip(trader, tokens, fees, amount);
+    }
+
+    /// Each hop of an exact input route equals that hop quoted alone on what the hop before
+    /// it gave.
+    fn input_hop_by_hop(&self, tokens: &[u8], fees: &[u32], whole: &Quote) {
+        assert_eq!(whole.hops.len(), fees.len());
+        let mut carried = whole.amount_in;
+        for ((pair, fee), record) in tokens.windows(2).zip(fees).zip(&whole.hops) {
+            let single = exact_input(pair[0], &[(pair[1], *fee)]);
+            let hop = self.dex.quote(&single, carried).unwrap();
+            assert_eq!(hop.hops, vec![*record]);
+            carried = hop.amount_out;
+        }
+        assert_eq!(carried, whole.amount_out);
+    }
+
+    /// Each hop of an exact output route equals that hop quoted alone, from the last hop
+    /// back, for what the hop after it needs.
+    fn output_hop_by_hop(&self, tokens: &[u8], fees: &[u32], whole: &Quote) {
+        assert_eq!(whole.hops.len(), fees.len());
+        let mut carried = whole.amount_out;
+        for ((pair, fee), record) in tokens.windows(2).zip(fees).zip(&whole.hops).rev() {
+            let single = exact_output(&[(pair[0], *fee)], pair[1]);
+            let hop = self.dex.quote(&single, carried).unwrap();
+            assert_eq!(hop.hops, vec![*record]);
+            carried = hop.amount_in;
+        }
+        assert_eq!(carried, whole.amount_in);
+    }
+
+    /// No free money: `amount` in, the whole output back the same way, at most `amount`
+    /// returns.
+    fn round_trip(&self, trader: Account, tokens: &[u8], fees: &[u32], amount: u128) {
+        let mut dex = self.dex.clone();
+        let there = input_route(tokens, fees);
+        let Ok(went) = dex.swap(&there, balance_swap(trader, amount, 0)) else {
+            return;
+        };
+        let back_tokens: Vec<u8> = tokens.iter().rev().copied().collect();
+        let back_fees: Vec<u32> = fees.iter().rev().copied().collect();
+        let back = input_route(&back_tokens, &back_fees);
+        match dex.swap(&back, balance_swap(trader, went.amount_out, 0)) {
+            Ok(came) => assert!(came.amount_out <= amount, "a round trip made money"),
+            Err(SwapFailure::ZeroOutput { .. } | SwapFailure::NotEnoughLiquidity { .. }) => {}
+            Err(failure) => panic!("the way back refused for {failure:?}"),
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+    #[test]
+    fn random_operations_keep_every_invariant(
+        first_pools in first_pools(),
+        steps in prop::collection::vec(step(), 4..=32),
+    ) {
+        let mut machine = Machine::new(&first_pools);
+        for step in &steps {
+            machine.run(step);
+        }
+        machine.dex.check();
+    }
+}

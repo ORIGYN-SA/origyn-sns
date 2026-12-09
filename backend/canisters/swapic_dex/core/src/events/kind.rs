@@ -412,6 +412,9 @@ pub struct HopRecord {
     /// Loop passes the hop used from the step budget.
     #[n(9)]
     pub steps: u32,
+    /// The initialized ticks the hop crossed, as Uniswap's QuoterV2 counts them.
+    #[n(10)]
+    pub initialized_ticks_crossed: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
