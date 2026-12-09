@@ -104,7 +104,7 @@ impl Controls {
     /// Records a received call and returns its plan, if one is queued.
     pub fn take(&mut self, received: Received) -> Option<Plan> {
         let method = received.arg.method();
-        self.received.push(received);
+        self.received.extend([received]);
         self.plans.get_mut(&method)?.pop_front()
     }
 
@@ -147,7 +147,7 @@ impl Controls {
     }
 
     pub fn record_reentry(&mut self, reply: Result<Vec<u8>, String>) {
-        self.reentries.push(reply);
+        self.reentries.extend([reply]);
     }
 
     pub fn received(&self) -> &[Received] {

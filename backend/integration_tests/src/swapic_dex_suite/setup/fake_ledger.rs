@@ -173,12 +173,13 @@ impl FakeLedger {
         self.update::<_, ()>("set_fee", &Nat::from(fee))
     }
 
-    pub fn mint(&self, to: Account, amount: u128) {
+    /// Adds `amount` to `to` and returns the block index.
+    pub fn mint(&self, to: Account, amount: u128) -> Nat {
         let args = MintArgs {
             to,
             amount: Nat::from(amount),
         };
-        self.update::<_, Nat>("mint", &args);
+        self.update("mint", &args)
     }
 
     pub fn set_allowance(&self, owner: Account, spender: Account, amount: u128) {

@@ -22,11 +22,12 @@ use swapic_dex_api_canister::{
     TransferView,
 };
 use swapic_dex_core::events::{self, Event, EventKind};
+use swapic_dex_core::store::Snapshot;
 
 use crate::client::icrc1_icrc2_token::{icrc1_balance_of, icrc1_transfer, icrc2_approve};
 use crate::client::pocket::{execute_query, execute_update, unwrap_response};
-use crate::swapic_dex_suite::invariants;
-use crate::swapic_dex_suite::setup::fake_ledger::FakeLedger;
+use crate::swapic_dex_suite::invariants::{self, Solvency};
+use crate::swapic_dex_suite::setup::fake_ledger::{self, FakeLedger};
 use crate::swapic_dex_suite::setup::ledgers::{self, LedgerCode};
 use crate::swapic_dex_suite::setup::{init_args, DexEnv};
 
@@ -369,7 +370,8 @@ impl CustodyEnv {
     /// Mints `amount` to `account`.
     pub fn mint(&self, token: Token, account: Account, amount: u128) {
         if token.code == LedgerCode::Fake {
-            return self.fake_ledger(token).mint(account, amount);
+            self.fake_ledger(token).mint(account, amount);
+            return;
         }
         let arg = TransferArg {
             from_subaccount: None,
@@ -501,6 +503,35 @@ impl CustodyEnv {
         reply.expect("the token pause failed");
     }
 
+    // Ledgers.
+
+    /// Stops `token`'s ledger, as its controller.
+    pub fn stop_ledger(&self, token: Token) {
+        self.pic()
+            .stop_canister(token.ledger, Some(self.minter))
+            .expect("the ledger did not stop");
+    }
+
+    pub fn start_ledger(&self, token: Token) {
+        self.pic()
+            .start_canister(token.ledger, Some(self.minter))
+            .expect("the ledger did not start");
+    }
+
+    /// Replaces the code of a fake ledger, as its controller would. The fake ledger keeps its
+    /// books on the heap only, so its new code starts with empty books.
+    pub fn replace_ledger_code(&self, token: Token) {
+        assert_eq!(token.code, LedgerCode::Fake);
+        self.pic()
+            .upgrade_canister(
+                token.ledger,
+                fake_ledger::wasm(),
+                encode_one(()).unwrap(),
+                Some(self.minter),
+            )
+            .expect("the ledger's code did not change");
+    }
+
     // Time.
 
     /// Runs `count` rounds.
@@ -550,6 +581,16 @@ impl CustodyEnv {
             .collect()
     }
 
+    /// The solvency numbers of `token`.
+    pub fn solvency(&self, token: Token) -> Solvency {
+        let state =
+            Snapshot::decode(&self.dex.state_dump()).expect("the state dump does not decode");
+        invariants::solvency(&self.dex, &state)
+            .into_iter()
+            .find(|numbers| numbers.ledger == token.ledger)
+            .expect("the token is approved")
+    }
+
     /// The DEX has not trapped since it was installed.
     pub fn assert_never_trapped(&self) {
         let traps: Vec<String> = self
@@ -562,7 +603,7 @@ impl CustodyEnv {
 
     /// The solvency check skips `token`, whose ledger lied: the test checks its numbers itself.
     pub fn skip_solvency(&self, token: Token) {
-        self.dex.unchecked.borrow_mut().push(token.ledger);
+        self.dex.unchecked.borrow_mut().extend([token.ledger]);
     }
 
     /// Puts `BYSTANDER_BALANCE` of the ICRC token in carol's DEX balance, before an attack on

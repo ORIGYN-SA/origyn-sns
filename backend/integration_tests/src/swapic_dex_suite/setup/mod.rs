@@ -29,7 +29,7 @@ use sns_governance_canister::types::{
 };
 use swapic_dex_api_canister::{
     Args, ConfigView, FeeTier, GetEventBytesResult, GetEventsArgs, GetEventsResult, InitArgs,
-    UpgradeArgs,
+    TransferResolution, UpgradeArgs,
 };
 
 use crate::client::{sns_governance, swapic_dex};
@@ -107,6 +107,15 @@ pub fn upgrade_args(version: BuildVersion) -> Args {
         version,
         commit_hash,
         resolve_transfers: None,
+    })
+}
+
+/// The upgrade argument of the tests that also resolves Stuck transfers.
+pub fn resolving_args(resolutions: Vec<TransferResolution>) -> Args {
+    Args::Upgrade(UpgradeArgs {
+        version: BuildVersion::new(0, 2, 0),
+        commit_hash: "resolve stuck transfers".to_string(),
+        resolve_transfers: Some(resolutions),
     })
 }
 
@@ -189,8 +198,21 @@ impl DexEnv {
         self.propose_code(MODE_UPGRADE, args)
     }
 
+    /// Submits an UpgradeSnsControlledCanister proposal in mode `upgrade` with `args` and
+    /// returns as soon as SNS governance has executed it, while root may still be stopping the
+    /// DEX. `await_root` lets root finish.
+    pub fn propose_upgrade_and_return(&self, args: &Args) -> ProposalData {
+        self.code_proposal(MODE_UPGRADE, args)
+    }
+
     fn propose_code(&self, mode: i32, args: &Args) -> ProposalData {
-        let proposal = self.propose(
+        let proposal = self.code_proposal(mode, args);
+        self.await_root(ROOT_ROUNDS);
+        proposal
+    }
+
+    fn code_proposal(&self, mode: i32, args: &Args) -> ProposalData {
+        self.propose(
             "Swapic DEX code",
             Action::UpgradeSnsControlledCanister(UpgradeSnsControlledCanister {
                 canister_id: Some(self.dex),
@@ -198,20 +220,18 @@ impl DexEnv {
                 canister_upgrade_arg: Some(encode_one(args).unwrap()),
                 mode: Some(mode),
             }),
-        );
-        self.await_root();
-        proposal
+        )
     }
 
     /// SNS governance reports a code proposal executed as soon as root has taken the change.
     /// Root then stops the DEX, installs and starts it again in calls of its own, and an install
-    /// that traps leaves the proposal executed all the same. So this lets root finish, checks
-    /// that the DEX runs again, and the tests judge a code proposal by the canister, never by
-    /// the proposal's status.
-    fn await_root(&self) {
+    /// that traps leaves the proposal executed all the same. So this gives root `rounds` rounds
+    /// of one tick and one second, checks that the DEX runs again, and the tests judge a code
+    /// proposal by the canister, never by the proposal's status.
+    pub fn await_root(&self, rounds: u32) {
         {
             let pic = self.pic.borrow();
-            for _ in 0..ROOT_ROUNDS {
+            for _ in 0..rounds {
                 pic.advance_time(Duration::from_secs(1));
                 pic.tick();
             }
