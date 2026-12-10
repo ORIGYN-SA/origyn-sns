@@ -336,6 +336,23 @@ fn remove_args(
     }
 }
 
+/// The liquidity of each position of the fixture.
+const POSITION_LIQUIDITY: u128 = 3_383_749_980;
+
+/// `amounts` with the desired and minimum amounts of every token but `token`, 0 or 1, at 0:
+/// a wallet source then deposits `token` alone.
+fn only_token(token: usize, amounts: &api::LiquidityAmounts) -> api::LiquidityAmounts {
+    let mut only = amounts.clone();
+    if token == 0 {
+        only.amount1_desired = nat(0);
+        only.amount1_min = nat(0);
+    } else {
+        only.amount0_desired = nat(0);
+        only.amount0_min = nat(0);
+    }
+    only
+}
+
 fn collect_args(position_id: u64, to: api::Destination) -> CollectFeesArgs {
     CollectFeesArgs { position_id, to }
 }
@@ -348,6 +365,10 @@ fn variants(positions: [u64; 2]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
         args.deadline = None;
         args
     };
+    let mut second_token_only = open_args(wallet_source(None));
+    second_token_only.amounts = only_token(1, &second_token_only.amounts);
+    let mut first_token_only = add_args(own, wallet_source(None));
+    first_token_only.amounts = only_token(0, &first_token_only.amounts);
     vec![
         ("deposit", "deposit", encode(&deposit_args(None))),
         (
@@ -421,6 +442,11 @@ fn variants(positions: [u64; 2]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
             encode(&open_args(wallet_source(sub()))),
         ),
         (
+            "open from the wallet with the second token only",
+            "open_position",
+            encode(&second_token_only),
+        ),
+        (
             "add from a DEX balance subaccount",
             "add_liquidity",
             encode(&add_args(own, dex_source(sub()))),
@@ -429,6 +455,11 @@ fn variants(positions: [u64; 2]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "add from the wallet",
             "add_liquidity",
             encode(&add_args(sub_position, wallet_source(None))),
+        ),
+        (
+            "add from the wallet with the first token only",
+            "add_liquidity",
+            encode(&first_token_only),
         ),
         (
             "remove all to own wallet",
@@ -449,6 +480,11 @@ fn variants(positions: [u64; 2]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "remove some to another wallet",
             "remove_liquidity",
             encode(&remove_args(own, Some(1_000), to_wallet(bob(sub())))),
+        ),
+        (
+            "remove all, named by its amount, to own DEX balance",
+            "remove_liquidity",
+            encode(&remove_args(own, Some(POSITION_LIQUIDITY), to_dex(None))),
         ),
         (
             "collect to own DEX balance",
@@ -474,7 +510,7 @@ fn variants(positions: [u64; 2]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
 }
 
 /// The expected markdown of each variant, one paragraph per line.
-const EXPECTED: [(&str, &[&str]); 26] = [
+const EXPECTED: [(&str, &[&str]); 29] = [
     (
         "deposit",
         &[
@@ -693,6 +729,24 @@ const EXPECTED: [(&str, &[&str]); 26] = [
         ],
     ),
     (
+        "open from the wallet with the second token only",
+        &[
+            r"# Open a position on Swapic DEX",
+            r"**Pool:** ckUSDC \(l2hgx\-oicai\-baeaq\-caiba\-eaq\) \/ ckBTC \(5w2os\-7qdam\-bqgay\-dambq\-gay\)",
+            r"**Fee tier:** 0\.3\%",
+            r"**Price range:** about 0\.00886925 to 0\.011972 ckBTC per ckUSDC \(ticks \-1200 to 1800\)",
+            r"**The new position belongs to:** the account you sign with",
+            r"**First token added, up to:** 0 ckUSDC",
+            r"**Second token added, up to:** 0\.1 ckBTC",
+            r"**First token added, at least:** 0 ckUSDC",
+            r"**Second token added, at least:** 0\.09 ckBTC",
+            r"**Paid from:** your wallet \(the account you sign with\)",
+            r"**Ledger fee of your deposit, charged on top:** 0\.0000001 ckBTC",
+            r"**Anything unused:** goes back to the wallet it came from\, minus the ledger fee of 0\.0000001 ckBTC\; it stays in your Swapic DEX balance when it cannot be sent",
+            r"**Expires:** 2026\-12\-08 10\:00\:00 UTC",
+        ],
+    ),
+    (
         "add from a DEX balance subaccount",
         &[
             r"# Add liquidity on Swapic DEX",
@@ -726,6 +780,25 @@ const EXPECTED: [(&str, &[&str]); 26] = [
             r"**Paid from:** your wallet \(the account you sign with\)",
             r"**Ledger fees of your deposits, charged on top:** 0\.0001 ICP and 0\.01 ckUSDC",
             r"**Anything unused:** goes back to the wallet it came from\, minus the ledger fee of 0\.0001 ICP and 0\.01 ckUSDC\; it stays in your Swapic DEX balance when it cannot be sent",
+            r"**Expires:** 2026\-12\-08 10\:00\:00 UTC",
+        ],
+    ),
+    (
+        "add from the wallet with the first token only",
+        &[
+            r"# Add liquidity on Swapic DEX",
+            r"**Position:** \#0",
+            r"**Pool:** ICP \(kcyov\-mibae\-aqcai\-baeaq\-cai\) \/ ckUSDC \(l2hgx\-oicai\-baeaq\-caiba\-eaq\)",
+            r"**Fee tier:** 0\.3\%",
+            r"**Price range:** about 94\.1767 to 106\.183 ckUSDC per ICP \(ticks \-600 to 600\)",
+            r"**Position owner:** the account you sign with",
+            r"**First token added, up to:** 10 ICP",
+            r"**Second token added, up to:** 0 ckUSDC",
+            r"**First token added, at least:** 9 ICP",
+            r"**Second token added, at least:** 0 ckUSDC",
+            r"**Paid from:** your wallet \(the account you sign with\)",
+            r"**Ledger fee of your deposit, charged on top:** 0\.0001 ICP",
+            r"**Anything unused:** goes back to the wallet it came from\, minus the ledger fee of 0\.0001 ICP\; it stays in your Swapic DEX balance when it cannot be sent",
             r"**Expires:** 2026\-12\-08 10\:00\:00 UTC",
         ],
     ),
@@ -796,6 +869,23 @@ const EXPECTED: [(&str, &[&str]); 26] = [
             r"**Second token received, at least:** 0\.5 ckUSDC",
             r"**Sent to:** the wallet of uduew\-qycai\-baeaq\-caiba\-eaqca\-ibaea\-qcaib\-aeaqc\-aibae\-aqcai\-bae\, subaccount 0707070707070707070707070707070707070707070707070707070707070707",
             r"**Ledger fees, taken from what is sent:** 0\.0001 ICP and 0\.01 ckUSDC\; an amount too small to pay its fee goes to the position owner\'s Swapic DEX balance instead",
+            r"**Expires:** 2026\-12\-08 10\:00\:00 UTC",
+        ],
+    ),
+    (
+        "remove all, named by its amount, to own DEX balance",
+        &[
+            r"# Remove liquidity on Swapic DEX",
+            r"**Position:** \#0",
+            r"**Pool:** ICP \(kcyov\-mibae\-aqcai\-baeaq\-cai\) \/ ckUSDC \(l2hgx\-oicai\-baeaq\-caiba\-eaq\)",
+            r"**Fee tier:** 0\.3\%",
+            r"**Price range:** about 94\.1767 to 106\.183 ckUSDC per ICP \(ticks \-600 to 600\)",
+            r"**Position owner:** the account you sign with",
+            r"**Liquidity removed:** all of it\, 3383749980\: the position closes",
+            r"**Earned fees:** every unclaimed fee of the position goes with it",
+            r"**First token received, at least:** 0\.5 ICP",
+            r"**Second token received, at least:** 0\.5 ckUSDC",
+            r"**Sent to:** your Swapic DEX balance \(the account you sign with\)",
             r"**Expires:** 2026\-12\-08 10\:00\:00 UTC",
         ],
     ),
@@ -1643,6 +1733,103 @@ fn hardening_55_liquidity_texts_say_where_unused_amounts_go() {
         .any(|(label, _)| label == "Anything unused"));
 }
 
+/// A wallet source deposits only the tokens whose desired amount is above 0, so an open or an
+/// add names the ledger fees of those alone: in the fee line and in "Anything unused". A call
+/// that deposits nothing names no fee and nothing unused.
+#[test]
+fn liquidity_texts_name_only_the_ledger_fees_of_the_deposited_tokens() {
+    let (_env, [own, _]) = fixture();
+    let ckbtc_fee = r"0\.0000001 ckBTC";
+    let icp_fee = r"0\.0001 ICP";
+    let fee_line = |fee: &str| format!(r"**Ledger fee of your deposit, charged on top:** {fee}");
+    let unused_line = |fee: &str| {
+        format!(
+            r"**Anything unused:** goes back to the wallet it came from\, minus the ledger fee of {fee}\; it stays in your Swapic DEX balance when it cannot be sent"
+        )
+    };
+    let mut open = open_args(wallet_source(None));
+    open.amounts = only_token(1, &open.amounts);
+    let text = markdown("open_position", &open);
+    assert_eq!(
+        paragraph(&text, "Ledger fee of your deposit, charged on top"),
+        fee_line(ckbtc_fee)
+    );
+    assert_eq!(paragraph(&text, "Anything unused"), unused_line(ckbtc_fee));
+    assert!(
+        !text.contains("ckUSDC and") && !text.contains("Ledger fees"),
+        "{text}"
+    );
+    let mut add = add_args(own, wallet_source(None));
+    add.amounts = only_token(0, &add.amounts);
+    let text = markdown("add_liquidity", &add);
+    assert_eq!(
+        paragraph(&text, "Ledger fee of your deposit, charged on top"),
+        fee_line(icp_fee)
+    );
+    assert_eq!(paragraph(&text, "Anything unused"), unused_line(icp_fee));
+    assert!(
+        !text.contains("and 0") && !text.contains("Ledger fees"),
+        "{text}"
+    );
+    // A desired amount of 0 deposits nothing, whatever the minimum.
+    let mut zero_desired = add_args(own, wallet_source(None));
+    zero_desired.amounts.amount1_desired = nat(0);
+    assert_eq!(
+        paragraph(&markdown("add_liquidity", &zero_desired), "Anything unused"),
+        unused_line(icp_fee)
+    );
+    let mut nothing = add_args(own, wallet_source(None));
+    nothing.amounts.amount0_desired = nat(0);
+    nothing.amounts.amount1_desired = nat(0);
+    let text = markdown("add_liquidity", &nothing);
+    assert!(
+        !text.contains("Ledger fee") && !text.contains("Anything unused"),
+        "{text}"
+    );
+    // From the DEX balance nothing reaches a ledger, and what is unused stays.
+    let mut balance = add_args(own, dex_source(None));
+    balance.amounts = only_token(0, &balance.amounts);
+    assert_eq!(
+        paragraph(&markdown("add_liquidity", &balance), "Anything unused"),
+        "**Anything unused:** stays in your Swapic DEX balance"
+    );
+    // The one fee shows as a token amount, as a swap's deposit fee does.
+    let fields = fields("open_position", &open);
+    assert!(fields.fields.contains(&(
+        "Ledger fee of your deposit, charged on top".to_string(),
+        Value::TokenAmount {
+            decimals: 8,
+            amount: 10,
+            symbol: "ckBTC".to_string(),
+        }
+    )));
+}
+
+/// Naming all of a position's liquidity closes it, as naming none does, and the text says so.
+#[test]
+fn removing_all_the_liquidity_by_its_amount_closes_the_position() {
+    let (_env, [own, _]) = fixture();
+    let owned = read_state(|state| state.store.position(PositionId(own)).unwrap().liquidity);
+    assert_eq!(owned, POSITION_LIQUIDITY);
+    let removed = |liquidity: Option<u128>| {
+        let text = markdown(
+            "remove_liquidity",
+            &remove_args(own, liquidity, to_dex(None)),
+        );
+        paragraph(&text, "Liquidity removed").to_string()
+    };
+    let closes = format!(r"**Liquidity removed:** all of it\, {owned}\: the position closes");
+    assert_eq!(removed(None), closes);
+    assert_eq!(removed(Some(owned)), closes);
+    assert_eq!(
+        removed(Some(owned - 1)),
+        format!(
+            r"**Liquidity removed:** {} of the position\'s {owned}",
+            owned - 1
+        )
+    );
+}
+
 #[test]
 fn hardening_57_a_request_in_any_language_gets_the_english_text() {
     let (_env, _) = fixture();
@@ -1657,15 +1844,44 @@ fn hardening_57_a_request_in_any_language_gets_the_english_text() {
     assert_eq!(english.metadata.utc_offset_minutes, None);
 }
 
+/// OISY sends no device spec and shows only the generic display: every text a request
+/// without one gets is the markdown.
 #[test]
 fn a_request_without_a_device_gets_markdown() {
-    let (_env, _) = fixture();
-    let args = deposit_args(None);
-    let info = ask_as(user(1), &request("deposit", encode(&args), None)).unwrap();
-    assert_eq!(
-        info.consent_message,
-        ConsentMessage::GenericDisplayMessage(markdown("deposit", &args))
-    );
+    let (_env, positions) = fixture();
+    for (name, method, arg) in variants(positions) {
+        let info = ask_as(user(1), &request(method, arg.clone(), None)).unwrap();
+        assert_eq!(
+            info.consent_message,
+            ConsentMessage::GenericDisplayMessage(markdown_bytes(user(1), method, arg)),
+            "{name}"
+        );
+    }
+}
+
+/// OISY shows the first line of a text as a plain title, with the leading "#" and spaces cut,
+/// and renders the rest as markdown. Every first line is "# " and a title of letters, digits
+/// and single spaces: no backslash and no other markdown, so the plain title reads as the
+/// intent.
+#[test]
+fn the_first_line_of_every_text_is_a_plain_title() {
+    let (_env, positions) = fixture();
+    for (name, method, arg) in variants(positions) {
+        let text = markdown_bytes(user(1), method, arg.clone());
+        let (first, rest) = text.split_once('\n').unwrap();
+        assert!(rest.starts_with('\n'), "{name}");
+        let title = first.strip_prefix("# ").unwrap();
+        assert!(
+            title
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == ' '),
+            "{name}: {title}"
+        );
+        assert!(!title.is_empty() && !title.starts_with(' ') && !title.ends_with(' '));
+        assert!(!title.contains("  "), "{name}: {title}");
+        let shown = first.trim_start_matches(|character| character == '#' || character == ' ');
+        assert_eq!(shown, fields_bytes(user(1), method, arg).intent, "{name}");
+    }
 }
 
 #[test]

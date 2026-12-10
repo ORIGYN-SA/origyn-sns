@@ -389,6 +389,19 @@ fn fees([token0, token1]: &[Token; 2]) -> String {
     format!("{} and {}", token0.fee_text(), token1.fee_text())
 }
 
+/// The tokens an open or an add deposits from a wallet: those whose desired amount is above
+/// 0, as the flow deposits them.
+fn deposited<'a>(amounts: &LiquidityAmounts, [token0, token1]: &'a [Token; 2]) -> Vec<&'a Token> {
+    [
+        (token0, amounts.amount0_desired),
+        (token1, amounts.amount1_desired),
+    ]
+    .into_iter()
+    .filter(|(_, desired)| *desired > 0)
+    .map(|(token, _)| token)
+    .collect()
+}
+
 pub fn deposit(
     store: &impl Store,
     caller: Principal,
@@ -540,7 +553,8 @@ pub fn create_pool(store: &impl Store, now: u64, args: &CreatePoolArgs) -> Resul
 }
 
 /// The fields of an open or an add after the pool's: the amounts, the source, where unused
-/// amounts go, the deadline.
+/// amounts go, the deadline. A wallet source names the ledger fees of the tokens it deposits
+/// only, and names none when it deposits nothing.
 fn add_fields(
     fields: &mut Vec<Field>,
     amounts: &LiquidityAmounts,
@@ -567,13 +581,24 @@ fn add_fields(
         token1.amount(amounts.amount1_min),
     ));
     fields.push(text("Paid from", source(paying, from)));
-    if paying == Source::Wallet {
-        fields.push(text(
-            "Ledger fees of your deposits, charged on top",
-            fees(tokens),
-        ));
+    match (paying, deposited(amounts, tokens).as_slice()) {
+        (Source::DexBalance, _) => fields.push(text("Anything unused", unused(paying, ""))),
+        (Source::Wallet, []) => {}
+        (Source::Wallet, [token]) => {
+            fields.push(field(
+                "Ledger fee of your deposit, charged on top",
+                token.fee(),
+            ));
+            fields.push(text("Anything unused", unused(paying, &token.fee_text())));
+        }
+        (Source::Wallet, _) => {
+            fields.push(text(
+                "Ledger fees of your deposits, charged on top",
+                fees(tokens),
+            ));
+            fields.push(text("Anything unused", unused(paying, &fees(tokens))));
+        }
     }
-    fields.push(text("Anything unused", unused(paying, &fees(tokens))));
     fields.push(expires(deadline));
 }
 
@@ -677,8 +702,10 @@ pub fn remove_liquidity(
     fields.push(text(
         "Liquidity removed",
         match checked.liquidity {
-            None => format!("all of it, {owned}: the position closes"),
-            Some(liquidity) => format!("{liquidity} of the position's {owned}"),
+            Some(liquidity) if liquidity != owned => {
+                format!("{liquidity} of the position's {owned}")
+            }
+            None | Some(_) => format!("all of it, {owned}: the position closes"),
         },
     ));
     fields.push(text(

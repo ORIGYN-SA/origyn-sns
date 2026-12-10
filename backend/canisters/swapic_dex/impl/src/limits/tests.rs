@@ -1,5 +1,5 @@
-use candid::types::{Serializer, Type, TypeInner};
-use candid::utils::{decode_args_with_config_debug, encode_args};
+use candid::types::{Compound, Field, Label, Serializer, Type, TypeInner};
+use candid::utils::{decode_args_with_config, decode_args_with_config_debug, encode_args};
 use candid::{encode_one, CandidType, DecoderConfig, Nat, Principal};
 use icrc_ledger_types::icrc21::requests::{
     ConsentMessageMetadata, ConsentMessageRequest, ConsentMessageSpec, DisplayMessageType,
@@ -29,7 +29,7 @@ use types::HttpRequest;
 use super::*;
 use crate::flows::checks::MAX_SWAP_AMOUNT;
 use crate::governance::MAX_ACTIONS;
-use crate::state::config::{MAX_FEE_TIERS, MAX_GUARDIANS};
+use crate::state::config::{default_limits, limit_ranges, MAX_FEE_TIERS, MAX_GUARDIANS};
 
 const CLASSES: [ArgClass; 7] = [
     ArgClass::User,
@@ -44,12 +44,10 @@ const CLASSES: [ArgClass; 7] = [
 /// The longest method name of the interface.
 const LONGEST_METHOD: &str = "icrc21_canister_call_consent_message";
 
-/// The most targets a valid guardian request names: every switch and a hundred tokens.
-const GUARDIAN_TOKENS: usize = 100;
-
 /// A ledger: a canister id, always 10 bytes.
-fn ledger_id(byte: u8) -> Principal {
-    Principal::from_slice(&[byte, 0, 0, 0, 0, 0, 0xD0, 0, 1, 1])
+fn ledger_id(n: u16) -> Principal {
+    let [high, low] = n.to_be_bytes();
+    Principal::from_slice(&[high, low, 0, 0, 0, 0, 0xD0, 0, 1, 1])
 }
 
 /// A person: the longest principal, 29 bytes.
@@ -86,8 +84,8 @@ fn pool_key() -> PoolKey {
 
 fn longest_path() -> Vec<api::PathKey> {
     (2..=5)
-        .map(|byte| api::PathKey {
-            intermediary_token: ledger_id(byte),
+        .map(|n| api::PathKey {
+            intermediary_token: ledger_id(n),
             fee: u32::MAX,
         })
         .collect()
@@ -122,6 +120,35 @@ fn longest_quote() -> QuoteArgs {
     }
 }
 
+/// The most routes `quote_many` prices: the ceiling governance may raise `max_quote_routes` to.
+fn most_quote_routes() -> usize {
+    let ranges = limit_ranges(&default_limits());
+    let (range, _) = ranges
+        .iter()
+        .find(|(range, _)| range.name == "max_quote_routes")
+        .unwrap();
+    usize::try_from(range.max).unwrap()
+}
+
+/// The largest `n` up to `upper` for which `holds(n)`, which holds for 0 and, once it fails,
+/// fails for every larger `n`.
+fn largest_where(upper: usize, holds: impl Fn(usize) -> bool) -> usize {
+    assert!(holds(0));
+    if holds(upper) {
+        return upper;
+    }
+    let (mut low, mut high) = (0, upper);
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if holds(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// An `http_request` argument with the same candid type as `types::HttpRequest`.
 #[derive(CandidType, Clone)]
 struct BrowserRequest {
@@ -131,29 +158,84 @@ struct BrowserRequest {
     body: Vec<u8>,
 }
 
-/// A large browser request: a 1 KiB url and 24 headers of 256 bytes each.
-fn large_browser_request() -> BrowserRequest {
-    BrowserRequest {
-        method: "OPTIONS".to_string(),
-        url: format!("/{}", "a".repeat(1_023)),
-        headers: (0..24).map(|_| ("n".repeat(32), "v".repeat(224))).collect(),
+/// A browser's request of exactly `bytes` bytes: an 8 KiB url, 32 headers of 80 bytes and a
+/// cookie header that takes the rest.
+fn browser_request(bytes: usize) -> BrowserRequest {
+    let mut headers: Vec<(String, String)> = (0..32)
+        .map(|n| (format!("x-header-{n:06}"), "v".repeat(64)))
+        .collect();
+    headers.push(("cookie".to_string(), String::new()));
+    let mut request = BrowserRequest {
+        method: "GET".to_string(),
+        url: format!("/{}", "a".repeat(8 * 1024 - 1)),
+        headers,
         body: Vec::new(),
+    };
+    // The cookie's length takes three bytes once it is 16 KiB long.
+    let cookie = bytes - encode_one(&request).unwrap().len() - 2;
+    assert!(cookie >= 16 * 1024);
+    request.headers.last_mut().unwrap().1 = "c".repeat(cookie);
+    assert_eq!(encode_one(&request).unwrap().len(), bytes);
+    request
+}
+
+/// What an HTTP gateway sends: the browser's request and `certificate_version`, a field the
+/// DEX's type does not have.
+#[derive(CandidType, Clone)]
+struct GatewayRequest {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    certificate_version: Option<u16>,
+}
+
+impl From<BrowserRequest> for GatewayRequest {
+    fn from(request: BrowserRequest) -> Self {
+        Self {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+            certificate_version: Some(2),
+        }
     }
 }
 
-/// Encodes a sample's argument with a second argument after it, made from the input.
+/// A gateway's request for the DEX's metrics.
+fn gateway_request() -> GatewayRequest {
+    GatewayRequest {
+        method: "GET".to_string(),
+        url: "/metrics".to_string(),
+        headers: vec![
+            ("host".to_string(), "dex.example".to_string()),
+            ("cookie".to_string(), "session=1".to_string()),
+        ],
+        body: Vec::new(),
+        certificate_version: Some(2),
+    }
+}
+
+/// Encodes a sample's argument with something after it or inside it, made from the input.
 type Then<T> = Box<dyn Fn(T) -> Vec<u8>>;
 
-/// A valid argument as bytes, with its method, what decoding it costs, the same argument
-/// with a second one after it, and the guard's decode of its endpoint.
+/// A valid argument as bytes, with its method, what decoding it costs, the same argument with
+/// more after it or inside it, the guard's decode of its endpoint, and the cdk's.
 struct Sample {
     method: &'static str,
     bytes: Vec<u8>,
     cost: usize,
-    then_nat: Then<Nat>,
+    /// The argument, then a nat of the given length, every bit set.
+    then_nat: Then<usize>,
+    /// The argument, then a value nested the given number of options deep.
     then_nested: Then<usize>,
+    /// The argument, then a vector of the given number of nulls.
     then_null_vec: Then<usize>,
+    /// The argument with an extra record field, when the argument is a record.
+    extra: Option<Then<Extra>>,
     decode: fn(&[u8]) -> Result<(), ArgRefusal>,
+    /// Whether the cdk's own decode of the endpoint takes the bytes.
+    cdk: fn(&[u8]) -> bool,
 }
 
 fn cost<A: Argument>(bytes: &[u8]) -> usize {
@@ -169,6 +251,33 @@ fn checked<A: Argument>(bytes: &[u8]) -> Result<(), ArgRefusal> {
     decode::<A>(bytes).map(drop)
 }
 
+/// Whether the cdk's decode takes `bytes` for `A`'s endpoint: no decoding quota, and its
+/// skipping quota.
+fn cdk_decodes<A: Argument>(bytes: &[u8]) -> bool {
+    let mut config = DecoderConfig::new();
+    config.set_skipping_quota(CDK_SKIPPING_QUOTA);
+    decode_args_with_config::<A::Decoded>(bytes, &config).is_ok()
+}
+
+/// `bytes`, which end with a nat of 0, with that nat made `len` bytes long, every bit set: the
+/// dearest nat of its length to decode. No nat is built, so any length is cheap.
+fn with_long_nat(mut bytes: Vec<u8>, len: usize) -> Vec<u8> {
+    assert_eq!(bytes.pop(), Some(0));
+    bytes.extend(std::iter::repeat_n(0xff, len - 1));
+    bytes.push(0x7f);
+    bytes
+}
+
+/// `bytes`, which end with `Nested(1)`, with the nesting `depth` options deep instead. Built
+/// without recursion, so any depth is cheap.
+fn with_depth(mut bytes: Vec<u8>, depth: usize) -> Vec<u8> {
+    let tail = bytes.split_off(bytes.len() - 2);
+    assert_eq!(tail, [1, 0]);
+    bytes.extend(std::iter::repeat_n(1, depth));
+    bytes.push(0);
+    bytes
+}
+
 /// The sample of `argument`, which `A`'s endpoint decodes. `M` is its candid type, `A` itself
 /// unless the endpoint's type cannot be built here.
 fn sample_as<A: Argument, M: CandidType + Clone + 'static>(
@@ -180,14 +289,22 @@ fn sample_as<A: Argument, M: CandidType + Clone + 'static>(
     let first = argument.clone();
     let second = argument.clone();
     let third = argument.clone();
+    let fourth = argument.clone();
+    let record = matches!(M::ty().as_ref(), TypeInner::Record(_));
     Sample {
         method,
         bytes,
         cost,
-        then_nat: Box::new(move |nat| encode_args((&first, nat)).unwrap()),
-        then_nested: Box::new(move |depth| encode_args((&second, Nested(depth))).unwrap()),
+        then_nat: Box::new(move |len| {
+            with_long_nat(encode_args((&first, Nat::from(0u8))).unwrap(), len)
+        }),
+        then_nested: Box::new(move |depth| {
+            with_depth(encode_args((&second, Nested(1))).unwrap(), depth)
+        }),
         then_null_vec: Box::new(move |length| encode_args((&third, NullVec(length))).unwrap()),
+        extra: record.then(|| -> Then<Extra> { Box::new(move |extra| with_extra(&fourth, extra)) }),
         decode: checked::<A>,
+        cdk: cdk_decodes::<A>,
     }
 }
 
@@ -206,10 +323,13 @@ fn no_argument(method: &'static str) -> Sample {
         method,
         bytes,
         cost,
-        then_nat: Box::new(|nat| encode_args((nat,)).unwrap()),
-        then_nested: Box::new(|depth| encode_args((Nested(depth),)).unwrap()),
+        then_nat: Box::new(|len| with_long_nat(encode_args((Nat::from(0u8),)).unwrap(), len)),
+        then_nested: Box::new(|depth| with_depth(encode_args((Nested(1),)).unwrap(), depth)),
         then_null_vec: Box::new(|length| encode_args((NullVec(length),)).unwrap()),
+        extra: None,
         decode: checked::<()>,
+        // The cdk never reads the argument of a method that takes none.
+        cdk: |_| true,
     }
 }
 
@@ -232,6 +352,7 @@ impl CandidType for Nested {
 
 /// A `vec null` of `.0` elements. A null takes no bytes, so on the wire the vector is its
 /// length alone: a billion elements fit in five bytes.
+#[derive(Clone)]
 struct NullVec(usize);
 
 impl CandidType for NullVec {
@@ -251,22 +372,183 @@ fn nat_of_len(len: usize) -> Nat {
     Nat::decode(&mut leb.as_slice()).unwrap()
 }
 
-/// The largest valid argument of every method of `class`.
-fn largest_valid_arguments(class: ArgClass) -> Vec<Sample> {
+/// A nat of exactly `len` LEB128 bytes, every bit set.
+fn all_ones(len: usize) -> Nat {
+    Nat((Nat::from(1u8).0 << (7 * len)) - 1u8)
+}
+
+/// An extra record field, and its size.
+#[derive(Clone, Copy, Debug)]
+enum Extra {
+    /// A blob of `.0` bytes.
+    Blob(usize),
+    /// A nat of `.0` bytes, every bit set.
+    Nat(usize),
+    /// A vector of `.0` nulls.
+    NullVec(usize),
+    /// Sixty four fields of type null, and a vector of `.0` nulls.
+    Nulls(usize),
+}
+
+/// The record `value` with the extra field `extra`.
+fn with_extra<T: CandidType + Clone>(value: &T, extra: Extra) -> Vec<u8> {
+    match extra {
+        Extra::Blob(len) => encode_one(WithExtra(value, vec![0xAB_u8; len])),
+        Extra::Nat(len) => encode_one(WithExtra(value, all_ones(len))),
+        Extra::NullVec(length) => encode_one(WithExtra(value, NullVec(length))),
+        Extra::Nulls(length) => encode_one(WithExtra(
+            &WithNulls::<T, 64>(value.clone()),
+            NullVec(length),
+        )),
+    }
+    .unwrap()
+}
+
+/// The fields of the record type `T`.
+fn record_fields<T: CandidType>() -> Vec<Field> {
+    match T::ty().as_ref() {
+        TypeInner::Record(fields) => fields.clone(),
+        other => panic!("not a record: {other}"),
+    }
+}
+
+/// The record `.0` with one more field, `.1`, at the largest field id. A record's value is its
+/// fields' values in id order, so the extra one comes last.
+struct WithExtra<'a, T, E>(&'a T, E);
+
+impl<T: CandidType, E: CandidType> CandidType for WithExtra<'_, T, E> {
+    fn _ty() -> Type {
+        let mut fields = record_fields::<T>();
+        fields.push(Field {
+            id: Label::Id(u32::MAX).into(),
+            ty: E::ty(),
+        });
+        TypeInner::Record(fields).into()
+    }
+
+    fn idl_serialize<S: Serializer>(&self, serializer: S) -> Result<(), S::Error> {
+        let mut record = serializer.serialize_struct()?;
+        record.serialize_element(&Inline(self.0))?;
+        record.serialize_element(&self.1)
+    }
+}
+
+/// The record `.0` with `N` more fields of type null, at the smallest field ids. A null takes
+/// no bytes, so the value is the record's own.
+#[derive(Clone)]
+struct WithNulls<T, const N: u32>(T);
+
+impl<T: CandidType, const N: u32> CandidType for WithNulls<T, N> {
+    fn _ty() -> Type {
+        let own = record_fields::<T>();
+        assert!(own.iter().all(|field| field.id.get_id() >= N));
+        let mut fields: Vec<Field> = (0..N)
+            .map(|id| Field {
+                id: Label::Id(id).into(),
+                ty: TypeInner::Null.into(),
+            })
+            .collect();
+        fields.extend(own);
+        TypeInner::Record(fields).into()
+    }
+
+    fn idl_serialize<S: Serializer>(&self, serializer: S) -> Result<(), S::Error> {
+        self.0.idl_serialize(serializer)
+    }
+}
+
+/// The value of `.0` written where one element goes: a record's fields one after another.
+struct Inline<'a, T>(&'a T);
+
+impl<T: CandidType> CandidType for Inline<'_, T> {
+    fn _ty() -> Type {
+        T::ty()
+    }
+
+    fn idl_serialize<S: Serializer>(&self, serializer: S) -> Result<(), S::Error> {
+        self.0.idl_serialize(serializer)
+    }
+}
+
+/// `quote_many`'s route with an extra field: the first case of `QuoteArgs`, and one more field.
+#[derive(CandidType, Clone)]
+enum WideRoute<E> {
+    ExactInput {
+        token_in: Principal,
+        path: Vec<api::PathKey>,
+        amount_in: Nat,
+        zz_extra: E,
+    },
+}
+
+/// A treasury action with an extra field.
+#[derive(CandidType, Clone)]
+enum WideTreasuryAction<E> {
+    CollectProtocolFees {
+        token: Principal,
+        amount: Option<Nat>,
+        to: api::Account,
+        zz_extra: E,
+    },
+}
+
+/// The most routes `quote_many` prices, each with the extra field `extra`.
+fn wide_routes(extra: Extra) -> Vec<u8> {
+    fn routes<E: CandidType + Clone>(extra: E) -> Vec<u8> {
+        let route = WideRoute::ExactInput {
+            token_in: ledger_id(1),
+            path: longest_path(),
+            amount_in: max_swap_amount(),
+            zz_extra: extra,
+        };
+        encode_one(vec![route; most_quote_routes()]).unwrap()
+    }
+    match extra {
+        Extra::Blob(len) => routes(vec![0xAB_u8; len]),
+        Extra::Nat(len) => routes(all_ones(len)),
+        Extra::NullVec(length) | Extra::Nulls(length) => routes(NullVec(length)),
+    }
+}
+
+/// The most treasury actions a proposal takes, each with the extra field `extra`.
+fn wide_treasury_actions(extra: Extra) -> Vec<u8> {
+    fn actions<E: CandidType + Clone>(extra: E) -> Vec<u8> {
+        let action = WideTreasuryAction::CollectProtocolFees {
+            token: ledger_id(1),
+            amount: Some(max_nat()),
+            to: full_account(),
+            zz_extra: extra,
+        };
+        encode_one(vec![action; MAX_ACTIONS]).unwrap()
+    }
+    match extra {
+        Extra::Blob(len) => actions(vec![0xAB_u8; len]),
+        Extra::Nat(len) => actions(all_ones(len)),
+        Extra::NullVec(length) | Extra::Nulls(length) => actions(NullVec(length)),
+    }
+}
+
+/// Valid arguments of every method of `class`: the largest of each, and for `guardian_pause`
+/// and `http_request`, whose largest fill the byte cap, a small one too.
+fn valid_arguments(class: ArgClass) -> Vec<Sample> {
     match class {
         ArgClass::User => user_arguments(),
-        ArgClass::GuardianPause => vec![sample("guardian_pause", &largest_guardian_pause())],
+        ArgClass::GuardianPause => vec![
+            sample("guardian_pause", &largest_guardian_pause()),
+            sample("guardian_pause", &most_guardian_switches()),
+            sample("guardian_pause", &guardian_list(1)),
+        ],
         ArgClass::Query => query_arguments(),
         ArgClass::QuoteMany => {
-            let routes = vec![longest_quote(); 20];
+            let routes = vec![longest_quote(); most_quote_routes()];
             vec![sample("quote_many", &routes)]
         }
         ArgClass::Governance => governance_arguments(),
         ArgClass::Consent => vec![sample(LONGEST_METHOD, &largest_consent_request())],
-        ArgClass::Http => vec![sample_as::<HttpRequest, _>(
-            "http_request",
-            &large_browser_request(),
-        )],
+        ArgClass::Http => vec![
+            sample_as::<HttpRequest, _>("http_request", &browser_request(MAX_CALL_ARG_BYTES)),
+            sample_as::<HttpRequest, _>("http_request", &gateway_request()),
+        ],
     }
 }
 
@@ -353,7 +635,8 @@ fn user_arguments() -> Vec<Sample> {
     ]
 }
 
-fn largest_guardian_pause() -> Vec<PauseTarget> {
+/// Every switch, then `tokens` tokens.
+fn guardian_list(tokens: usize) -> Vec<PauseTarget> {
     let switches = [
         PauseSwitch::Swaps,
         PauseSwitch::AddLiquidity,
@@ -362,8 +645,30 @@ fn largest_guardian_pause() -> Vec<PauseTarget> {
         PauseSwitch::Withdrawals,
     ]
     .map(PauseTarget::Switch);
-    let tokens = (0..GUARDIAN_TOKENS).map(|n| PauseTarget::Token(ledger_id(n as u8)));
+    let tokens = (0..tokens).map(|n| PauseTarget::Token(ledger_id(u16::try_from(n).unwrap())));
     switches.into_iter().chain(tokens).collect()
+}
+
+fn fits_in_ingress(list: &[PauseTarget]) -> bool {
+    encode_one(list).unwrap().len() <= MAX_INGRESS_ARG_BYTES
+}
+
+/// Every switch and as many tokens as an ingress message carries: the most tokens a guardian
+/// pauses in one call.
+fn largest_guardian_pause() -> Vec<PauseTarget> {
+    let tokens = largest_where(MAX_INGRESS_ARG_BYTES, |n| {
+        fits_in_ingress(&guardian_list(n))
+    });
+    guardian_list(tokens)
+}
+
+/// As many targets as an ingress message carries, every one a switch: the most targets.
+fn most_guardian_switches() -> Vec<PauseTarget> {
+    let list =
+        |n: usize| -> Vec<PauseTarget> { guardian_list(0).into_iter().cycle().take(n).collect() };
+    list(largest_where(MAX_INGRESS_ARG_BYTES, |n| {
+        fits_in_ingress(&list(n))
+    }))
 }
 
 fn query_arguments() -> Vec<Sample> {
@@ -498,7 +803,7 @@ fn largest_consent_request() -> ConsentMessageRequest {
 
 /// The largest bytes and the largest cost of the valid arguments of `class`.
 fn largest(class: ArgClass) -> (usize, usize) {
-    let samples = largest_valid_arguments(class);
+    let samples = valid_arguments(class);
     let bytes = samples
         .iter()
         .map(|sample| sample.bytes.len())
@@ -508,10 +813,19 @@ fn largest(class: ArgClass) -> (usize, usize) {
     (bytes, cost)
 }
 
+/// The room after a sample for more within its class's cap, with 20 bytes to spare for the
+/// type of what goes there.
+fn room(class: ArgClass, sample: &Sample) -> usize {
+    class
+        .limits()
+        .max_bytes
+        .saturating_sub(sample.bytes.len() + 20)
+}
+
 #[test]
 fn measured_largest_valid_arguments() {
     for class in CLASSES {
-        for sample in largest_valid_arguments(class) {
+        for sample in valid_arguments(class) {
             println!(
                 "{class:?} {}: {} bytes, cost {}",
                 sample.method,
@@ -524,48 +838,211 @@ fn measured_largest_valid_arguments() {
 }
 
 #[test]
-fn each_limit_is_twice_the_largest_valid_argument_of_its_class() {
+fn each_limit_follows_the_largest_valid_argument_of_its_class() {
     for class in CLASSES {
         let (bytes, cost) = largest(class);
-        assert_eq!(class.limits(), twice(bytes, cost), "{class:?}");
+        let max_bytes = match class {
+            ArgClass::GuardianPause => MAX_INGRESS_ARG_BYTES,
+            ArgClass::Http => MAX_CALL_ARG_BYTES,
+            _ => 2 * bytes,
+        };
+        assert!(bytes <= max_bytes, "{class:?}");
+        let expected = DecodeLimits {
+            refuses_nat: class == ArgClass::Http,
+            ..limits_of(max_bytes, cost)
+        };
+        assert_eq!(class.limits(), expected, "{class:?}");
     }
 }
 
 #[test]
 fn every_valid_argument_decodes_within_its_limits() {
     for class in CLASSES {
-        for sample in largest_valid_arguments(class) {
+        for sample in valid_arguments(class) {
             assert_eq!((sample.decode)(&sample.bytes), Ok(()), "{}", sample.method);
+            assert!((sample.cdk)(&sample.bytes), "{}", sample.method);
         }
     }
 }
 
 #[test]
-fn skipping_never_reaches_the_cdk_skipping_quota() {
-    // A skipped value costs fifty times its size on the decoding quota, so the guard never
-    // lets through more skipping than the cdk's own decode allows (10,000).
+fn the_skipping_quota_is_the_cdks() {
+    // The guard skips what the endpoint's own decode skips, and that decode never traps on
+    // an argument the guard let through.
     for class in CLASSES {
-        assert!(class.limits().decoding_quota / 50 <= 10_000, "{class:?}");
+        assert_eq!(
+            class.limits().skipping_quota,
+            CDK_SKIPPING_QUOTA,
+            "{class:?}"
+        );
     }
 }
 
-/// Asserts that the decoder stopped at the decoding quota.
+/// guardian_pause takes the longest list an ingress message carries: every switch and the
+/// most tokens that fit, and the list of most targets, every one a switch. A token more is
+/// longer than inspect lets through.
+#[test]
+fn guardian_pause_takes_the_longest_list_an_ingress_message_carries() {
+    let list = largest_guardian_pause();
+    assert_eq!(list.len(), 5 + 309);
+    let bytes = encode_one(&list).unwrap();
+    assert!(bytes.len() <= MAX_INGRESS_ARG_BYTES);
+    assert_eq!(decode::<Vec<PauseTarget>>(&bytes), Ok((list.clone(),)));
+    let mut longer = list;
+    longer.push(PauseTarget::Token(ledger_id(u16::MAX)));
+    let bytes = encode_one(&longer).unwrap();
+    assert_eq!(
+        decode::<Vec<PauseTarget>>(&bytes),
+        Err(ArgRefusal::TooLong {
+            bytes: bytes.len(),
+            max: MAX_INGRESS_ARG_BYTES
+        })
+    );
+    let switches = most_guardian_switches();
+    assert_eq!(switches.len(), 2_019);
+    let bytes = encode_one(&switches).unwrap();
+    assert_eq!(decode::<Vec<PauseTarget>>(&bytes), Ok((switches,)));
+}
+
+/// quote_many's cap is twice the most routes governance may let it price, twenty four-hop
+/// routes. Within the cap a list may hold more routes than that, which the flow answers with
+/// `TooManyRoutes`; a longer list is refused whole.
+#[test]
+fn quote_many_takes_more_routes_than_it_prices_within_its_cap() {
+    let max = ArgClass::QuoteMany.limits().max_bytes;
+    let one_hop = QuoteArgs::ExactInput {
+        token_in: ledger_id(1),
+        path: vec![api::PathKey {
+            intermediary_token: ledger_id(2),
+            fee: 3_000,
+        }],
+        amount_in: Nat::from(1u8),
+    };
+    let fits = |n: usize| encode_one(vec![one_hop.clone(); n]).unwrap().len() <= max;
+    let most = largest_where(max, fits);
+    assert!(most > 2 * most_quote_routes(), "{most}");
+    let bytes = encode_one(vec![one_hop; most]).unwrap();
+    let decoded = decode::<Vec<QuoteArgs>>(&bytes).map(|(routes,)| routes.len());
+    assert_eq!(decoded, Ok(most));
+    let twice = encode_one(vec![longest_quote(); 2 * most_quote_routes()]).unwrap();
+    assert!(decode::<Vec<QuoteArgs>>(&twice).is_ok());
+    let longer = encode_one(vec![longest_quote(); 2 * most_quote_routes() + 1]).unwrap();
+    assert_eq!(
+        decode::<Vec<QuoteArgs>>(&longer).map(drop),
+        Err(ArgRefusal::TooLong {
+            bytes: longer.len(),
+            max
+        })
+    );
+}
+
+/// The arguments with a record an extra field can go into, each with its method, its builder,
+/// the guard's decode and the cdk's.
+fn extra_field_arguments(class: ArgClass) -> Vec<(&'static str, Then<Extra>, Sample)> {
+    let mut arguments: Vec<(&'static str, Then<Extra>, Sample)> = Vec::new();
+    for mut sample in valid_arguments(class) {
+        if room(class, &sample) > 0 {
+            if let Some(extra) = sample.extra.take() {
+                arguments.push((sample.method, extra, sample));
+            }
+        }
+    }
+    let wide: Option<(&'static str, Then<Extra>, Sample)> = match class {
+        ArgClass::QuoteMany => Some((
+            "quote_many",
+            Box::new(wide_routes),
+            valid_arguments(class).remove(0),
+        )),
+        ArgClass::Governance => Some((
+            "treasury_actions",
+            Box::new(wide_treasury_actions),
+            sample("treasury_actions", &Vec::<TreasuryAction>::new()),
+        )),
+        _ => None,
+    };
+    arguments.extend(wide);
+    arguments
+}
+
+/// Candid's subtyping lets a caller send record fields the DEX does not know, as a newer
+/// client may. Within the byte cap, the guard takes such an argument exactly when the cdk's
+/// own decode does: a field of 64 bytes, the longest field the cap leaves room for, and the
+/// most the cdk's skipping quota allows, just under it and just over. Each extra field is a
+/// blob, a nat, a vector of nulls, or 64 fields of type null and a vector of nulls. The one
+/// exception: http_request refuses a nat, which no gateway sends.
+#[test]
+fn extra_record_fields_decode_as_the_cdk_decodes() {
+    let mut checked = 0;
+    for class in CLASSES {
+        let limits = class.limits();
+        for (method, build, sample) in extra_field_arguments(class) {
+            let bytes = build(Extra::Blob(64));
+            assert_eq!(
+                (sample.decode)(&bytes),
+                Ok(()),
+                "{method}: a field of 64 bytes"
+            );
+            for family in [Extra::Blob, Extra::Nat, Extra::NullVec, Extra::Nulls] {
+                let what = |extra: Extra| format!("{method}: {extra:?}");
+                if limits.refuses_nat && matches!(family(1), Extra::Nat(_)) {
+                    for len in [1, 64, 4_096] {
+                        let bytes = build(family(len));
+                        assert_eq!((sample.decode)(&bytes), Err(ArgRefusal::NatOrInt));
+                    }
+                    continue;
+                }
+                // A blob's or a nat's size is in bytes; a vector of nulls takes a few bytes
+                // whatever its length.
+                let upper = match family(0) {
+                    Extra::Blob(_) | Extra::Nat(_) => limits.max_bytes,
+                    Extra::NullVec(_) | Extra::Nulls(_) => 1 << 20,
+                };
+                let fits = |n| build(family(n)).len() <= limits.max_bytes;
+                let longest = largest_where(upper, fits);
+                let mut sizes = vec![64.min(longest), longest];
+                let cdk = |n| (sample.cdk)(&build(family(n)));
+                if !cdk(longest) {
+                    let most = largest_where(longest, cdk);
+                    sizes.extend([most, most + 1]);
+                }
+                for size in sizes {
+                    let bytes = build(family(size));
+                    assert!(bytes.len() <= limits.max_bytes, "{}", what(family(size)));
+                    assert_eq!(
+                        (sample.decode)(&bytes).is_ok(),
+                        (sample.cdk)(&bytes),
+                        "{}",
+                        what(family(size))
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 150, "{checked}");
+}
+
+/// Asserts that the decoder stopped at one of its quotas.
 fn assert_over_quota(decoded: Result<(), ArgRefusal>, method: &str) {
     let Err(ArgRefusal::NotDecoded { reason }) = decoded else {
         panic!("{method}: {decoded:?}");
     };
     assert!(
-        reason.ends_with("Decoding cost exceeds the limit"),
+        reason.ends_with("Decoding cost exceeds the limit")
+            || reason.ends_with("Skipping cost exceeds the limit"),
         "{method}: {reason}"
     );
 }
 
+/// A huge nat is refused by its length, before candid reads it. A nat the argument does not
+/// take, within the cap, is skipped as the cdk's own decode skips it; http_request, whose cap
+/// is a call's, refuses it for being a nat.
 #[test]
 fn finding_15_decode_quota_rejects_huge_nat() {
     for class in CLASSES {
         let limits = class.limits();
-        for sample in largest_valid_arguments(class) {
-            let huge = (sample.then_nat)(nat_of_len(limits.max_bytes));
+        for sample in valid_arguments(class) {
+            let huge = (sample.then_nat)(limits.max_bytes);
             assert_eq!(
                 (sample.decode)(&huge),
                 Err(ArgRefusal::TooLong {
@@ -575,10 +1052,23 @@ fn finding_15_decode_quota_rejects_huge_nat() {
                 "{}",
                 sample.method
             );
-            let fits = limits.max_bytes - sample.bytes.len() - 20;
-            let skipped = (sample.then_nat)(nat_of_len(fits));
+            let room = room(class, &sample);
+            if room == 0 {
+                continue;
+            }
+            let skipped = (sample.then_nat)(room);
             assert!(skipped.len() <= limits.max_bytes, "{}", sample.method);
-            assert_over_quota((sample.decode)(&skipped), sample.method);
+            if limits.refuses_nat {
+                assert_eq!((sample.decode)(&skipped), Err(ArgRefusal::NatOrInt));
+            } else {
+                assert_eq!(
+                    (sample.decode)(&skipped).is_ok(),
+                    (sample.cdk)(&skipped),
+                    "{}",
+                    sample.method
+                );
+                assert_eq!((sample.decode)(&skipped), Ok(()), "{}", sample.method);
+            }
         }
     }
 }
@@ -609,17 +1099,38 @@ fn finding_15_decode_quota_rejects_huge_nat_in_an_amount() {
     assert_eq!(decode::<SwapArgs>(&bytes), Ok((swap,)));
 }
 
+/// A nesting after the argument is skipped as the cdk's own decode skips it: within the
+/// skipping quota it decodes, and past it, where the cap leaves room, it is refused.
 #[test]
-fn a_deep_nesting_is_refused() {
+fn a_nesting_decodes_as_the_cdk_decodes() {
+    let mut refused = 0;
     for class in CLASSES {
-        let limits = class.limits();
-        for sample in largest_valid_arguments(class) {
-            let depth = (limits.max_bytes - sample.bytes.len() - 20).min(1_000);
-            let nested = (sample.then_nested)(depth);
-            assert!(nested.len() <= limits.max_bytes, "{}", sample.method);
-            assert_over_quota((sample.decode)(&nested), sample.method);
+        for sample in valid_arguments(class) {
+            let room = room(class, &sample);
+            for (deep, depth) in [(false, room.min(500)), (true, room.min(4_000))] {
+                if depth == 0 {
+                    continue;
+                }
+                let nested = (sample.then_nested)(depth);
+                let decoded = (sample.decode)(&nested);
+                assert_eq!(
+                    decoded.is_ok(),
+                    (sample.cdk)(&nested),
+                    "{} at {depth}",
+                    sample.method
+                );
+                if deep && !(sample.cdk)(&nested) {
+                    assert!(
+                        matches!(decoded, Err(ArgRefusal::NotDecoded { .. })),
+                        "{}",
+                        sample.method
+                    );
+                    refused += 1;
+                }
+            }
         }
     }
+    assert!(refused >= 2, "{refused}");
     let alone = encode_one(Nested(500)).unwrap();
     assert!(matches!(
         decode::<SwapArgs>(&alone),
@@ -632,10 +1143,17 @@ fn a_long_vec_null_is_refused() {
     // Each element costs the decoder at least one, and fifty when it is skipped.
     let length = 1 << 30;
     for class in CLASSES {
-        for sample in largest_valid_arguments(class) {
+        for sample in valid_arguments(class) {
             let bomb = (sample.then_null_vec)(length);
-            assert!(bomb.len() <= class.limits().max_bytes, "{}", sample.method);
-            assert_over_quota((sample.decode)(&bomb), sample.method);
+            if bomb.len() > class.limits().max_bytes {
+                continue;
+            }
+            if (sample.cdk)(&bomb) {
+                // A method that takes no argument never reads it.
+                assert_eq!((sample.decode)(&bomb), Ok(()), "{}", sample.method);
+            } else {
+                assert_over_quota((sample.decode)(&bomb), sample.method);
+            }
         }
     }
     let alone = encode_one(NullVec(length)).unwrap();
@@ -644,6 +1162,63 @@ fn a_long_vec_null_is_refused() {
         decode::<SwapArgs>(&alone),
         Err(ArgRefusal::NotDecoded { .. })
     ));
+}
+
+/// get_config and the candid query take no argument, and the cdk never reads theirs, so the
+/// guard checks its length alone: no bytes at all, or bytes that are no candid, pass.
+#[test]
+fn a_method_without_an_argument_checks_only_the_length() {
+    let max = ArgClass::Query.limits().max_bytes;
+    assert_eq!(decode::<()>(&[]), Ok(()));
+    assert_eq!(decode::<()>(&encode_args(()).unwrap()), Ok(()));
+    assert_eq!(decode::<()>(b"no candid"), Ok(()));
+    assert_eq!(decode::<()>(&vec![0xff; max]), Ok(()));
+    assert_eq!(
+        decode::<()>(&vec![0; max + 1]),
+        Err(ArgRefusal::TooLong {
+            bytes: max + 1,
+            max
+        })
+    );
+}
+
+/// A gateway forwards a browser's headers, its cookies among them, and adds
+/// `certificate_version`. http_request takes such a request up to what a call carries, and
+/// refuses a nat or an int in it before decoding.
+#[test]
+fn http_request_takes_a_browser_request_as_long_as_a_call_carries() {
+    for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, MAX_CALL_ARG_BYTES - 16] {
+        let request = GatewayRequest::from(browser_request(bytes));
+        let encoded = encode_one(&request).unwrap();
+        assert!(encoded.len() <= MAX_CALL_ARG_BYTES, "{bytes}");
+        let (decoded,) = decode::<HttpRequest>(&encoded).unwrap();
+        assert_eq!(decoded.headers, request.headers, "{bytes}");
+    }
+    let over = vec![0; MAX_CALL_ARG_BYTES + 1];
+    assert_eq!(
+        decode::<HttpRequest>(&over).map(drop),
+        Err(ArgRefusal::TooLong {
+            bytes: MAX_CALL_ARG_BYTES + 1,
+            max: MAX_CALL_ARG_BYTES
+        })
+    );
+    let with_nat = encode_args((gateway_request(), Nat::from(0u8))).unwrap();
+    assert_eq!(
+        decode::<HttpRequest>(&with_nat).map(drop),
+        Err(ArgRefusal::NatOrInt)
+    );
+    let with_int = encode_args((gateway_request(), candid::Int::from(0))).unwrap();
+    assert_eq!(
+        decode::<HttpRequest>(&with_int).map(drop),
+        Err(ArgRefusal::NatOrInt)
+    );
+    let unreadable = b"DIDL\x01\x68\x00".to_vec();
+    assert_eq!(
+        decode::<HttpRequest>(&unreadable).map(drop),
+        Err(ArgRefusal::NotDecoded {
+            reason: "the header does not parse".to_string()
+        })
+    );
 }
 
 #[test]
@@ -670,6 +1245,10 @@ fn the_refusals_say_why() {
         "the argument has 900 bytes; this method takes at most 804"
     );
     assert_eq!(
+        ArgRefusal::NatOrInt.to_string(),
+        "the argument names a nat or an int, which this method never takes"
+    );
+    assert_eq!(
         ArgRefusal::NotDecoded {
             reason: "Decoding cost exceeds the limit".to_string()
         }
@@ -687,13 +1266,23 @@ fn the_limits_as_measured() {
             limits.max_bytes,
             limits.decoding_quota,
             limits.skipping_quota,
+            limits.refuses_nat,
         )
     };
-    assert_eq!(limits(ArgClass::User), (804, 3_182, 3_182));
-    assert_eq!(limits(ArgClass::GuardianPause), (2_732, 9_566, 9_566));
-    assert_eq!(limits(ArgClass::Query), (344, 1_404, 1_404));
-    assert_eq!(limits(ArgClass::QuoteMany), (4_036, 16_780, 16_780));
-    assert_eq!(limits(ArgClass::Governance), (4_032, 15_684, 15_684));
-    assert_eq!(limits(ArgClass::Consent), (1_972, 7_522, 7_522));
-    assert_eq!(limits(ArgClass::Http), (14_586, 15_406, 15_406));
+    assert_eq!(limits(ArgClass::User), (804, 566_398, 10_000, false));
+    assert_eq!(
+        limits(ArgClass::GuardianPause),
+        (4_096, 706_850, 10_000, false)
+    );
+    assert_eq!(limits(ArgClass::Query), (344, 562_780, 10_000, false));
+    assert_eq!(limits(ArgClass::QuoteMany), (4_036, 592_924, 10_000, false));
+    assert_eq!(
+        limits(ArgClass::Governance),
+        (4_032, 591_812, 10_000, false)
+    );
+    assert_eq!(limits(ArgClass::Consent), (1_972, 575_410, 10_000, false));
+    assert_eq!(
+        limits(ArgClass::Http),
+        (2_097_152, 13_143_974, 10_000, true)
+    );
 }
