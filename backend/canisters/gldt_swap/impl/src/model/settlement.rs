@@ -22,19 +22,27 @@
 //! ([`SwapInfo::sns_resolution`]); each raises one critical alert, and `get_bridge_status` lists
 //! them until they are settled:
 //!
-//! - a forward swap in `NftTransferredFrom`: its GLDT mint was sent, and a trap hid the outcome;
-//! - a reverse swap in `Init`: its fee or burn was sent, and a trap hid the outcome;
+//! - a forward swap in `NftTransferredFrom` with no stored mint timestamp: its GLDT mint was
+//!   sent, and a trap hid the outcome;
+//! - a reverse swap in `Init` with no stored burn timestamp: its fee or burn was sent, and a trap
+//!   hid the outcome;
 //! - every swap that reserved its NFT at the upgrade from 2.1.2, which reserved no NFT of a
 //!   failed swap, and whose `Burned` did not mean burned ([`migrate_legacy_swaps`]);
 //! - a swap whose NFT is with anyone but gldt_swap or its user;
 //! - a reverse swap in `NftTransferFailed` with no refund timestamp: 2.1.2 sent its refund
 //!   without a fixed timestamp, and a trap hid the outcome;
-//! - a refund whose outcome was still unknown when the ledger's deduplication window passed;
+//! - a refund, mint or burn whose outcome was still unknown when the ledger's deduplication
+//!   window passed;
 //! - a reverse swap whose NFT reached its user while a refund may also have been minted.
 //!
-//! The mint, the fee and the burn of a swap call are one transfer per ledger for all its swaps,
-//! with no memo, so the alert names the user's swaps made at the same time and their total
-//! ([`hidden_reason`]).
+//! A swap call's mint and burn are one transfer per swap, each with a memo and a
+//! `created_at_time` stored in the step that sends it ([`mint_call`], [`burn_call`]). A swap
+//! left with no answer that settles them, `NftTransferredFrom` or `Init`, is sent the same
+//! transfer again ([`Plan::Resend`]), and the ledger answers `Duplicate` if the first went
+//! through (audit finding A2). The fee is one transfer per ledger with no memo: it is kept when
+//! a swap fails anyway. Swaps from before stored no timestamp, and sent one mint and one burn
+//! per ledger for all their swaps with no memo, so the alert names the user's swaps made at the
+//! same time and their total ([`hidden_reason`]).
 //!
 //! A refund is an `icrc1_transfer` from the minting account with the memo `GLDT-RF` and the
 //! swap index, and a `created_at_time` stored before the first call ([`begin_refund`]), which
@@ -57,6 +65,7 @@ use gldt_swap_common::swap::{
 };
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{Memo, TransferArg};
+use icrc_ledger_types::icrc2::transfer_from::TransferFromArgs;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::discriminant;
@@ -64,6 +73,12 @@ use tracing::info;
 
 /// The refund memo is these 7 bytes and the swap index, big endian: 15 bytes.
 pub const REFUND_MEMO_PREFIX: &[u8; 7] = b"GLDT-RF";
+
+/// The memo of a forward swap's mint, as [`REFUND_MEMO_PREFIX`].
+pub const MINT_MEMO_PREFIX: &[u8; 7] = b"GLDT-MT";
+
+/// The memo of a reverse swap's burn, as [`REFUND_MEMO_PREFIX`].
+pub const BURN_MEMO_PREFIX: &[u8; 7] = b"GLDT-BN";
 
 /// The settlement job stops retrying a swap after this many attempts in a row that did not
 /// settle it, with a critical alert; `recover_stuck_swap` still retries it. Hourly, they stay
@@ -116,6 +131,14 @@ pub struct Settlement {
     /// Set when only an SNS resolution can settle the swap: why. Raised with a critical alert.
     #[serde(default)]
     pub manual_check: Option<String>,
+    /// The `created_at_time` of the forward swap's mint, stored in the step that sends it: the
+    /// same mint can be sent again ([`mint_call`]).
+    #[serde(default)]
+    pub mint_created_at: Option<u64>,
+    /// The `created_at_time` of the reverse swap's burn, stored in the step that sends it: the
+    /// same burn can be sent again ([`burn_call`]).
+    #[serde(default)]
+    pub burn_created_at: Option<u64>,
 }
 
 /// What an attempt to settle a failed swap does first.
@@ -130,14 +153,30 @@ pub enum Plan {
     Hidden(Hidden),
     /// Ask the NFT canister who owns the NFT, then [`decide`].
     CheckOwner,
+    /// Send the swap's mint or burn again with its stored arguments.
+    Resend(Resend),
+}
+
+/// The transfer a swap left with no answer that settles it, sent again by its settlement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resend {
+    /// Forward `NftTransferredFrom`: the GLDT mint. Minted, the swap is `Complete`.
+    Mint,
+    /// Reverse `Init`: the burn. Burned, the swap is `Burned` and its GLDT is refunded, as the
+    /// NFT was not sent; refused, it is `BurnFailed`.
+    Burn,
 }
 
 /// What a trap hid from a swap, so only a person can settle it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hidden {
-    /// Forward `NftTransferredFrom`: whether the GLDT was minted.
+    /// Forward `NftTransferredFrom` with no stored mint timestamp: whether the GLDT was minted.
+    /// The swap was made before mints had their own memo, or its call trapped before sending
+    /// one.
     Mint,
-    /// Reverse `Init`: whether the swap fee and the burn were taken.
+    /// Reverse `Init` with no stored burn timestamp: whether the swap fee and the burn were
+    /// taken. The swap was made before burns had their own memo, or its call trapped before
+    /// sending one.
     FeeOrBurn,
     /// Reverse `NftTransferFailed` with no refund timestamp: whether the refund 2.1.2 sent was
     /// minted.
@@ -178,8 +217,13 @@ pub fn plan(swap: &SwapInfo, settlement: Option<&Settlement>) -> Plan {
         return Plan::Manual(reason);
     }
     let refund_timestamp = settlement.and_then(|s| s.refund_created_at);
+    let stored = |at: fn(&Settlement) -> Option<u64>| settlement.and_then(at).is_some();
     match (swap.swap_type, &swap.status) {
+        (Forward, NftTransferredFrom) if stored(|s| s.mint_created_at) => {
+            Plan::Resend(Resend::Mint)
+        }
         (Forward, NftTransferredFrom) => Plan::Hidden(Hidden::Mint),
+        (Reverse, Init) if stored(|s| s.burn_created_at) => Plan::Resend(Resend::Burn),
         (Reverse, Init) => Plan::Hidden(Hidden::FeeOrBurn),
         (Reverse, NftTransferFailed(_)) if refund_timestamp.is_none() => {
             Plan::Hidden(Hidden::LegacyRefund)
@@ -211,12 +255,12 @@ pub fn hidden_reason(system: &SwapSystem, swap: &SwapInfo, hidden: Hidden) -> St
     };
     match hidden {
         Hidden::Mint => format!(
-            "the GLDT mint was sent and a trap hid its outcome. Look in ledger {ledger} for a \
+            "a GLDT mint may have been sent and a trap hid its outcome. Look in ledger {ledger} for a \
              mint to {user} after {after} ms of {call_text}. Then resolve by SNS: Complete if it \
              was minted, MintFailed if not"
         ),
         Hidden::FeeOrBurn => format!(
-            "the swap fee or the burn was sent and a trap hid the outcome. Look in ledger \
+            "the swap fee or the burn may have been sent and a trap hid the outcome. Look in ledger \
              {ledger} for a burn from {user} after {after} ms of {call_text}, and ask the NFT \
              canister who holds the NFT. Then resolve by SNS: BurnFailed if nothing was burned; \
              if it was, Complete if {user} holds the NFT, ReimburseFailed if not"
@@ -303,19 +347,129 @@ pub fn is_default_account_of(owner: &Account, principal: Principal) -> bool {
     owner.owner == principal && owner.subaccount.is_none_or(|sub| sub == [0; 32])
 }
 
-/// `b"GLDT-RF"` and `index`, big endian. `None` when the index is above `u64`.
-pub fn refund_memo(index: &SwapIndex) -> Option<Memo> {
+/// `prefix` and `index`, big endian. `None` when the index is above `u64`.
+fn swap_memo(prefix: &[u8; 7], index: &SwapIndex) -> Option<Memo> {
     let index = u64::try_from(&index.0).ok()?;
-    let mut memo = REFUND_MEMO_PREFIX.to_vec();
+    let mut memo = prefix.to_vec();
     memo.extend_from_slice(&index.to_be_bytes());
     Some(Memo::from(memo))
 }
 
+/// The memo `prefix` and `index` make, in hex, as the alerts name it.
+fn swap_memo_text(prefix: &[u8; 7], index: &SwapIndex) -> String {
+    match swap_memo(prefix, index) {
+        Some(memo) => alloy_primitives::hex::encode(memo.0.as_slice()),
+        None => format!("{} {index}", String::from_utf8_lossy(prefix)),
+    }
+}
+
+/// `b"GLDT-RF"` and `index`, big endian. `None` when the index is above `u64`.
+pub fn refund_memo(index: &SwapIndex) -> Option<Memo> {
+    swap_memo(REFUND_MEMO_PREFIX, index)
+}
+
 /// The refund memo of `index` in hex, as the alerts name it.
 pub fn refund_memo_text(index: &SwapIndex) -> String {
-    match refund_memo(index) {
-        Some(memo) => alloy_primitives::hex::encode(memo.0.as_slice()),
-        None => format!("GLDT-RF {index}"),
+    swap_memo_text(REFUND_MEMO_PREFIX, index)
+}
+
+/// The mint of the forward swap `index` on its ledger, from the minting account, with the
+/// memo `GLDT-MT` and the swap index and a `created_at_time` stored before the first call:
+/// `None` stores `now`. A swap in `NftTransferredFrom` only. Every call for the swap sends the
+/// same arguments, so the ledger mints at most once and answers `Duplicate` after.
+pub fn mint_call(
+    system: &mut SwapSystem,
+    index: &SwapIndex,
+    now: u64,
+) -> Result<(Principal, TransferArg), String> {
+    let swap = system
+        .swap_mut_anywhere(index)
+        .ok_or_else(|| format!("no swap {index}"))?
+        .clone();
+    if (swap.swap_type, &swap.status) != (SwapType::Forward, &SwapStatus::NftTransferredFrom) {
+        return Err(format!(
+            "swap {index} is not a forward swap waiting for its mint: {:?} {:?}",
+            swap.swap_type, swap.status
+        ));
+    }
+    let memo = swap_memo(MINT_MEMO_PREFIX, index)
+        .ok_or_else(|| format!("swap index {index} is above u64"))?;
+    let settlement = system.settlements.entry(index.clone()).or_default();
+    let created_at_time = *settlement.mint_created_at.get_or_insert(now);
+    let args = TransferArg {
+        from_subaccount: None,
+        to: swap.user_account,
+        fee: None,
+        created_at_time: Some(created_at_time),
+        memo: Some(memo),
+        amount: Nat::from(swap.tokens_amount.division),
+    };
+    Ok((swap.tokens_amount.ledger_id, args))
+}
+
+/// The burn of the reverse swap `index` on its ledger: its GLDT from its user to the minting
+/// account, gldt_swap's own account `here`, with the memo `GLDT-BN` and the swap index and a
+/// `created_at_time` stored before the first call, as [`mint_call`]. A swap in `Init` only.
+pub fn burn_call(
+    system: &mut SwapSystem,
+    index: &SwapIndex,
+    now: u64,
+    here: Principal,
+) -> Result<(Principal, TransferFromArgs), String> {
+    let swap = system
+        .swap_mut_anywhere(index)
+        .ok_or_else(|| format!("no swap {index}"))?
+        .clone();
+    if (swap.swap_type, &swap.status) != (SwapType::Reverse, &SwapStatus::Init) {
+        return Err(format!(
+            "swap {index} is not a reverse swap waiting for its burn: {:?} {:?}",
+            swap.swap_type, swap.status
+        ));
+    }
+    let memo = swap_memo(BURN_MEMO_PREFIX, index)
+        .ok_or_else(|| format!("swap index {index} is above u64"))?;
+    let settlement = system.settlements.entry(index.clone()).or_default();
+    let created_at_time = *settlement.burn_created_at.get_or_insert(now);
+    let args = TransferFromArgs {
+        spender_subaccount: None,
+        from: swap.user_account,
+        to: Account {
+            owner: here,
+            subaccount: None,
+        },
+        fee: None,
+        created_at_time: Some(created_at_time),
+        memo: Some(memo),
+        amount: Nat::from(swap.tokens_amount.division),
+    };
+    Ok((swap.tokens_amount.ledger_id, args))
+}
+
+/// Why a swap whose mint or burn was sent again waits for a person: the ledger's
+/// deduplication window passed with its outcome still not known.
+pub fn resend_too_old_reason(system: &SwapSystem, swap: &SwapInfo, resend: Resend) -> String {
+    let index = &swap.index;
+    let ledger = swap.tokens_amount.ledger_id;
+    let user = swap.user_account;
+    let amount = swap.tokens_amount.division;
+    let settlement = system.settlements.get(index);
+    match resend {
+        Resend::Mint => format!(
+            "the ledger's deduplication window passed before the outcome of the mint of {amount} \
+             GLDT e8s to {user} was known. Look in ledger {ledger} for memo {} with \
+             created_at_time {:?}, then resolve by SNS: Complete if it was minted, MintFailed if \
+             not",
+            swap_memo_text(MINT_MEMO_PREFIX, index),
+            settlement.and_then(|s| s.mint_created_at)
+        ),
+        Resend::Burn => format!(
+            "the ledger's deduplication window passed before the outcome of the burn of {amount} \
+             GLDT e8s from {user} was known; the NFT was not sent. Look in ledger {ledger} for \
+             memo {} with created_at_time {:?}, then resolve by SNS: ReimburseFailed if it was \
+             burned, BurnFailed if not",
+            swap_memo_text(BURN_MEMO_PREFIX, index),
+            settlement.and_then(|s| s.burn_created_at)
+        ),
     }
 }
 
@@ -553,7 +707,7 @@ pub fn job_due(swap: &SwapInfo, settlement: Option<&Settlement>, now: u64) -> bo
         Plan::Nothing | Plan::Manual(_) => false,
         // raised once, by the attempt that finds it
         Plan::Hidden(_) => true,
-        Plan::CheckOwner => settlement.is_none_or(|s| {
+        Plan::CheckOwner | Plan::Resend(_) => settlement.is_none_or(|s| {
             s.failures < MAX_JOB_ATTEMPTS
                 && s.last_attempt_at
                     .is_none_or(|at| now >= at.saturating_add(JOB_RETRY_SPACING_NANOS))
@@ -584,10 +738,12 @@ pub fn settlement_status(system: &SwapSystem, gaps: &BTreeMap<Principal, Nat>) -
                 index: swap.index.clone(),
                 reason: hidden_reason(system, swap, hidden),
             }),
-            Plan::CheckOwner if settlement.is_some_and(|s| s.failures >= MAX_JOB_ATTEMPTS) => {
+            Plan::CheckOwner | Plan::Resend(_)
+                if settlement.is_some_and(|s| s.failures >= MAX_JOB_ATTEMPTS) =>
+            {
                 stopped.push(swap.index.clone())
             }
-            Plan::CheckOwner | Plan::Nothing => {}
+            Plan::CheckOwner | Plan::Resend(_) | Plan::Nothing => {}
         }
     }
     let waiting_for_sns_total = waiting.len() as u64;
@@ -890,6 +1046,164 @@ mod tests {
         };
         let swap = swap(3, SwapType::Reverse, NftTransferFailed(e()));
         assert_eq!(plan(&swap, Some(&with_timestamp)), Plan::CheckOwner);
+    }
+
+    /// A swap call stores the mint or burn timestamp in the step that sends it: a swap left
+    /// with one is sent the same transfer again, not handed to a person (audit finding A2).
+    #[test]
+    fn a_swap_with_a_stored_mint_or_burn_sends_it_again() {
+        use SwapStatus::*;
+        let mint_sent = Settlement {
+            mint_created_at: Some(5),
+            ..Settlement::default()
+        };
+        let burn_sent = Settlement {
+            burn_created_at: Some(5),
+            ..Settlement::default()
+        };
+        let forward = swap(1, SwapType::Forward, NftTransferredFrom);
+        let reverse = swap(2, SwapType::Reverse, Init);
+        assert_eq!(plan(&forward, Some(&mint_sent)), Plan::Resend(Resend::Mint));
+        assert_eq!(plan(&reverse, Some(&burn_sent)), Plan::Resend(Resend::Burn));
+        // the other one's timestamp says nothing
+        assert_eq!(plan(&forward, Some(&burn_sent)), Plan::Hidden(Hidden::Mint));
+        assert_eq!(
+            plan(&reverse, Some(&mint_sent)),
+            Plan::Hidden(Hidden::FeeOrBurn)
+        );
+        // retried like an owner check, and a manual check stops it
+        assert!(job_due(&forward, Some(&mint_sent), NOW));
+        let recent = Settlement {
+            last_attempt_at: Some(NOW),
+            ..mint_sent.clone()
+        };
+        assert!(!job_due(&forward, Some(&recent), NOW + 1));
+        let flagged = Settlement {
+            manual_check: Some(e()),
+            ..mint_sent
+        };
+        assert_eq!(plan(&forward, Some(&flagged)), Plan::Manual(e()));
+        // a swap that moved on needs nothing of it
+        let minted = swap(1, SwapType::Forward, Complete);
+        assert_eq!(plan(&minted, Some(&flagged)), Plan::Nothing);
+    }
+
+    #[test]
+    fn a_mint_keeps_its_first_timestamp_and_its_memo() {
+        let mut system = SwapSystem::default();
+        let mut forward = swap(0x0102, SwapType::Forward, SwapStatus::NftTransferredFrom);
+        forward.user_account = Account {
+            owner: user(),
+            subaccount: Some([7; 32]),
+        };
+        let index = failed(&mut system, forward.clone());
+        let (to_ledger, args) = mint_call(&mut system, &index, 42).unwrap();
+        assert_eq!(to_ledger, ledger());
+        assert_eq!(args.from_subaccount, None);
+        assert_eq!(args.to, forward.user_account);
+        assert_eq!(args.fee, None);
+        assert_eq!(args.created_at_time, Some(42));
+        assert_eq!(args.amount, Nat::from(10_000_000_000u64));
+        assert_eq!(
+            args.memo.as_ref().unwrap().0.as_slice(),
+            b"GLDT-MT\0\0\0\0\0\0\x01\x02"
+        );
+        assert_eq!(system.settlements[&index].mint_created_at, Some(42));
+        // sent again later: the same arguments, so the ledger mints once
+        assert_eq!(mint_call(&mut system, &index, 99).unwrap().1, args);
+
+        // only a forward swap waiting for its mint
+        for other in [
+            swap(1, SwapType::Forward, SwapStatus::Init),
+            swap(2, SwapType::Forward, SwapStatus::MintFailed(e())),
+            swap(3, SwapType::Reverse, SwapStatus::Init),
+        ] {
+            let index = failed(&mut system, other);
+            assert!(mint_call(&mut system, &index, 42).is_err());
+            assert!(!system.settlements.contains_key(&index));
+        }
+        let too_big = Nat::from(u128::from(u64::MAX) + 1);
+        let mut big = swap(9, SwapType::Forward, SwapStatus::NftTransferredFrom);
+        big.index = too_big.clone();
+        system.failed_swaps.insert(too_big.clone(), big);
+        assert!(mint_call(&mut system, &too_big, 42).is_err());
+        assert!(!system.settlements.contains_key(&too_big));
+    }
+
+    #[test]
+    fn a_burn_keeps_its_first_timestamp_and_its_memo() {
+        let mut system = SwapSystem::default();
+        let here = Principal::from_slice(&[9; 29]);
+        let index = failed(&mut system, swap(5, SwapType::Reverse, SwapStatus::Init));
+        let (to_ledger, args) = burn_call(&mut system, &index, 42, here).unwrap();
+        assert_eq!(to_ledger, ledger());
+        assert_eq!(args.spender_subaccount, None);
+        assert_eq!(args.from, Account::from(user()));
+        // the minting account: a burn
+        assert_eq!(
+            args.to,
+            Account {
+                owner: here,
+                subaccount: None
+            }
+        );
+        assert_eq!(args.fee, None);
+        assert_eq!(args.created_at_time, Some(42));
+        assert_eq!(args.amount, Nat::from(10_000_000_000u64));
+        assert_eq!(
+            args.memo.as_ref().unwrap().0.as_slice(),
+            b"GLDT-BN\0\0\0\0\0\0\0\x05"
+        );
+        assert_eq!(system.settlements[&index].burn_created_at, Some(42));
+        assert_eq!(burn_call(&mut system, &index, 99, here).unwrap().1, args);
+
+        for other in [
+            swap(1, SwapType::Reverse, SwapStatus::Burned),
+            swap(2, SwapType::Forward, SwapStatus::NftTransferredFrom),
+        ] {
+            let index = failed(&mut system, other);
+            assert!(burn_call(&mut system, &index, 42, here).is_err());
+            assert!(!system.settlements.contains_key(&index));
+        }
+    }
+
+    /// `Settlement` as it was before the mint and burn timestamps.
+    #[derive(Serialize)]
+    struct SettlementBefore {
+        refund_created_at: Option<u64>,
+        refund_sent: bool,
+        failures: u32,
+        last_attempt_at: Option<u64>,
+        last_error: Option<String>,
+        manual_check: Option<String>,
+    }
+
+    #[test]
+    fn a_settlement_without_mint_or_burn_timestamps_deserializes() {
+        let old = SettlementBefore {
+            refund_created_at: Some(7),
+            refund_sent: true,
+            failures: 2,
+            last_attempt_at: Some(5),
+            last_error: Some(e()),
+            manual_check: None,
+        };
+        let mut buf = Vec::new();
+        bity_ic_serializer::serialize(&old, &mut buf).unwrap();
+        let back: Settlement = bity_ic_serializer::deserialize(buf.as_slice()).unwrap();
+        assert_eq!(
+            back,
+            Settlement {
+                refund_created_at: Some(7),
+                refund_sent: true,
+                failures: 2,
+                last_attempt_at: Some(5),
+                last_error: Some(e()),
+                manual_check: None,
+                mint_created_at: None,
+                burn_created_at: None,
+            }
+        );
     }
 
     /// The call's mint was one transfer for all its swaps: the person looks for the total, and

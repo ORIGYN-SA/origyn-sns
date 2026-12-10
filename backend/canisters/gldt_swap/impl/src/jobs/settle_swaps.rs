@@ -2,18 +2,19 @@
 //! [`crate::model::settlement`]. `recover_stuck_swap` runs the same [`settle_one`] on demand,
 //! and a reverse swap's own refund goes through [`refund_swaps`].
 //!
-//! An attempt holds its NFT's guard from before the owner check to its last write, released on
+//! An attempt holds its NFT's guard from before its first call to its last write, released on
 //! drop, also when it traps after an await. So two attempts on one swap never overlap, and an
 //! SNS resolution, which refuses a guarded swap, never lands in the middle of one.
 
-use crate::bridge::inbound::{classify_mint, IcMinter, Minter, TransferResponse};
+use crate::bridge::inbound::{classify_mint, IcMinter, MintResult, Minter, TransferResponse};
+use crate::bridge::outbound::{classify_burn, send_burn, BurnResult, TransferFromResponse};
 use crate::guards::{GuardNft, Job, JobGuard};
 use crate::jobs::manage_token_supply::end_abandoned_swaps;
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
 use crate::model::settlement::{
-    apply_refund_result, begin_refund, decide, hidden_reason, job_due, plan, record_failure,
-    require_manual_check, take_completed, Action, Attempt, Plan, MAX_SETTLEMENTS_PER_RUN,
-    SETTLE_INTERVAL_MS,
+    apply_refund_result, begin_refund, burn_call, decide, hidden_reason, job_due, mint_call, plan,
+    record_failure, require_manual_check, resend_too_old_reason, take_completed, Action, Attempt,
+    Plan, Resend, MAX_SETTLEMENTS_PER_RUN, SETTLE_INTERVAL_MS,
 };
 use crate::model::swap_system::SwapSystem;
 use crate::model::swap_transaction::SwapTransaction;
@@ -26,6 +27,7 @@ use gldt_swap_common::nft::Nft;
 use gldt_swap_common::swap::{SwapIndex, SwapInfo, SwapStatus};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::TransferArg;
+use icrc_ledger_types::icrc2::transfer_from::TransferFromArgs;
 use origyn_nft_canister_c2c_client::icrc7_owner_of;
 use std::time::Duration;
 use tracing::{error, info, warn};
@@ -38,8 +40,13 @@ pub trait SettleIo {
     async fn owner_of(&self, nft: &Nft) -> Result<Account, String>;
     /// Moves `nft` from gldt_swap to `to`.
     async fn return_nft(&self, nft: &Nft, to: Principal) -> Result<(), String>;
-    /// A refund on `ledger`, from the minting account; `None` when the call got no reply.
+    /// A refund or a forward swap's mint on `ledger`, from the minting account; `None` when
+    /// the call got no reply.
     async fn mint(&self, ledger: Principal, args: TransferArg) -> Option<TransferResponse>;
+    /// A reverse swap's burn on `ledger`, to the minting account; `None` when the call got no
+    /// reply.
+    async fn burn(&self, ledger: Principal, args: TransferFromArgs)
+        -> Option<TransferFromResponse>;
     /// Adds a swap the settlement found `Complete` to the swap log, as a swap call does.
     fn log_completed(&self, swap: SwapInfo);
 }
@@ -73,6 +80,14 @@ impl SettleIo for IcSettleIo {
 
     async fn mint(&self, ledger: Principal, args: TransferArg) -> Option<TransferResponse> {
         IcMinter { ledger }.transfer(args).await
+    }
+
+    async fn burn(
+        &self,
+        ledger: Principal,
+        args: TransferFromArgs,
+    ) -> Option<TransferFromResponse> {
+        send_burn(ledger, args).await
     }
 
     fn log_completed(&self, swap: SwapInfo) {
@@ -157,7 +172,7 @@ pub async fn settle_one<I: SettleIo>(
     attempt: Attempt,
 ) -> Result<SwapInfo, SettleError> {
     // what to do, then the NFT's guard, with no await between them
-    let swap = mutate_state(|s| check_owner_next(s, index))?;
+    let (swap, resend) = mutate_state(|s| next_step(s, index))?;
     if read_state(|s| s.data.nft_guards.contains(&swap.nft)) {
         return Err(SettleError::InProgress);
     }
@@ -174,6 +189,12 @@ pub async fn settle_one<I: SettleIo>(
             .or_default()
             .last_attempt_at = Some(now);
     });
+
+    if let Some(resend) = resend {
+        if let Some(settled) = resend_transfer(io, index, resend, attempt).await? {
+            return Ok(settled);
+        }
+    }
 
     let owner = match io.owner_of(&swap.nft).await {
         Ok(owner) => owner,
@@ -236,9 +257,13 @@ fn set_active_status(system: &mut SwapSystem, index: &SwapIndex, status: SwapSta
     }
 }
 
-/// The failed swap `index` when the next step of its settlement is the owner check; otherwise
-/// why not, raising a manual check the first time.
-fn check_owner_next(s: &mut RuntimeState, index: &SwapIndex) -> Result<SwapInfo, SettleError> {
+/// The failed swap `index` when its settlement can go on, with the transfer to send again
+/// first, if any, then the owner check; otherwise why not, raising a manual check the first
+/// time.
+fn next_step(
+    s: &mut RuntimeState,
+    index: &SwapIndex,
+) -> Result<(SwapInfo, Option<Resend>), SettleError> {
     let system = &s.data.swap_system;
     let swap = system
         .failed_swaps
@@ -253,8 +278,109 @@ fn check_owner_next(s: &mut RuntimeState, index: &SwapIndex) -> Result<SwapInfo,
             raise_manual_check(s, index, reason.clone());
             Err(SettleError::Manual(reason))
         }
-        Plan::CheckOwner => Ok(swap),
+        Plan::Resend(resend) => Ok((swap, Some(resend))),
+        Plan::CheckOwner => Ok((swap, None)),
     }
+}
+
+/// The failed swap `index` when the next step of its settlement is the owner check; otherwise
+/// why not, raising a manual check the first time.
+fn check_owner_next(s: &mut RuntimeState, index: &SwapIndex) -> Result<SwapInfo, SettleError> {
+    match next_step(s, index)? {
+        (swap, None) => Ok(swap),
+        (_, Some(resend)) => Err(SettleError::AttemptFailed(format!(
+            "the {resend:?} the swap call sent is not settled yet"
+        ))),
+    }
+}
+
+/// Sends again the mint or burn whose answer the swap call of `index` did not get, with the
+/// arguments it stored, and applies the answer (audit finding A2). Returns the swap when that
+/// settled it, `None` when the owner check comes next: a reverse swap found `Burned`, whose GLDT
+/// is refunded as its NFT was not sent.
+async fn resend_transfer<I: SettleIo>(
+    io: &I,
+    index: &SwapIndex,
+    resend: Resend,
+    attempt: Attempt,
+) -> Result<Option<SwapInfo>, SettleError> {
+    match resend {
+        Resend::Mint => {
+            let (ledger, args) = mutate_state(|s| {
+                let now = s.env.now_nanos();
+                mint_call(&mut s.data.swap_system, index, now)
+            })
+            .map_err(SettleError::AttemptFailed)?;
+            let result = classify_mint(io.mint(ledger, args).await, true);
+            info!(%index, ?result, "swap mint sent again");
+            match result {
+                MintResult::Ok(_) | MintResult::Duplicate(_) => {
+                    close(io, index, SwapStatus::Complete).map(Some)
+                }
+                MintResult::TooOld => Err(resend_too_old(index, resend)),
+                // a retry is never `Refused`: an earlier call may have minted
+                MintResult::NoAnswer | MintResult::Refused(_) => Err(fail(
+                    index,
+                    format!("the mint sent again did not settle: {result:?}"),
+                    attempt,
+                )),
+            }
+        }
+        Resend::Burn => {
+            let (ledger, args) = mutate_state(|s| {
+                let now = s.env.now_nanos();
+                let here = s.env.canister_id();
+                burn_call(&mut s.data.swap_system, index, now, here)
+            })
+            .map_err(SettleError::AttemptFailed)?;
+            let result = classify_burn(io.burn(ledger, args).await, true);
+            info!(%index, ?result, "swap burn sent again");
+            match result {
+                BurnResult::Ok(_) | BurnResult::Duplicate(_) => {
+                    mutate_state(|s| {
+                        let swap = s
+                            .data
+                            .swap_system
+                            .failed_swaps
+                            .get_mut(index)
+                            .ok_or(SettleError::NoSwap)?;
+                        swap.settle_status(SwapStatus::Burned)
+                            .map_err(SettleError::AttemptFailed)
+                    })?;
+                    Ok(None)
+                }
+                BurnResult::Definite(e) => close(
+                    io,
+                    index,
+                    SwapStatus::BurnFailed(format!(
+                        "the burn was refused when the settlement sent it again: {e:?}"
+                    )),
+                )
+                .map(Some),
+                BurnResult::TooOld => Err(resend_too_old(index, resend)),
+                BurnResult::NoAnswer => Err(fail(
+                    index,
+                    "the burn sent again got no answer that settles it".to_string(),
+                    attempt,
+                )),
+            }
+        }
+    }
+}
+
+/// Raises the manual check of `index`, whose mint or burn was sent again after the ledger's
+/// deduplication window passed with its outcome still not known.
+fn resend_too_old(index: &SwapIndex, resend: Resend) -> SettleError {
+    let reason = mutate_state(|s| {
+        let system = &s.data.swap_system;
+        let reason = match system.failed_swaps.get(index) {
+            Some(swap) => resend_too_old_reason(system, swap, resend),
+            None => format!("the {resend:?}'s outcome is not known"),
+        };
+        raise_manual_check(s, index, reason.clone());
+        reason
+    });
+    SettleError::Manual(reason)
 }
 
 fn raise_manual_check(s: &mut RuntimeState, index: &SwapIndex, reason: String) {
@@ -463,6 +589,7 @@ mod tests {
     use gldt_swap_common::swap::{ResolveSwap, SwapType};
     use gldt_swap_common::swap_canister_config::GeneralFractionalizationConfig;
     use icrc_ledger_types::icrc1::transfer::TransferError;
+    use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -566,6 +693,13 @@ mod tests {
         lose_next_reply: RefCell<bool>,
         /// the next mint is refused, before deduplication
         refuse_next: RefCell<Option<TransferError>>,
+        burned: RefCell<Vec<TransferFromArgs>>,
+        /// every burn call, a repeat included
+        burns_sent: RefCell<Vec<TransferFromArgs>>,
+        /// the next burn happens but its answer is lost
+        lose_next_burn_reply: RefCell<bool>,
+        /// the next burn is refused, after deduplication, as a balance or allowance check
+        refuse_next_burn: RefCell<Option<TransferFromError>>,
     }
 
     impl FakeIo {
@@ -580,6 +714,10 @@ mod tests {
                 logged: RefCell::new(Vec::new()),
                 lose_next_reply: RefCell::new(false),
                 refuse_next: RefCell::new(None),
+                burned: RefCell::new(Vec::new()),
+                burns_sent: RefCell::new(Vec::new()),
+                lose_next_burn_reply: RefCell::new(false),
+                refuse_next_burn: RefCell::new(None),
             }
         }
     }
@@ -626,6 +764,35 @@ mod tests {
             Some(reply)
         }
 
+        async fn burn(
+            &self,
+            _ledger: Principal,
+            args: TransferFromArgs,
+        ) -> Option<TransferFromResponse> {
+            self.burns_sent.borrow_mut().push(args.clone());
+            let key = (
+                args.memo.clone().unwrap().0.to_vec(),
+                args.created_at_time.unwrap(),
+            );
+            let mut ledger = self.ledger.borrow_mut();
+            let reply = match (ledger.get(&key), self.refuse_next_burn.borrow_mut().take()) {
+                (Some(block), _) => TransferFromResponse::Err(TransferFromError::Duplicate {
+                    duplicate_of: Nat::from(*block),
+                }),
+                (None, Some(e)) => TransferFromResponse::Err(e),
+                (None, None) => {
+                    let block = ledger.len() as u64;
+                    ledger.insert(key, block);
+                    self.burned.borrow_mut().push(args);
+                    TransferFromResponse::Ok(Nat::from(block))
+                }
+            };
+            if std::mem::take(&mut *self.lose_next_burn_reply.borrow_mut()) {
+                return None;
+            }
+            Some(reply)
+        }
+
         fn log_completed(&self, swap: SwapInfo) {
             self.logged.borrow_mut().push(swap);
         }
@@ -654,6 +821,202 @@ mod tests {
             .iter()
             .map(|args| args.created_at_time.unwrap())
             .collect()
+    }
+
+    /// Stores `STORED_AT` as the mint timestamp of the forward swap `index`, as its swap call
+    /// does in the step that sends the mint, and returns that mint.
+    fn store_mint(index: u64) -> (Principal, TransferArg) {
+        mutate_state(|s| mint_call(&mut s.data.swap_system, &Nat::from(index), STORED_AT)).unwrap()
+    }
+
+    /// Stores `STORED_AT` as the burn timestamp of the reverse swap `index`, as its swap call
+    /// does in the step that sends the burn, and returns that burn.
+    fn store_burn(index: u64) -> (Principal, TransferFromArgs) {
+        mutate_state(|s| {
+            let here = s.env.canister_id();
+            burn_call(&mut s.data.swap_system, &Nat::from(index), STORED_AT, here)
+        })
+        .unwrap()
+    }
+
+    fn is_failed(index: u64) -> bool {
+        read_state(|s| {
+            s.data
+                .swap_system
+                .failed_swaps
+                .contains_key(&Nat::from(index))
+        })
+    }
+
+    /// The swap call's mint went through and its answer was lost: the settlement sends the same
+    /// mint, the ledger answers `Duplicate`, and the swap is complete with one mint.
+    #[test]
+    fn a_mint_whose_answer_was_lost_completes_with_one_mint() {
+        setup(vec![swap(
+            1,
+            SwapType::Forward,
+            SwapStatus::NftTransferredFrom,
+        )]);
+        let (ledger, first) = store_mint(1);
+        let io = FakeIo::new(here());
+        // the swap call's mint, whose answer it did not get
+        block_on(io.mint(ledger, first.clone()));
+
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)).unwrap();
+        assert_eq!(swap.status, SwapStatus::Complete);
+        assert_eq!(*io.minted.borrow(), vec![first.clone()]);
+        assert_eq!(*io.sent.borrow(), vec![first.clone(), first]);
+        // no owner check, no NFT moved
+        assert!(io.returned.borrow().is_empty());
+        assert_eq!(io.logged.borrow().len(), 1);
+        assert!(!is_failed(1));
+        assert_eq!(settlement(1), None);
+        assert!(
+            read_state(|s| s.data.nft_guards.is_empty()),
+            "guard released"
+        );
+    }
+
+    /// The swap call trapped before the mint reached the ledger: the settlement mints it.
+    #[test]
+    fn a_mint_that_never_arrived_is_minted_by_the_settlement() {
+        setup(vec![swap(
+            1,
+            SwapType::Forward,
+            SwapStatus::NftTransferredFrom,
+        )]);
+        let (_, args) = store_mint(1);
+        let io = FakeIo::new(here());
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)).unwrap();
+        assert_eq!(swap.status, SwapStatus::Complete);
+        assert_eq!(*io.minted.borrow(), vec![args]);
+    }
+
+    #[test]
+    fn a_resent_mint_with_no_answer_is_counted_and_sent_again() {
+        setup(vec![swap(
+            1,
+            SwapType::Forward,
+            SwapStatus::NftTransferredFrom,
+        )]);
+        store_mint(1);
+        let io = FakeIo::new(here());
+        *io.lose_next_reply.borrow_mut() = true;
+        assert!(matches!(
+            block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)),
+            Err(SettleError::AttemptFailed(_))
+        ));
+        assert_eq!(failed(1).status, SwapStatus::NftTransferredFrom);
+        assert_eq!(settlement(1).unwrap().failures, 1);
+
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Recover)).unwrap();
+        assert_eq!(swap.status, SwapStatus::Complete);
+        assert_eq!(io.minted.borrow().len(), 1);
+        assert_eq!(sent_timestamps(&io), vec![STORED_AT, STORED_AT]);
+    }
+
+    /// The swap call's burn went through and its answer was lost, so its NFT was not sent: the
+    /// settlement sends the same burn, the ledger answers `Duplicate`, and the GLDT is refunded
+    /// once.
+    #[test]
+    fn a_burn_whose_answer_was_lost_is_refunded_once() {
+        setup(vec![swap(1, SwapType::Reverse, SwapStatus::Init)]);
+        let (ledger, first) = store_burn(1);
+        let io = FakeIo::new(here());
+        block_on(io.burn(ledger, first.clone()));
+
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)).unwrap();
+        assert_eq!(swap.status, SwapStatus::Reimbursed);
+        assert_eq!(*io.burned.borrow(), vec![first.clone()]);
+        assert_eq!(*io.burns_sent.borrow(), vec![first.clone(), first]);
+        let refunds = io.minted.borrow();
+        assert_eq!(refunds.len(), 1);
+        assert_eq!(refunds[0].amount, Nat::from(VALUE));
+        assert_eq!(refunds[0].to, Account::from(user()));
+        assert_eq!(refunds[0].memo, refund_memo(&Nat::from(1u8)));
+        assert_eq!(settlement(1), None);
+        assert!(read_state(|s| s
+            .data
+            .swap_system
+            .reserved_nfts()
+            .is_empty()));
+    }
+
+    /// A burn found burned whose owner check fails waits `Burned`, and the next attempt
+    /// refunds it with no burn sent.
+    #[test]
+    fn a_burned_swap_whose_owner_is_not_known_is_refunded_next_time() {
+        setup(vec![swap(1, SwapType::Reverse, SwapStatus::Init)]);
+        store_burn(1);
+        let io = FakeIo::new(here());
+        *io.owner.borrow_mut() = Err("no reply".to_string());
+        assert!(matches!(
+            block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)),
+            Err(SettleError::AttemptFailed(_))
+        ));
+        assert_eq!(failed(1).status, SwapStatus::Burned);
+
+        *io.owner.borrow_mut() = Ok(here());
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)).unwrap();
+        assert_eq!(swap.status, SwapStatus::Reimbursed);
+        assert_eq!(io.burns_sent.borrow().len(), 1);
+        assert_eq!(io.burned.borrow().len(), 1);
+        assert_eq!(io.minted.borrow().len(), 1);
+    }
+
+    /// The ledger refuses the burn for a reason that also stops a first call, and has no burn
+    /// with its memo: nothing was burned, and the swap is settled with nothing to refund.
+    #[test]
+    fn a_refused_burn_settles_the_swap_with_nothing_burned() {
+        setup(vec![swap(1, SwapType::Reverse, SwapStatus::Init)]);
+        store_burn(1);
+        let io = FakeIo::new(here());
+        *io.refuse_next_burn.borrow_mut() = Some(TransferFromError::InsufficientAllowance {
+            allowance: Nat::from(0u8),
+        });
+        let swap = block_on(settle_one(&io, &Nat::from(1u8), Attempt::Job)).unwrap();
+        assert!(matches!(swap.status, SwapStatus::BurnFailed(_)));
+        assert!(io.burned.borrow().is_empty());
+        assert!(io.sent.borrow().is_empty(), "no refund");
+        assert_eq!(settlement(1), None);
+        assert!(read_state(|s| s
+            .data
+            .swap_system
+            .reserved_nfts()
+            .is_empty()));
+    }
+
+    #[test]
+    fn a_mint_or_burn_past_the_deduplication_window_waits_for_a_person() {
+        setup(vec![
+            swap(1, SwapType::Forward, SwapStatus::NftTransferredFrom),
+            swap(2, SwapType::Reverse, SwapStatus::Init),
+        ]);
+        store_mint(1);
+        store_burn(2);
+        let io = FakeIo::new(here());
+        *io.refuse_next.borrow_mut() = Some(TransferError::TooOld);
+        *io.refuse_next_burn.borrow_mut() = Some(TransferFromError::TooOld);
+        for (index, memo) in [(1u8, "474c44542d4d54"), (2, "474c44542d424e")] {
+            let Err(SettleError::Manual(reason)) =
+                block_on(settle_one(&io, &Nat::from(index), Attempt::Job))
+            else {
+                panic!("swap {index} does not wait for a person");
+            };
+            assert!(reason.contains(memo), "{reason}");
+            assert!(reason.contains(&format!("{STORED_AT}")), "{reason}");
+            let swap = failed(u64::from(index));
+            assert!(!job_due(
+                &swap,
+                settlement(u64::from(index)).as_ref(),
+                u64::MAX
+            ));
+        }
+        assert_eq!(failed(1).status, SwapStatus::NftTransferredFrom);
+        assert_eq!(failed(2).status, SwapStatus::Init);
+        assert_eq!(critical_alerts(), 2);
+        assert!(io.minted.borrow().is_empty());
+        assert!(io.burned.borrow().is_empty());
     }
 
     #[test]

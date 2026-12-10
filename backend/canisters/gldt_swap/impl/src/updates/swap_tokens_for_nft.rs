@@ -1,11 +1,13 @@
+use crate::bridge::outbound::{classify_burn, send_burn, BurnResult};
 use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft};
 use crate::jobs::settle_swaps::{refund_swaps, IcSettleIo};
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
-use crate::model::settlement::fix_refund_timestamp;
+use crate::model::settlement::{burn_call, fix_refund_timestamp};
 use crate::state::{icrc3_commit_prepared_transaction, mutate_state, read_state};
 use crate::utils::prepare_transactions;
 use bity_ic_canister_time::SECOND_IN_MS;
 use candid::Principal;
+use futures::future::join_all;
 pub use gldt_swap_api_canister::swap_tokens_for_nft::{
     Args as SwapTokensForNftArgs, Response as SwapTokensForNftResponse, RetryInMilliseconds,
     SwapTokensForNftErrors,
@@ -95,9 +97,6 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
             ))
         })?;
 
-    let tokens_amount: HashMap<Principal, candid::Nat> = batched_nfts
-        .calculate_token_equivalent()
-        .map_err(SwapTokensForNftErrors::GeneralError)?;
     let swap_fees: HashMap<Principal, candid::Nat> = batched_nfts
         .calculate_fees_amount()
         .map_err(SwapTokensForNftErrors::GeneralError)?;
@@ -118,8 +117,7 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
 
     let swap_ids: Vec<candid::Nat> = swaps.keys().cloned().collect();
 
-    let result =
-        burn_transfer_and_reimburse(caller, &swaps, &swap_ids, tokens_amount, swap_fees).await;
+    let result = burn_transfer_and_reimburse(caller, &swaps, &swap_ids, swap_fees).await;
     // however the steps ended, this call's swaps leave the active swaps
     mutate_state(|s| {
         s.data
@@ -135,7 +133,6 @@ async fn burn_transfer_and_reimburse(
     caller: Principal,
     swaps: &HashMap<SwapIndex, SwapInfo>,
     swap_ids: &[SwapIndex],
-    tokens_amount: HashMap<Principal, candid::Nat>,
     swap_fees: HashMap<Principal, candid::Nat>,
 ) -> Result<(), SwapTokensForNftErrors> {
     let prepared_transactions = match prepare_transactions(swaps) {
@@ -239,70 +236,51 @@ async fn burn_transfer_and_reimburse(
         ));
     }
 
-    // 2.1. Burn the GLDT, only on the ledgers whose fee was taken: a swap whose fee failed
-    // ended `BurnFailed`, and GLDT burned for it would never be paid back
-    let fee_taken_ledgers: HashSet<Principal> = transfer_fee_success
-        .iter()
-        .filter_map(|index| swaps.get(index))
-        .map(|swap| swap.tokens_amount.ledger_id)
-        .collect();
-    let transfer_args: Vec<_> = tokens_amount
-        .iter()
-        .filter(|(ledger_id, _)| fee_taken_ledgers.contains(*ledger_id))
-        .map(|(ledger_id, amount)| {
-            (
-                *ledger_id,
-                TransferFromArgs {
-                    spender_subaccount: None,
-                    from: Account {
-                        owner: caller,
-                        subaccount: None,
-                    },
-                    to: Account {
-                        owner: read_state(|s| s.env.canister_id()),
-                        subaccount: None,
-                    },
-                    fee: None,
-                    created_at_time: None,
-                    memo: None,
-                    amount: amount.clone(),
-                },
-            )
-        })
-        .collect();
-
-    let burn_futures = transfer_args
-        .iter()
-        .map(|(ledger_id, arg)| icrc2_transfer_from(*ledger_id, arg))
-        .collect::<Vec<_>>();
-    let burn_results = futures::future::join_all(burn_futures).await;
-    ic_cdk::println!("burn_results: {:?}", burn_results);
+    // 2.1. Burn the GLDT of each swap whose fee was taken: a swap whose fee failed ended
+    // `BurnFailed`, and GLDT burned for it would never be paid back. One burn per swap, with the
+    // memo `GLDT-BN` and the swap index and a `created_at_time` stored in the step that sends it
+    // ([`burn_call`]). A burn with no answer that settles it leaves its swap `Init`, with its
+    // NFT not sent, and the settlement sends the same burn again: the ledger burns at most once
+    // (audit finding A2). Every timestamp is stored, then every call sent, with no return
+    // between them.
+    let calls = mutate_state(|s| {
+        let now = s.env.now_nanos();
+        let here = s.env.canister_id();
+        transfer_fee_success
+            .iter()
+            .map(|index| {
+                let call = burn_call(&mut s.data.swap_system, index, now, here);
+                (index.clone(), call)
+            })
+            .collect::<Vec<_>>()
+    });
+    let replies = join_all(calls.iter().map(|(_, call)| async move {
+        match call {
+            Ok((ledger, args)) => Ok(send_burn(*ledger, args.clone()).await),
+            Err(e) => Err(e.clone()),
+        }
+    }))
+    .await;
 
     let mut burned_success: Vec<SwapIndex> = Vec::new();
-    let mut burned_failed: Vec<SwapIndex> = Vec::new();
-    let mut burn_fail_reasons: HashMap<SwapIndex, String> = HashMap::new();
-    for ((ledger_id, _arg), result) in transfer_args.iter().zip(burn_results.into_iter()) {
-        let swaps_for_ledger: Vec<&SwapInfo> = swaps
-            .values()
-            .filter(|s| s.tokens_amount.ledger_id == *ledger_id)
-            .collect();
-        for swap in swaps_for_ledger {
-            match &result {
-                Ok(icrc_ledger_canister::icrc2_transfer_from::Response::Ok(_amt)) => {
-                    burned_success.push(swap.index.clone());
-                }
-                Ok(icrc_ledger_canister::icrc2_transfer_from::Response::Err(e)) => {
-                    burned_failed.push(swap.index.clone());
-                    burn_fail_reasons
-                        .insert(swap.index.clone(), format!("Token burn failed: {:?}", e));
-                }
-                Err(call_err) => {
-                    burned_failed.push(swap.index.clone());
-                    burn_fail_reasons.insert(
-                        swap.index.clone(),
-                        format!("IC call failed during burn: {:?}", call_err),
-                    );
-                }
+    let mut burned_failed: Vec<(SwapIndex, String)> = Vec::new();
+    for ((index, _), reply) in calls.into_iter().zip(replies) {
+        let reply = match reply {
+            Ok(reply) => reply,
+            // nothing was sent
+            Err(e) => {
+                error!(%index, error = %e, "burn not sent");
+                burned_failed.push((index, e));
+                continue;
+            }
+        };
+        match classify_burn(reply, false) {
+            BurnResult::Ok(_) | BurnResult::Duplicate(_) => burned_success.push(index),
+            BurnResult::Definite(e) => {
+                burned_failed.push((index, format!("Token burn failed: {e:?}")));
+            }
+            result @ (BurnResult::NoAnswer | BurnResult::TooOld) => {
+                error!(%index, ?result, "the burn's outcome is not known; the settlement sends it again");
             }
         }
     }
@@ -310,18 +288,18 @@ async fn burn_transfer_and_reimburse(
     mutate_state(|s| {
         let sys = &mut s.data.swap_system;
         sys.update_swaps_statuses(&burned_success, SwapStatus::Burned);
-        for idx in &burned_failed {
-            let reason = burn_fail_reasons
-                .get(idx)
-                .cloned()
-                .unwrap_or_else(|| "Unknown burn failure".to_string());
-            sys.update_swaps_status(idx, SwapStatus::BurnFailed(reason));
+        for (idx, reason) in &burned_failed {
+            sys.update_swaps_status(idx, SwapStatus::BurnFailed(reason.clone()));
         }
     });
 
     if burned_success.is_empty() {
         return Err(SwapTokensForNftErrors::GeneralError(
-            GeneralError::CallError("No token burns succeeded; NFTs not transferred.".into()),
+            GeneralError::CallError(
+                "No token burn was confirmed; no NFT was sent. A burn whose answer was lost is \
+                 settled later: refunded if it went through"
+                    .into(),
+            ),
         ));
     }
 

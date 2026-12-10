@@ -247,6 +247,11 @@ impl SwapSystem {
 
         for swap_id in swap_ids.iter().chain(&stale) {
             if let Some(swap) = self.swaps.remove(swap_id) {
+                // a swap that ended settled has nothing left to settle: the timestamps its call
+                // stored for its mint, burn or refund go
+                if !swap.reserves_nft() {
+                    self.settlements.remove(swap_id);
+                }
                 if swap.status != SwapStatus::Complete {
                     self.failed_swaps.insert(swap_id.clone(), swap);
                 }
@@ -592,7 +597,22 @@ mod tests {
             swap(SwapType::Reverse, 6, &[Burned, NftTransferred, Complete]),
         ];
         let in_flight = swap(SwapType::Reverse, 5, &[Burned]);
+        // what the calls stored for their mints, burns or refunds
+        for index in ended.iter().chain([&in_flight]) {
+            system.settlements.insert(
+                index.clone(),
+                Settlement {
+                    burn_created_at: Some(1),
+                    ..Settlement::default()
+                },
+            );
+        }
         system.finalize_call_swaps(&ended, &BTreeSet::new());
+        // a swap that ended settled has nothing left to settle; one in flight keeps its entry
+        assert_eq!(
+            system.settlements.keys().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([ended[0].clone(), ended[2].clone(), in_flight.clone()])
+        );
 
         // the swap still in flight is held by its call's guard, not reserved; no reverse swap
         // may take its NFT either
@@ -723,6 +743,8 @@ mod tests {
                 last_attempt_at: Some(5),
                 last_error: Some("e".to_string()),
                 manual_check: None,
+                mint_created_at: Some(11),
+                burn_created_at: Some(13),
             },
         );
         let mut buf = Vec::new();

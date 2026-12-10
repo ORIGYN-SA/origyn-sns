@@ -4,10 +4,11 @@
 
 use crate::client::gldt_swap::{
     bridge_sns_action, get_available_nfts, get_bridge_status, recover_stuck_swap,
-    swap_nft_for_tokens,
+    swap_nft_for_tokens, swap_tokens_for_nft,
 };
 use crate::client::icrc1::client::{balance_of, transfer};
 use crate::client::icrc1::icrc1_total_supply;
+use crate::client::icrc1_icrc2_token::icrc2_approve;
 use crate::gldt_swap_suite::bridge::setup::{bridge_upgrade, install_evm_rpc, upgrade_gldt_swap};
 use crate::gldt_swap_suite::setup::setup_one_canister::{TestEnv, TestEnvBuilder};
 use crate::origyn_nft_test_env::origyn_nft_test_env::OrigynNftTestEnv;
@@ -35,16 +36,48 @@ const HOUR: Duration = Duration::from_secs(3_600);
 #[derive(CandidType, Clone, Copy, Debug)]
 enum LedgerCall {
     Mint,
+    Burn,
 }
 
-fn lose_next_mint_reply(pic: &PocketIc, controller: Principal, gldt_swap: Principal) {
+/// gldt_swap's next mint or burn runs on the ledger, and gldt_swap drops its answer.
+fn lose_next_reply(pic: &PocketIc, controller: Principal, gldt_swap: Principal, call: LedgerCall) {
     pic.update_call(
         gldt_swap,
         controller,
         "_bridge_lose_next_ledger_reply",
-        candid::encode_one(LedgerCall::Mint).unwrap(),
+        candid::encode_one(call).unwrap(),
     )
     .expect("_bridge_lose_next_ledger_reply");
+}
+
+fn lose_next_mint_reply(pic: &PocketIc, controller: Principal, gldt_swap: Principal) {
+    lose_next_reply(pic, controller, gldt_swap, LedgerCall::Mint);
+}
+
+/// The GLDT ledger's transfer fee in the default setup.
+const LEDGER_FEE_E8S: u64 = 10_000_000;
+/// The swap fee of a reverse swap in the default setup.
+const SWAP_FEE_E8S: u64 = 100_000_000;
+
+/// A new NFT of `owner`'s, approved for gldt_swap.
+fn new_nft(
+    pic: &PocketIc,
+    nfts: &mut OrigynNftTestEnv,
+    gldt_swap: Principal,
+    owner: Principal,
+    name: &str,
+) -> Nft {
+    let id = nfts.mint_nft(
+        owner,
+        vec![("name".to_string(), ICRC3Value::Text(name.to_string()))],
+    );
+    tick_n_blocks(pic, 5);
+    nfts.approve(owner, id.clone(), gldt_swap);
+    tick_n_blocks(pic, 5);
+    Nft {
+        id,
+        canister_id: nfts.collection_canister_id,
+    }
 }
 
 fn insert_failed_swap(
@@ -212,6 +245,151 @@ fn a_stuck_reverse_swap_is_refunded_once() {
     assert!(offered(pic, owner_2, gldt_swap, &nft));
     assert_eq!(
         recover_stuck_swap(pic, owner_1, gldt_swap, &Nat::from(1_000u64)),
+        Err(RecoverSwapError::SwapIsNotStuck)
+    );
+}
+
+/// A forward swap's mint ran on the ledger and gldt_swap lost the answer. The swap ends
+/// holding the NFT, and the settlement sends the same mint again: the ledger answers
+/// `Duplicate`, and the user gets the GLDT once (audit finding A2).
+#[test]
+fn a_forward_swaps_mint_whose_answer_was_lost_completes_with_one_mint() {
+    let controller = random_principal();
+    let env = TestEnvBuilder::new().with_controller(controller).build();
+    let TestEnv {
+        ref pic,
+        mut origyn_nft_test_env,
+        gldt_ledger_canister_id: ledger,
+        gldt_swap_canister_id: gldt_swap,
+        owner_1,
+        owner_2,
+        ..
+    } = env;
+    let pic = &pic.borrow();
+    tick_n_blocks(pic, 10);
+
+    let nft = new_nft(
+        pic,
+        &mut origyn_nft_test_env,
+        gldt_swap,
+        owner_1,
+        "lost mint",
+    );
+    let supply = icrc1_total_supply(pic, Principal::anonymous(), ledger, &());
+    lose_next_reply(pic, controller, gldt_swap, LedgerCall::Mint);
+    let ids =
+        swap_nft_for_tokens(pic, owner_1, gldt_swap, &HashSet::from([nft.clone()])).expect("swap");
+    tick_n_blocks(pic, 20);
+    let index = ids[0].clone();
+
+    // the mint ran, the swap does not know it: it holds the NFT, which no other swap may take
+    assert_eq!(balance_of(pic, ledger, owner_1), Nat::from(NFT_VALUE_E8S));
+    assert_eq!(
+        owner_of(&mut origyn_nft_test_env, &nft),
+        Some(Account::from(gldt_swap))
+    );
+    assert!(!offered(pic, owner_2, gldt_swap, &nft), "reserved");
+
+    let swap = recover_stuck_swap(pic, owner_1, gldt_swap, &index).expect("settled");
+    assert_eq!(swap.status, SwapStatus::Complete);
+    assert_eq!(balance_of(pic, ledger, owner_1), Nat::from(NFT_VALUE_E8S));
+    assert_eq!(
+        icrc1_total_supply(pic, Principal::anonymous(), ledger, &()),
+        supply + Nat::from(NFT_VALUE_E8S)
+    );
+    // the NFT backs the GLDT minted for it
+    assert!(offered(pic, owner_2, gldt_swap, &nft));
+    assert_eq!(
+        recover_stuck_swap(pic, owner_1, gldt_swap, &index),
+        Err(RecoverSwapError::NoSwapExists),
+        "a complete swap leaves the failed swaps"
+    );
+}
+
+/// A reverse swap's burn ran on the ledger and gldt_swap lost the answer, so it sent no NFT.
+/// The settlement sends the same burn again: the ledger answers `Duplicate`, and the GLDT is
+/// refunded once; the swap fee is kept (audit finding A2).
+#[test]
+fn a_reverse_swaps_burn_whose_answer_was_lost_is_refunded_once() {
+    let controller = random_principal();
+    let env = TestEnvBuilder::new().with_controller(controller).build();
+    let TestEnv {
+        ref pic,
+        mut origyn_nft_test_env,
+        gldt_ledger_canister_id: ledger,
+        gldt_swap_canister_id: gldt_swap,
+        owner_1,
+        owner_2,
+        ..
+    } = env;
+    let pic = &pic.borrow();
+    tick_n_blocks(pic, 10);
+
+    // owner_1 swaps two NFTs for GLDT, enough to buy one back with the fees
+    let nft = new_nft(
+        pic,
+        &mut origyn_nft_test_env,
+        gldt_swap,
+        owner_1,
+        "bought back",
+    );
+    let other = new_nft(pic, &mut origyn_nft_test_env, gldt_swap, owner_1, "other");
+    let ids = swap_nft_for_tokens(
+        pic,
+        owner_1,
+        gldt_swap,
+        &HashSet::from([nft.clone(), other]),
+    )
+    .expect("forward swap");
+    tick_n_blocks(pic, 20);
+    let index = ids.iter().max().unwrap().clone() + 1u8;
+    icrc2_approve(
+        pic,
+        owner_1,
+        ledger,
+        &icrc2_approve::Args {
+            from_subaccount: None,
+            spender: Account::from(gldt_swap),
+            amount: Nat::from(NFT_VALUE_E8S + SWAP_FEE_E8S + LEDGER_FEE_E8S),
+            expected_allowance: None,
+            expires_at: None,
+            fee: None,
+            memo: None,
+            created_at_time: None,
+        },
+    );
+    let before = balance_of(pic, ledger, owner_1);
+
+    lose_next_reply(pic, controller, gldt_swap, LedgerCall::Burn);
+    let result = swap_tokens_for_nft(pic, owner_1, gldt_swap, &HashSet::from([nft.clone()]));
+    assert!(result.is_err(), "{result:?}");
+    tick_n_blocks(pic, 10);
+
+    // the fee and the burn ran; the NFT was not sent, and no other swap may take it
+    assert_eq!(
+        balance_of(pic, ledger, owner_1),
+        before.clone() - Nat::from(NFT_VALUE_E8S + SWAP_FEE_E8S + LEDGER_FEE_E8S)
+    );
+    assert_eq!(
+        owner_of(&mut origyn_nft_test_env, &nft),
+        Some(Account::from(gldt_swap))
+    );
+    assert!(!offered(pic, owner_2, gldt_swap, &nft), "reserved");
+
+    let swap = recover_stuck_swap(pic, owner_1, gldt_swap, &index).expect("settled");
+    assert_eq!(swap.swap_type, SwapType::Reverse);
+    assert_eq!(swap.status, SwapStatus::Reimbursed);
+    assert_eq!(
+        balance_of(pic, ledger, owner_1),
+        before - Nat::from(SWAP_FEE_E8S + LEDGER_FEE_E8S)
+    );
+    assert_eq!(
+        owner_of(&mut origyn_nft_test_env, &nft),
+        Some(Account::from(gldt_swap))
+    );
+    assert!(offered(pic, owner_2, gldt_swap, &nft));
+    assert_eq!(
+        recover_stuck_swap(pic, owner_1, gldt_swap, &index),
         Err(RecoverSwapError::SwapIsNotStuck)
     );
 }

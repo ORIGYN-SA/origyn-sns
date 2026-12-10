@@ -73,8 +73,9 @@ impl SwapInfo {
     /// every move was completed or undone.
     ///
     /// `Init` counts: a swap ends in `Init` only when its call trapped after sending the NFT
-    /// transfer (forward) or the fee or burn (reverse), so what moved is not known. A swap that
-    /// stopped before sending anything ends `NftTransferFromFailed` or `BurnFailed`.
+    /// transfer (forward) or the fee or burn (reverse), or the NFT canister's answer to a forward
+    /// swap's transfer did not say whether its NFT moved, so what moved is not known. A swap
+    /// that stopped before sending anything ends `NftTransferFromFailed` or `BurnFailed`.
     pub fn reserves_nft(&self) -> bool {
         use SwapStatus::*;
         use SwapType::*;
@@ -115,7 +116,7 @@ impl SwapInfo {
     /// | Forward | `Init` | `Reimbursed`, `ReimburseFailed`, `NftTransferFromFailed` |
     /// | Forward | `NftTransferredFrom` | `Complete`, `MintFailed` |
     /// | Forward | `MintFailed`, `ReimburseFailed` | `Reimbursed`, `ReimburseFailed` |
-    /// | Reverse | `Init` | `BurnFailed`, `ReimburseFailed`, `Complete` |
+    /// | Reverse | `Init` | `Burned`, `BurnFailed`, `ReimburseFailed`, `Complete` |
     /// | Reverse | `Burned` | `NftTransferFailed`, `ReimburseFailed`, `Complete` |
     /// | Reverse | `NftTransferFailed`, `ReimburseFailed` | `Reimbursed`, `ReimburseFailed`, `Complete` |
     pub fn settle_status(&mut self, new_status: SwapStatus) -> Result<(), String> {
@@ -134,7 +135,11 @@ impl SwapInfo {
                     MintFailed(_) | ReimburseFailed(_),
                     Reimbursed | ReimburseFailed(_)
                 )
-                | (Reverse, Init, BurnFailed(_) | ReimburseFailed(_) | Complete)
+                | (
+                    Reverse,
+                    Init,
+                    Burned | BurnFailed(_) | ReimburseFailed(_) | Complete
+                )
                 | (
                     Reverse,
                     Burned,
@@ -575,7 +580,7 @@ mod tests {
             (
                 SwapType::Reverse,
                 &["Init"],
-                &["BurnFailed", "ReimburseFailed", "Complete"],
+                &["Burned", "BurnFailed", "ReimburseFailed", "Complete"],
             ),
             (
                 SwapType::Reverse,
@@ -610,7 +615,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(allowed_moves, 3 + 2 + 2 * 2 + 3 + 3 + 2 * 3);
+        assert_eq!(allowed_moves, 3 + 2 + 2 * 2 + 4 + 3 + 2 * 3);
     }
 
     fn swap_with(swap_type: SwapType, status: SwapStatus) -> SwapInfo {

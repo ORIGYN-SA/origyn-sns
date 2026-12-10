@@ -18,6 +18,47 @@ use types::CanisterId;
 /// result.
 pub type NftTransferResults<E> = BTreeMap<Principal, Vec<(Nat, Result<(), E>)>>;
 
+/// Why an NFT did not move with `icrc37_transfer_from`.
+#[derive(Clone, Debug)]
+pub enum FromError {
+    /// The NFT canister answered for this NFT itself: it did not move.
+    Refused(TransferFromError),
+    /// No answer for this NFT says what happened: the call failed, the NFT canister answered
+    /// with one error for the whole batch, or its reply left this NFT out. The NFT may have
+    /// moved (audit finding A2).
+    Unknown(String),
+}
+
+/// The result of each of `nft_ids` in the reply to one `icrc37_transfer_from` call. Only an
+/// error the NFT canister gave for the NFT itself says it did not move.
+pub fn transfer_from_results<C: std::fmt::Debug>(
+    nft_ids: &[Nat],
+    call_result: Result<Result<Vec<Option<TransferFromResult>>, TransferFromError>, C>,
+) -> Vec<(Nat, Result<(), FromError>)> {
+    let reply = match call_result {
+        Ok(Ok(items)) => Ok(items
+            .into_iter()
+            .map(|item| {
+                item.map(|result| match result {
+                    TransferFromResult::Ok(_) => Ok(()),
+                    TransferFromResult::Err(e) => Err(FromError::Refused(e)),
+                })
+            })
+            .collect()),
+        Ok(Err(batch_err)) => Err(FromError::Unknown(format!(
+            "the NFT canister answered with one error for the whole batch: {batch_err:?}"
+        ))),
+        Err(e) => Err(FromError::Unknown(format!(
+            "the batch transfer call failed: {e:?}"
+        ))),
+    };
+    results_per_nft(
+        nft_ids,
+        reply,
+        FromError::Unknown("the reply holds no result for this NFT".to_string()),
+    )
+}
+
 /// What a batch NFT transfer did with one NFT.
 #[derive(Debug)]
 pub enum NftTransferOutcome<'a, E> {
@@ -147,10 +188,7 @@ impl GroupedNftsByCanister {
 
     /// Moves the NFTs from `from` to gldt_swap with `icrc37_transfer_from`, one call per
     /// collection. Each requested NFT gets its own result; read one with [nft_transfer_outcome].
-    pub async fn batch_transfer_from_all(
-        &self,
-        from: Principal,
-    ) -> NftTransferResults<TransferFromError> {
+    pub async fn batch_transfer_from_all(&self, from: Principal) -> NftTransferResults<FromError> {
         // Step 1: collect metadata and futures separately
         let mut metadata: Vec<(Principal, Vec<Nat>)> = Vec::new();
         let mut futures: Vec<_> = Vec::new();
@@ -192,7 +230,7 @@ impl GroupedNftsByCanister {
         let transfer_results: Vec<_> = join_all(futures).await;
 
         // Step 3: zip metadata and results back together
-        let mut all_results: NftTransferResults<TransferFromError> = BTreeMap::new();
+        let mut all_results: NftTransferResults<FromError> = BTreeMap::new();
 
         for ((canister_id, nft_ids), call_result) in metadata.into_iter().zip(transfer_results) {
             info!(
@@ -200,41 +238,7 @@ impl GroupedNftsByCanister {
                 canister_id,
                 nft_ids.len()
             );
-
-            let reply = match call_result {
-                // the call returned a result per NFT
-                Ok(Ok(items)) => Ok(items
-                    .into_iter()
-                    .map(|item| {
-                        item.map(|result| match result {
-                            TransferFromResult::Ok(_) => Ok(()),
-                            TransferFromResult::Err(e) => Err(e),
-                        })
-                    })
-                    .collect()),
-                // the call returned a batch-level error
-                Ok(Err(batch_err)) => Err(batch_err),
-                // the inter-canister call itself failed (network / candid / system error)
-                Err(e) => {
-                    let msg = format!("{:?}", e);
-                    error!(
-                        "Inter-canister call failed for canister {}: {}",
-                        canister_id, msg
-                    );
-                    Err(TransferFromError::GenericError {
-                        error_code: Nat::from(0_u64),
-                        message: format!("Batch transfer call failed: {}", msg),
-                    })
-                }
-            };
-            let results = results_per_nft(
-                &nft_ids,
-                reply,
-                TransferFromError::GenericError {
-                    error_code: Nat::from(0_u64),
-                    message: "No response from transfer".to_string(),
-                },
-            );
+            let results = transfer_from_results(&nft_ids, call_result);
             for (id, result) in &results {
                 match result {
                     Ok(()) => info!("NFT {:?} successfully transferred from {:?}", id, from),
@@ -695,5 +699,37 @@ mod tests {
                 (collection(9), Nat::from(5u8))
             ])
         );
+    }
+
+    /// Audit A2: only an error the NFT canister gave for the NFT itself says it did not move.
+    /// A failed call, an error for the whole batch, or a reply that leaves the NFT out says
+    /// nothing, and the swap waits for the settlement to ask who holds the NFT.
+    #[test]
+    fn a_forward_transfer_with_no_answer_for_the_nft_is_unknown() {
+        let unknown = |r: &Result<(), FromError>| matches!(r, Err(FromError::Unknown(_)));
+        let refused = |r: &Result<(), FromError>| {
+            matches!(r, Err(FromError::Refused(TransferFromError::Unauthorized)))
+        };
+
+        let call_failed: Result<_, &str> = Err("CanisterError after the transfer");
+        assert!(transfer_from_results(&ids(&[1, 2]), call_failed)
+            .iter()
+            .all(|(_, r)| unknown(r)));
+
+        let batch_error: Result<_, &str> = Ok(Err(TransferFromError::Unauthorized));
+        assert!(transfer_from_results(&ids(&[1, 2]), batch_error)
+            .iter()
+            .all(|(_, r)| unknown(r)));
+
+        let per_nft: Result<_, &str> = Ok(Ok(vec![
+            Some(TransferFromResult::Ok(Nat::from(1u8))),
+            Some(TransferFromResult::Err(TransferFromError::Unauthorized)),
+            None,
+        ]));
+        let results = transfer_from_results(&ids(&[1, 2, 3, 4]), per_nft);
+        assert!(results[0].1.is_ok());
+        assert!(refused(&results[1].1));
+        assert!(unknown(&results[2].1), "a None entry");
+        assert!(unknown(&results[3].1), "no entry at all");
     }
 }

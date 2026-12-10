@@ -69,6 +69,7 @@ impl ForwardPayout for EvmPayout {
         Ok(Issued {
             issued: moved,
             failed: Vec::new(),
+            unknown: Vec::new(),
         })
     }
 
