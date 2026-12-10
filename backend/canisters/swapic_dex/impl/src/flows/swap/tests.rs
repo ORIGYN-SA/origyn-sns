@@ -401,7 +401,8 @@ fn a_lost_deposit_answer_replies_deposit_pending() {
     assert_eq!(
         reply,
         Err(SwapError::DepositPending {
-            transfer_id: record.id.0
+            transfer_id: record.id.0,
+            error: None,
         })
     );
     assert_eq!(balance(alice(), market.tokens[0]), 0);
@@ -556,12 +557,18 @@ fn a_deposit_the_settle_timer_took_over_replies_deposit_pending() {
     };
     let start = log_len();
     late.send(executed_at(4)).unwrap();
-    assert_eq!(
-        call.poll(),
-        Some(Err(SwapError::DepositPending {
-            transfer_id: record.id.0
-        }))
-    );
+    // The swap ran once the deposit landed, but could not be saved: the reply keeps why.
+    let (reply, lines) = error_lines(|| call.poll());
+    let Some(Err(SwapError::DepositPending {
+        transfer_id,
+        error: Some(SwapFailure::InternalError { message }),
+    })) = reply
+    else {
+        panic!("the deposit is pending with the swap's error: {reply:?}");
+    };
+    assert_eq!(transfer_id, record.id.0);
+    assert!(message.starts_with("NotWaiting("), "{message}");
+    assert_eq!(lines, [format!("internal error: {message}")]);
     assert_eq!(log_len(), start, "the timer's record settles it");
     assert_books();
 }
@@ -639,45 +646,73 @@ fn the_refund_reply_tells_what_became_of_the_deposit() {
         block_index: nat(7),
     };
     let failure = SwapFailure::EmptyPath;
+    let event = EventId(12);
+    let reply = |given: GivenBack| {
+        error_lines(|| refund_reply(failure.clone(), block.clone(), event, given))
+    };
     let refund = credit(alice(), 1, 1_000, 1_000);
     assert_eq!(
-        refund_reply(
-            failure.clone(),
-            block.clone(),
-            GivenBack::Refunded(vec![refund.clone()])
-        ),
-        SwapError::Refunded {
-            error: failure.clone(),
-            refund: Box::new(refund),
-        }
+        reply(GivenBack::Refunded(vec![refund.clone()])),
+        (
+            SwapError::Refunded {
+                error: failure.clone(),
+                refund: Box::new(refund),
+            },
+            Vec::new()
+        )
     );
     let pending = GivenBack::Pending {
         transfer_ids: vec![5],
         refunds: Vec::new(),
     };
     assert_eq!(
-        refund_reply(failure.clone(), block.clone(), pending),
-        SwapError::DepositPending { transfer_id: 5 }
+        reply(pending),
+        (
+            SwapError::DepositPending {
+                transfer_id: 5,
+                error: Some(failure.clone()),
+            },
+            Vec::new()
+        )
     );
+    assert_eq!(
+        reply(GivenBack::NotSaved("not saved".to_string())),
+        (
+            SwapError::DepositNotSaved {
+                token: ledger(1),
+                block_index: nat(7),
+                message: "not saved".to_string(),
+            },
+            Vec::new()
+        )
+    );
+}
+
+#[test]
+fn a_committed_refund_the_reply_cannot_show_is_an_internal_error_never_deposit_not_saved() {
+    let block = DepositBlock {
+        token: ledger(1),
+        block_index: nat(7),
+    };
+    let failure = SwapFailure::EmptyPath;
     let unnamed = GivenBack::Pending {
         transfer_ids: Vec::new(),
         refunds: Vec::new(),
     };
     let cases = [
-        GivenBack::Refunded(Vec::new()),
-        unnamed,
-        GivenBack::NotSaved("not saved".to_string()),
+        (GivenBack::Refunded(Vec::new()), "committed as event 12"),
+        (unnamed, "the settle timer took the deposit"),
     ];
-    for given in cases {
-        let reply = refund_reply(failure.clone(), block.clone(), given);
-        assert!(
-            matches!(
-                &reply,
-                SwapError::DepositNotSaved { token, block_index, .. }
-                    if *token == ledger(1) && *block_index == nat(7)
-            ),
-            "{reply:?}"
-        );
+    for (given, named) in cases {
+        let (reply, lines) =
+            error_lines(|| refund_reply(failure.clone(), block.clone(), EventId(12), given));
+        let SwapError::Rejected(SwapFailure::InternalError { message }) = reply else {
+            panic!("an internal error: {reply:?}");
+        };
+        assert!(message.contains(named), "{message}");
+        assert!(message.contains(&format!("{block:?}")), "{message}");
+        assert!(message.contains("EmptyPath"), "{message}");
+        assert_eq!(lines, [format!("internal error: {message}")]);
     }
 }
 

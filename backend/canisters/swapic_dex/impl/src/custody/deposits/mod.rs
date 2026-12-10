@@ -223,15 +223,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
             Ok(event) => event,
-            Err(SaveError::NotWaiting(_)) => {
-                return match taken_over(landed.attempt, &call) {
-                    DepositOutcome::Pending(id) => {
-                        Err(DepositError::DepositPending { transfer_id: id.0 })
-                    }
-                    _ => Err(not_saved(&landed, ledger)),
-                }
+            Err(error) => {
+                // A call the settle timer took over names the timer's record: the timer
+                // notes it for the call, which holds its attempt.
+                let taken = match error {
+                    SaveError::NotWaiting(_) => taken_record(landed.attempt, &call),
+                    _ => None,
+                };
+                return Err(taken.map_or_else(
+                    || not_saved(&landed, ledger),
+                    |id| DepositError::DepositPending { transfer_id: id.0 },
+                ));
             }
-            Err(_) => return Err(not_saved(&landed, ledger)),
         };
         let balance_after = read_state(|state| state.store.balance(&call.from, call.token));
         Ok(DepositOk {

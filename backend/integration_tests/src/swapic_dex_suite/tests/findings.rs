@@ -684,11 +684,19 @@ fn finding_d3_replicated_quote_cost_bounded() {
         let routes = vec![quote_of(&route); limits.max_quote_routes as usize];
         let (replies, cost) =
             c.instructions_of::<_, quote_many::Response>(alice().owner, "quote_many", &routes, 0);
-        // The first routes spend the shared budget; the others find none left.
+        // The first routes spend the shared budget, each a whole swap's steps; the others
+        // find too few left.
+        let whole = (limits.max_quote_steps / limits.max_swap_steps) as usize;
+        let too_many_steps = Err(SwapFailure::TooManySteps {
+            limit: limits.max_swap_steps,
+        });
+        let used_up = Err(SwapFailure::QuoteStepsUsedUp {
+            limit: limits.max_quote_steps,
+        });
+        assert!(whole > 0 && whole < routes.len(), "{whole} routes");
         assert!(
-            replies
-                .iter()
-                .all(|reply| matches!(reply, Err(SwapFailure::TooManySteps { .. }))),
+            replies[..whole].iter().all(|reply| *reply == too_many_steps)
+                && replies[whole..].iter().all(|reply| *reply == used_up),
             "{replies:?}"
         );
         println!("finding d3: quote_many at its cap: {cost} instructions");

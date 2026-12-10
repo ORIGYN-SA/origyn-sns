@@ -122,16 +122,12 @@ fn not_saved(blocks: &[DepositBlock], cause: &impl Debug) -> String {
     message
 }
 
-/// The failure of a commit that saved nothing. A deposit the settle timer took over is a
-/// race, not a bug: its reply is `DepositPending`. Any other save error is a bug, logged.
+/// The failure of a commit that saved nothing, whatever the save error: `InternalError`, with
+/// an error line in the canister log. It is the reply's error, and the refund reason of the
+/// call's landed deposits. When the settle timer took one of them over first (`NotWaiting`),
+/// the reply is `DepositPending` with this error.
 fn unsaved_failure<F: From<CommonError>>(error: &SaveError) -> F {
-    match error {
-        SaveError::NotWaiting(_) => CommonError::InternalError {
-            message: format!("{error:?}"),
-        }
-        .into(),
-        error => internal_error(error),
-    }
+    internal_error(error)
 }
 
 /// Where the landed deposits of a call that could not use them went.

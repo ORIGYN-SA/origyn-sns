@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use alloy_primitives::U256;
 use candid::{Nat, Principal};
@@ -491,4 +492,51 @@ impl<T> Running<T> {
 /// Runs a future whose ledger replies are all queued.
 pub fn run<T>(future: impl Future<Output = T>) -> T {
     futures::executor::block_on(future)
+}
+
+/// Runs `call` and returns its result with the error lines it wrote to the canister log, in
+/// order.
+pub fn error_lines<T>(call: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let result = tracing::subscriber::with_default(ErrorLines(Arc::clone(&lines)), call);
+    let lines = lines.lock().unwrap().clone();
+    (result, lines)
+}
+
+/// A log that keeps the message of each error line.
+struct ErrorLines(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for ErrorLines {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        self.0.lock().unwrap().push(message.0);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The message field of a log line.
+struct Message(String);
+
+impl tracing::field::Visit for Message {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
 }

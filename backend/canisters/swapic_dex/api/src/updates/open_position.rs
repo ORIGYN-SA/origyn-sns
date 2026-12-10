@@ -57,10 +57,13 @@ pub enum AddLiquidityError {
         message: String,
         refunds: Vec<Delivery>,
     },
-    /// A deposit's answer was lost; it goes back to the wallet when it settles.
+    /// A deposit's answer was lost, or the settle timer took a deposit over; it goes back to
+    /// the wallet when it settles. `error` is why the add failed when it ran after the
+    /// deposits landed; null when it never ran.
     DepositPending {
         transfer_ids: Vec<u64>,
         refunds: Vec<Delivery>,
+        error: Option<Box<LiquidityFailure>>,
     },
     /// Your deposits arrived but could not be added; they were sent back.
     Refunded {
@@ -68,10 +71,12 @@ pub enum AddLiquidityError {
         refunds: Vec<Delivery>,
     },
     /// Your deposits landed, but the DEX could not save them or their refunds; nothing was
-    /// added. The settle timer sends each back to your wallet when it settles it.
+    /// added. The settle timer sends each back to your wallet when it settles it, and settles
+    /// the deposits whose answers were lost, `pending_transfer_ids`, too.
     DepositNotSaved {
         landed: Vec<DepositBlock>,
         message: String,
+        pending_transfer_ids: Vec<u64>,
     },
 }
 

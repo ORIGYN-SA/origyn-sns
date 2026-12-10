@@ -39,9 +39,13 @@ pub enum SwapError {
     DepositFailed(TransferFromError),
     /// The ledger could not be called; nothing moved.
     LedgerCallFailed { message: String },
-    /// The ledger's answer was lost; no swap. If the deposit went through, it goes back to
-    /// your wallet when it settles.
-    DepositPending { transfer_id: u64 },
+    /// The ledger's answer was lost, or the settle timer took the deposit over; no swap. If
+    /// the deposit went through, it goes back to your wallet when it settles. `error` is why
+    /// the swap failed when it ran after the deposit landed; null when it never ran.
+    DepositPending {
+        transfer_id: u64,
+        error: Option<SwapFailure>,
+    },
     /// Your deposit arrived but the swap could not run; it was sent back (an amount at or
     /// below the ledger fee stays in your DEX balance).
     Refunded {

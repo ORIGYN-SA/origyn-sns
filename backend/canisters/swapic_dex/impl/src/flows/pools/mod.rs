@@ -27,17 +27,20 @@ where
     reject_anonymous(custody.env().caller())?;
     let pool_args = check_create_pool(args)?;
     let commit = next_commit(custody);
-    let (created, changes) = read_state(|state| {
+    // The reply is read from the overlay before the commit, so nothing fails after it.
+    let (kind, view, changes) = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
         let created = ops::create_pool(&mut overlay, &pool_args, commit)
             .map_err(|failure| create_pool_failure(failure, &state.store))?;
-        Ok::<_, CreatePoolError>((created, overlay.into_changes()))
+        let view = pool_view(created.pool, &created.state, &overlay).ok_or_else(|| {
+            internal_error::<CreatePoolError>(&("the new pool has no view", created))
+        })?;
+        Ok::<_, CreatePoolError>((created.kind(), view, overlay.into_changes()))
     })?;
     custody
-        .commit(created.kind(), changes)
+        .commit(kind, changes)
         .map_err(|error| internal_error::<CreatePoolError>(&error))?;
-    read_state(|state| pool_view(created.pool, &created.state, &state.store))
-        .ok_or_else(|| internal_error(&("the new pool has no view", created)))
+    Ok(view)
 }
 
 #[cfg(test)]

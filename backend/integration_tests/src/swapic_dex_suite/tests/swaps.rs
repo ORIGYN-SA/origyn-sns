@@ -548,7 +548,7 @@ fn a_refused_failed_or_lost_deposit_swaps_nothing() {
         c.lose_next_ledger_reply(1);
         let reply = c.swap(alice().owner, &args);
         assert!(
-            matches!(reply, Err(SwapError::DepositPending { .. })),
+            matches!(reply, Err(SwapError::DepositPending { error: None, .. })),
             "{reply:?}"
         );
         assert_eq!(

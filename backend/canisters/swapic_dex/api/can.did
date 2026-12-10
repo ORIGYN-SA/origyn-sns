@@ -30,10 +30,21 @@ type AddLiquidityError = variant {
   // Nothing moved.
   Rejected : LiquidityFailure;
   // Your deposits landed, but the DEX could not save them or their refunds; nothing was
-  // added. The settle timer sends each back to your wallet when it settles it.
-  DepositNotSaved : record { landed : vec DepositBlock; message : text };
-  // A deposit's answer was lost; it goes back to the wallet when it settles.
-  DepositPending : record { transfer_ids : vec nat64; refunds : vec Delivery };
+  // added. The settle timer sends each back to your wallet when it settles it, and settles
+  // the deposits whose answers were lost, `pending_transfer_ids`, too.
+  DepositNotSaved : record {
+    landed : vec DepositBlock;
+    message : text;
+    pending_transfer_ids : vec nat64;
+  };
+  // A deposit's answer was lost, or the settle timer took a deposit over; it goes back to
+  // the wallet when it settles. `error` is why the add failed when it ran after the
+  // deposits landed; null when it never ran.
+  DepositPending : record {
+    transfer_ids : vec nat64;
+    error : opt LiquidityFailure;
+    refunds : vec Delivery;
+  };
 };
 // The reply of `open_position` and `add_liquidity`.
 type AddLiquidityOk = record {
@@ -860,9 +871,10 @@ type SwapError = variant {
     block_index : nat;
     message : text;
   };
-  // The ledger's answer was lost; no swap. If the deposit went through, it goes back to
-  // your wallet when it settles.
-  DepositPending : record { transfer_id : nat64 };
+  // The ledger's answer was lost, or the settle timer took the deposit over; no swap. If
+  // the deposit went through, it goes back to your wallet when it settles. `error` is why
+  // the swap failed when it ran after the deposit landed; null when it never ran.
+  DepositPending : record { transfer_id : nat64; error : opt SwapFailure };
 };
 // Why a swap or a quote cannot run: every `CommonError` case, then the route's and the
 // engine's own. Nothing moved.
@@ -886,6 +898,10 @@ type SwapFailure = variant {
   // The trade crosses too many ticks; try a smaller amount.
   TooManySteps : record { limit : nat32 };
   TokenBusy : record { token : principal };
+  // `quote_many` only: the routes before this one used up the steps one call prices
+  // (`limit`, the `max_quote_steps` limit). A swap of this route may still run; quote it
+  // alone.
+  QuoteStepsUsedUp : record { limit : nat32 };
   InvalidSubaccount;
   TokenPaused : record { token : principal };
   RepeatedToken : record { token : principal };

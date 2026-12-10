@@ -95,21 +95,21 @@ fn a_failed_operation_is_the_refund_reason() {
 }
 
 #[test]
-fn a_deposit_the_timer_took_is_not_logged_as_a_bug() {
-    let taken: SwapFailure = unsaved_failure(&SaveError::NotWaiting(4));
-    assert_eq!(
-        taken,
-        SwapFailure::InternalError {
-            message: "NotWaiting(4)".to_string(),
-        }
-    );
-    let full: SwapFailure = unsaved_failure(&SaveError::Commit(CommitError::LogFull));
-    assert_eq!(
-        full,
-        SwapFailure::InternalError {
-            message: "Commit(LogFull)".to_string(),
-        }
-    );
+fn every_commit_that_saved_nothing_is_an_internal_error_with_an_error_line() {
+    let errors = [
+        (SaveError::NotWaiting(4), "NotWaiting(4)"),
+        (SaveError::Commit(CommitError::LogFull), "Commit(LogFull)"),
+    ];
+    for (error, message) in errors {
+        let (failure, lines) = error_lines(|| unsaved_failure::<SwapFailure>(&error));
+        assert_eq!(
+            failure,
+            SwapFailure::InternalError {
+                message: message.to_string(),
+            }
+        );
+        assert_eq!(lines, [format!("internal error: {message}")]);
+    }
 }
 
 #[test]

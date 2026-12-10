@@ -214,6 +214,7 @@ fn a_lost_deposit_answer_sends_the_landed_one_back_and_replies_pending() {
         Err(AddLiquidityError::DepositPending {
             transfer_ids: vec![lost_record.id.0],
             refunds: vec![withdrawal(alice(), 1, 2, 990, 10, 6)],
+            error: None,
         })
     );
     assert_eq!(
@@ -334,7 +335,12 @@ fn an_add_whose_commit_and_refund_fail_replies_deposit_not_saved() {
     fail_commits(0, 2);
     let start = log_len();
     let reply = open_now(&market, &open_args((1, 2), 1_000, 1_000, wallet()));
-    let Err(AddLiquidityError::DepositNotSaved { landed, message }) = reply else {
+    let Err(AddLiquidityError::DepositNotSaved {
+        landed,
+        message,
+        pending_transfer_ids,
+    }) = reply
+    else {
         panic!("the reply tells the truth: {reply:?}");
     };
     let block = |byte, index: u128| DepositBlock {
@@ -343,8 +349,44 @@ fn an_add_whose_commit_and_refund_fail_replies_deposit_not_saved() {
     };
     assert_eq!(landed, [block(1, 5), block(2, 6)]);
     assert!(message.contains("settle timer"), "{message}");
+    assert!(pending_transfer_ids.is_empty(), "no answer was lost");
     assert_eq!(log_len(), start);
     assert_eq!(waiting(), 2);
+    assert_books();
+}
+
+#[test]
+fn an_add_whose_refund_fails_after_a_lost_answer_names_the_lost_record() {
+    let market = market();
+    market.icrc.reply_transfer_from(lost());
+    market.icrc.reply_transfer_from(executed_at(5));
+    // The lost answer's record is saved; the refund of the landed deposit is not.
+    fail_commits(1, 1);
+    let reply = open_now(&market, &open_args((1, 2), 1_000, 1_000, wallet()));
+    let lost_record = records()
+        .into_iter()
+        .find(|record| record.token == market.tokens[0])
+        .unwrap();
+    let Err(AddLiquidityError::DepositNotSaved {
+        landed,
+        message,
+        pending_transfer_ids,
+    }) = reply
+    else {
+        panic!("the reply tells the truth: {reply:?}");
+    };
+    let landed_block = DepositBlock {
+        token: ledger(2),
+        block_index: nat(5),
+    };
+    assert_eq!(landed, [landed_block]);
+    assert!(message.contains("settle timer"), "{message}");
+    assert_eq!(pending_transfer_ids, [lost_record.id.0]);
+    assert_eq!(
+        waiting(),
+        1,
+        "the landed deposit still waits for the settle timer"
+    );
     assert_books();
 }
 
@@ -388,13 +430,22 @@ fn deposits_the_settle_timer_took_over_reply_pending() {
     assert_eq!(ids.len(), 2);
     let start = log_len();
     late.send(executed_at(5)).unwrap();
-    assert_eq!(
-        call.poll(),
-        Some(Err(AddLiquidityError::DepositPending {
-            transfer_ids: ids,
-            refunds: Vec::new(),
-        }))
-    );
+    // The add ran once both deposits landed, but could not be saved: the reply keeps why.
+    let (reply, lines) = error_lines(|| call.poll());
+    let Some(Err(AddLiquidityError::DepositPending {
+        transfer_ids,
+        refunds,
+        error: Some(error),
+    })) = reply
+    else {
+        panic!("the deposits are pending with the add's error: {reply:?}");
+    };
+    let LiquidityFailure::InternalError { message } = *error else {
+        panic!("the add's error: {error:?}");
+    };
+    assert_eq!((transfer_ids, refunds), (ids, Vec::new()));
+    assert!(message.starts_with("NotWaiting("), "{message}");
+    assert_eq!(lines, [format!("internal error: {message}")]);
     assert_eq!(log_len(), start);
     assert_books();
 }
@@ -800,6 +851,7 @@ fn a_deposit_the_timer_took_while_another_failed_is_pending() {
         AddLiquidityError::DepositPending {
             transfer_ids: vec![8],
             refunds: vec![refund.clone()],
+            error: None,
         }
     );
     let pending = Unpaid::Pending {
@@ -811,10 +863,11 @@ fn a_deposit_the_timer_took_while_another_failed_is_pending() {
         refunds: Vec::new(),
     };
     assert_eq!(
-        failed_reply(pending, blocks.clone(), taken),
+        failed_reply(pending.clone(), blocks.clone(), taken),
         AddLiquidityError::DepositPending {
             transfer_ids: vec![2, 8],
             refunds: Vec::new(),
+            error: None,
         }
     );
     assert_eq!(
@@ -824,8 +877,33 @@ fn a_deposit_the_timer_took_while_another_failed_is_pending() {
             GivenBack::NotSaved("lost".to_string())
         ),
         AddLiquidityError::DepositNotSaved {
+            landed: blocks.clone(),
+            message: "lost".to_string(),
+            pending_transfer_ids: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_refund_that_was_not_saved_keeps_the_records_of_lost_answers() {
+    let blocks = vec![DepositBlock {
+        token: ledger(2),
+        block_index: nat(5),
+    }];
+    let pending = Unpaid::Pending {
+        token: TokenId(1),
+        transfers: vec![TransferId(2), TransferId(3)],
+    };
+    assert_eq!(
+        failed_reply(
+            pending,
+            blocks.clone(),
+            GivenBack::NotSaved("lost".to_string())
+        ),
+        AddLiquidityError::DepositNotSaved {
             landed: blocks,
             message: "lost".to_string(),
+            pending_transfer_ids: vec![2, 3],
         }
     );
 }

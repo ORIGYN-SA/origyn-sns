@@ -386,10 +386,12 @@ where
         } => AddLiquidityError::DepositPending {
             transfer_ids,
             refunds,
+            error: Some(Box::new(failure)),
         },
         GivenBack::NotSaved(message) => AddLiquidityError::DepositNotSaved {
             landed: blocks,
             message,
+            pending_transfer_ids: Vec::new(),
         },
     }
 }
@@ -487,9 +489,14 @@ where
     failed_reply(failed, blocks, given)
 }
 
-/// The reply of an add whose deposit `failed`, once the landed ones were given back. A
-/// deposit the settle timer took over is pending too.
+/// The reply of an add whose deposit `failed`, once the landed ones were given back: the add
+/// never ran. A deposit the settle timer took over is pending too, and every reply names the
+/// records of the answers that were lost.
 fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> AddLiquidityError {
+    let lost: Vec<u64> = match &failed {
+        Unpaid::Pending { transfers, .. } => transfers.iter().map(|id| id.0).collect(),
+        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => Vec::new(),
+    };
     let (refunds, taken) = match given {
         GivenBack::Refunded(refunds) => (refunds, Vec::new()),
         GivenBack::Pending {
@@ -500,17 +507,20 @@ fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> 
             return AddLiquidityError::DepositNotSaved {
                 landed: blocks,
                 message,
+                pending_transfer_ids: lost,
             }
         }
     };
     match failed {
-        Unpaid::Pending { transfers, .. } => AddLiquidityError::DepositPending {
-            transfer_ids: transfers.iter().map(|id| id.0).chain(taken).collect(),
+        Unpaid::Pending { .. } => AddLiquidityError::DepositPending {
+            transfer_ids: lost.into_iter().chain(taken).collect(),
             refunds,
+            error: None,
         },
         _ if !taken.is_empty() => AddLiquidityError::DepositPending {
             transfer_ids: taken,
             refunds,
+            error: None,
         },
         Unpaid::Refused { token, error } => AddLiquidityError::DepositFailed {
             token: token.1,

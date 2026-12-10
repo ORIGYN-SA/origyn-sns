@@ -21,8 +21,9 @@ pub fn quote(store: &impl Store, args: &QuoteArgs) -> QuoteResponse {
 
 /// The `quote_many` method: one entry per route, in order. The first `max_quote_routes`
 /// routes share `max_quote_steps`, and each also gets at most `max_swap_steps`, so a quote
-/// never prices a route that a swap would refuse. Every route past the cap gets
-/// `TooManyRoutes`.
+/// never prices a route that a swap would refuse. A route that needs more than
+/// `max_swap_steps` gets `TooManySteps`, as its swap would; one that runs out of the shared
+/// steps left gets `QuoteStepsUsedUp`. Every route past the cap gets `TooManyRoutes`.
 pub fn quote_many(store: &impl Store, routes: &[QuoteArgs]) -> QuoteManyResponse {
     let limits = store.config().limits;
     let priced = usize::try_from(limits.max_quote_routes).unwrap_or(usize::MAX);
@@ -35,10 +36,18 @@ pub fn quote_many(store: &impl Store, routes: &[QuoteArgs]) -> QuoteManyResponse
         .iter()
         .take(priced)
         .map(|route| {
+            let shared_short = steps_left < limits.max_swap_steps;
             let mut budget = StepBudget::new(steps_left.min(limits.max_swap_steps));
             let answer = price(store, route, &mut budget);
             steps_left = steps_left.saturating_sub(budget.used());
-            answer
+            match answer {
+                Err(SwapFailure::TooManySteps { .. }) if shared_short => {
+                    Err(SwapFailure::QuoteStepsUsedUp {
+                        limit: limits.max_quote_steps,
+                    })
+                }
+                answer => answer,
+            }
         })
         .collect();
     let past_cap = routes.len().saturating_sub(answers.len());

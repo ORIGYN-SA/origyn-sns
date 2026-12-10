@@ -609,9 +609,10 @@ fn one_of_two_deposits_failing_sends_the_other_back() {
         let Err(AddLiquidityError::DepositPending {
             transfer_ids,
             refunds,
+            error: None,
         }) = reply
         else {
-            panic!("not DepositPending: {reply:?}");
+            panic!("not DepositPending of an add that never ran: {reply:?}");
         };
         let [lost] = transfer_ids[..] else {
             panic!("not one lost deposit: {transfer_ids:?}");

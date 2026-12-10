@@ -145,10 +145,50 @@ fn finding_d3_quote_many_shares_budget() {
     // The first two routes spend the whole shared budget: the third gets none.
     let answers = quote_many_now(&routes);
     assert!(answers[0].is_ok() && answers[1].is_ok(), "{answers:?}");
-    assert_eq!(answers[2], Err(SwapFailure::TooManySteps { limit: 0 }));
+    assert_eq!(
+        answers[2],
+        Err(SwapFailure::QuoteStepsUsedUp {
+            limit: first + second
+        })
+    );
     assert!(
         quote_now(&routes[2]).is_ok(),
         "alone it has a budget of its own"
+    );
+}
+
+#[test]
+fn a_route_cut_short_by_the_shared_steps_gets_quote_steps_used_up() {
+    let market = market();
+    let routes = [route(&[1, 2, 3], 100), route(&[5, 4, 3], 100)];
+    let (first, second) = (steps(&routes[0]), steps(&routes[1]));
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_swap_steps = first.max(second);
+        limits.max_quote_steps = first + second - 1;
+    });
+    // The second route gets one step fewer than it needs; a swap of it alone runs.
+    let answers = quote_many_now(&routes);
+    assert!(answers[0].is_ok(), "{answers:?}");
+    assert_eq!(
+        answers[1],
+        Err(SwapFailure::QuoteStepsUsedUp {
+            limit: first + second - 1
+        })
+    );
+    assert!(quote_now(&routes[1]).is_ok());
+    // A route that needs more than a swap's steps gets TooManySteps with a whole swap's
+    // budget, and QuoteStepsUsedUp once fewer shared steps are left.
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_swap_steps = 3;
+        limits.max_quote_steps = 5;
+    });
+    let four_hops = route(&[1, 2, 3, 4, 5], 100);
+    assert_eq!(
+        quote_many_now(&[four_hops.clone(), four_hops]),
+        [
+            Err(SwapFailure::TooManySteps { limit: 3 }),
+            Err(SwapFailure::QuoteStepsUsedUp { limit: 5 }),
+        ]
     );
 }
 

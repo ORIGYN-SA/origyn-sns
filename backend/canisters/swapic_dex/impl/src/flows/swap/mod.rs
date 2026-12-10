@@ -16,13 +16,12 @@ use swapic_dex_core::events::{DepositReceipt, EventKind, Source, Swapped};
 use swapic_dex_core::journal::Purpose;
 use swapic_dex_core::ops::{self, Commit, Destination};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::TokenId;
+use swapic_dex_core::types::{EventId, TokenId};
 
 use super::checks::{check_swap, provisional_receipt, CheckedSwap, Refusal};
 use super::deliveries::{self, Slot};
 use super::{
-    admit, deposit_requests, give_back, next_commit, not_saved, operation_failed, unsaved_failure,
-    GivenBack,
+    admit, deposit_requests, give_back, next_commit, operation_failed, unsaved_failure, GivenBack,
 };
 use crate::custody::{Custody, DepositOutcome, LandedDeposit, Unsaved};
 use crate::env::Env;
@@ -170,6 +169,7 @@ fn deposit_reply(outcome: Option<DepositOutcome>) -> Result<LandedDeposit, SwapE
         }
         Some(DepositOutcome::Pending(transfer)) => Err(SwapError::DepositPending {
             transfer_id: transfer.0,
+            error: None,
         }),
         None => Err(SwapError::Rejected(internal_error(&"no deposit was sent"))),
     }
@@ -220,34 +220,50 @@ where
     let Paid { landed, block } = paid;
     let reason = operation_failed(&failure);
     let blocks = slice::from_ref(&block);
+    // The refund commits before its first await: once committed, it is this event.
+    let refund_event = custody.next_event();
     let given = give_back(custody, Purpose::Swap, reason, vec![landed], blocks).await;
-    refund_reply(failure, block, given)
+    refund_reply(failure, block, refund_event, given)
 }
 
 /// The reply once the landed deposit of a swap that failed with `failure` was given back:
-/// sent back (or kept in the DEX balance), taken over by the settle timer, or not saved.
-fn refund_reply(failure: SwapFailure, block: DepositBlock, given: GivenBack) -> SwapError {
-    let blocks = slice::from_ref(&block);
-    let message = match given {
+/// sent back (or kept in the DEX balance) by the refund committed as `refund_event`, taken
+/// over by the settle timer, or not saved. A committed refund that shows no delivery and a
+/// taken deposit with no record are states the code never expects: `InternalError`, whose
+/// message names the refund event or the deposit, with an error line in the log.
+fn refund_reply(
+    failure: SwapFailure,
+    block: DepositBlock,
+    refund_event: EventId,
+    given: GivenBack,
+) -> SwapError {
+    match given {
         GivenBack::Refunded(deliveries) => match deliveries.into_iter().next() {
-            Some(refund) => {
-                return SwapError::Refunded {
-                    error: failure,
-                    refund: Box::new(refund),
-                }
-            }
-            None => not_saved(blocks, &"the refund shows no delivery"),
+            Some(refund) => SwapError::Refunded {
+                error: failure,
+                refund: Box::new(refund),
+            },
+            None => SwapError::Rejected(internal_error(&format_args!(
+                "the swap failed ({failure:?}); the refund of the deposit {block:?} was \
+                 committed as event {} but shows no delivery",
+                refund_event.0
+            ))),
         },
         GivenBack::Pending { transfer_ids, .. } => match transfer_ids.first() {
-            Some(id) => return SwapError::DepositPending { transfer_id: *id },
-            None => not_saved(blocks, &"the settle timer took the deposit over"),
+            Some(id) => SwapError::DepositPending {
+                transfer_id: *id,
+                error: Some(failure),
+            },
+            None => SwapError::Rejected(internal_error(&format_args!(
+                "the swap failed ({failure:?}); the settle timer took the deposit {block:?} \
+                 over and settles it, but its record has no id"
+            ))),
         },
-        GivenBack::NotSaved(message) => message,
-    };
-    SwapError::DepositNotSaved {
-        token: block.token,
-        block_index: block.block_index,
-        message,
+        GivenBack::NotSaved(message) => SwapError::DepositNotSaved {
+            token: block.token,
+            block_index: block.block_index,
+            message,
+        },
     }
 }
 
