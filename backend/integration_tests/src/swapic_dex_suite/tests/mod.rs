@@ -1,4 +1,5 @@
 mod bad_ledger;
+mod check_tool;
 mod cost;
 mod custody;
 mod exploits;

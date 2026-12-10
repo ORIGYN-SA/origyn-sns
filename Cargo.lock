@@ -4546,6 +4546,7 @@ dependencies = [
  "sns_root_canister",
  "sns_swap_canister",
  "swapic_dex_api_canister",
+ "swapic_dex_check",
  "swapic_dex_core",
  "tempfile",
  "tokio",
@@ -7180,6 +7181,23 @@ dependencies = [
  "candid",
  "icrc-ledger-types 0.1.13 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde",
+]
+
+[[package]]
+name = "swapic_dex_check"
+version = "0.1.0"
+dependencies = [
+ "candid",
+ "candid_parser",
+ "clap",
+ "hex",
+ "ic-agent",
+ "ic-cbor",
+ "serde",
+ "serde_json",
+ "swapic_dex_api_canister",
+ "swapic_dex_core",
+ "tokio",
 ]
 
 [[package]]
