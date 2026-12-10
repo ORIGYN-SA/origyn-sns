@@ -257,24 +257,69 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 }
 
 /// The checks of a `withdraw` call, in order: the switch, the token, the amount, the
-/// accounts and the recipient, then the balance.
+/// accounts and the recipient (`check_withdraw`), then the balance.
 fn plan_withdraw(
     store: &impl Store,
     caller: Principal,
     dex: Principal,
     args: &WithdrawArgs,
 ) -> Result<Plan, WithdrawError> {
-    let rejected = WithdrawError::Rejected;
+    let checked = check_withdraw(store, caller, dex, args).map_err(WithdrawError::Rejected)?;
+    let balance = store.balance(&checked.from, checked.token);
+    if balance < checked.required {
+        return Err(WithdrawError::InsufficientDexBalance {
+            token: args.token,
+            balance: nat_from_u128(balance),
+            required: nat_from_u128(checked.required),
+        });
+    }
+    Ok(Plan {
+        withdrawal: NewWithdrawal {
+            token: checked.token,
+            to: checked.to,
+            owner: Owner::Account(checked.from),
+            amounts: checked.amounts,
+            purpose: Purpose::Withdraw,
+        },
+        from: checked.from,
+        required: checked.required,
+        ledger: checked.info.ledger,
+    })
+}
+
+/// A `withdraw` argument that passed the checks that read no balance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedWithdraw {
+    pub token: TokenId,
+    pub info: TokenInfo,
+    /// The caller's account whose DEX balance pays.
+    pub from: Account,
+    /// The recipient: the named account, or `from`.
+    pub to: Account,
+    pub amounts: WithdrawalAmounts,
+    /// What the DEX balance pays: `amount + fee`.
+    pub required: u128,
+}
+
+/// The checks of a `withdraw` argument that read no balance, in order: the withdrawals
+/// switch, the token, the amount, the accounts, the recipient, and the total `amount + fee`.
+/// The method and its approval text both run them.
+pub fn check_withdraw(
+    store: &impl Store,
+    caller: Principal,
+    dex: Principal,
+    args: &WithdrawArgs,
+) -> Result<CheckedWithdraw, CommonError> {
     if store.config().paused.withdrawals {
         let switch = pause_switch_to_wire(PauseSwitch::Withdrawals);
-        return Err(rejected(CommonError::Paused(switch)));
+        return Err(CommonError::Paused(switch));
     }
-    let (token, info) = usable_token(store, &args.token).map_err(rejected)?;
-    let amount = u128_from_nat(&args.amount).ok_or(rejected(CommonError::AmountTooLarge))?;
+    let (token, info) = usable_token(store, &args.token)?;
+    let amount = u128_from_nat(&args.amount).ok_or(CommonError::AmountTooLarge)?;
     if amount == 0 {
-        return Err(rejected(CommonError::AmountZero));
+        return Err(CommonError::AmountZero);
     }
-    let invalid = |_| rejected(CommonError::InvalidSubaccount);
+    let invalid = |_| CommonError::InvalidSubaccount;
     let from = Account::from_wire(caller, args.subaccount.as_deref()).map_err(invalid)?;
     let to = args
         .to
@@ -282,36 +327,22 @@ fn plan_withdraw(
         .map_or(Ok(from), account_from_wire)
         .map_err(invalid)?;
     check_recipient(&to, &dex, info.minting_account.as_ref()).map_err(|_| {
-        rejected(CommonError::RecipientNotAllowed {
+        CommonError::RecipientNotAllowed {
             recipient: account_to_wire(&to),
-        })
+        }
     })?;
     let amounts = WithdrawalAmounts {
         amount,
         fee: info.fee,
     };
-    let required = amounts
-        .total()
-        .ok_or(rejected(CommonError::AmountTooLarge))?;
-    let balance = store.balance(&from, token);
-    if balance < required {
-        return Err(WithdrawError::InsufficientDexBalance {
-            token: args.token,
-            balance: nat_from_u128(balance),
-            required: nat_from_u128(required),
-        });
-    }
-    Ok(Plan {
-        withdrawal: NewWithdrawal {
-            token,
-            to,
-            owner: Owner::Account(from),
-            amounts,
-            purpose: Purpose::Withdraw,
-        },
+    let required = amounts.total().ok_or(CommonError::AmountTooLarge)?;
+    Ok(CheckedWithdraw {
+        token,
+        info,
         from,
+        to,
+        amounts,
         required,
-        ledger: info.ledger,
     })
 }
 

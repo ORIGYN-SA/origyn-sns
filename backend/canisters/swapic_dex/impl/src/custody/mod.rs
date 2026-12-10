@@ -40,10 +40,13 @@ use crate::state::{self, read_state, CommitError};
 
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
+pub use deposits::{check_deposit, CheckedDeposit};
 pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved};
 pub use resolve::{check_resolutions, resolve_transfers, ResolveError, Resolved, MAX_RESOLUTIONS};
 pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
-pub use withdrawals::{add_withdrawal, withdrawal_view, NewWithdrawal, SaveError};
+pub use withdrawals::{
+    add_withdrawal, check_withdraw, withdrawal_view, CheckedWithdraw, NewWithdrawal, SaveError,
+};
 
 /// How long after a call's bounded wait surely ended the DEX treats its answer as lost: 60
 /// seconds, in nanoseconds.
