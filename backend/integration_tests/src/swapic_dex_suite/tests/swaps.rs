@@ -1,7 +1,8 @@
 //! Swaps through the DEX's pools: one to four hops, exact input and exact output, from a DEX
 //! balance or a wallet to a DEX balance or a wallet; every refusal comes before any deposit;
 //! a deposit that cannot be used goes back, and dust at or below the fee stays in the DEX
-//! balance. findings.rs holds the rest of the list: leftovers of an exact output (hardening
+//! balance; the protocol fees swaps accrue go out by a CollectProtocolFees proposal.
+//! findings.rs holds the rest of the list: leftovers of an exact output (hardening
 //! 65), the minimum on what lands (66), pending and failed withdrawals of the output (73), a
 //! price that moves during the deposit (finding n1) and the tick ladder (finding 17).
 
@@ -9,16 +10,18 @@ use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::swap::{SwapArgs, SwapError, SwapOk};
 use swapic_dex_api_canister::{
-    Credit, Delivery, Limits, QuoteArgs, SwapFailure, Withdrawal, WithdrawalStatus,
+    Credit, Delivery, Limits, QuoteArgs, SettingsAction, SwapFailure, TreasuryAction, Withdrawal,
+    WithdrawalStatus,
 };
 use swapic_dex_core::events::{EventKind, RefundReason, Source as PaidFrom};
 use swapic_dex_core::journal::Purpose;
 
 use crate::swapic_dex_suite::setup::custody::{
     alice, bob, default_limits, sub, user, wire, with_custody, with_custody_limits, CustodyEnv,
-    Token, FAKE_FEE,
+    Token, FAKE_FEE, REAL_FEE,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::governance::assert_executed;
 use crate::swapic_dex_suite::setup::trading::{
     core_account, exact_input, exact_output, from_dex, from_wallet, nat, path, provider, quote_of,
     raw, reserve, swap_args, to_dex, to_wallet, Pool, DEPTH, FEE_MEDIUM,
@@ -560,5 +563,85 @@ fn a_refused_failed_or_lost_deposit_swaps_nothing() {
         assert_eq!(c.pool_view(&pool), view);
         let ledger = c.fake_ledger(fake);
         assert!(!ledger.received_through(Method::Transfer).is_empty());
+    });
+}
+
+/// The SNS turns the protocol fee on, swaps fill the protocol fees of their input tokens, and
+/// a CollectProtocolFees proposal sends them: all of one token's fees and part of another's.
+/// Each amount lands, the protocol fees and the DEX's ledger balance pay amount + fee, and no
+/// withdrawal stays open.
+#[test]
+fn collect_protocol_fees_sends_what_the_swaps_accrued() {
+    with_custody(|c| {
+        let pool = c.liquid_pool(c.fake, c.icrc, FEE_MEDIUM);
+        let on = SettingsAction::SetProtocolFee { divisor: 6 };
+        assert_executed(&c.dex.propose_settings(vec![on]));
+        let tokens = [c.fake, c.icrc];
+        let mut accrued = [0; 2];
+        for (index, amount) in [(0, 1_000_000), (1, 300_000_000), (0, 5_000_000)] {
+            let token_in = tokens[index];
+            c.deposit_ok(token_in, alice(), amount);
+            let route = exact_input(token_in, &[(pool.other(token_in), FEE_MEDIUM)], amount, 0);
+            let args = swap_args(route, from_dex(alice()), to_dex(alice()));
+            let ok = c.swap(alice().owner, &args).expect("the swap failed");
+            let (lp_fee, protocol_fee) = (raw(&ok.hops[0].lp_fee), raw(&ok.hops[0].protocol_fee));
+            assert_eq!(
+                protocol_fee,
+                (lp_fee + protocol_fee) / 6,
+                "1/6 of the swap fee"
+            );
+            accrued[index] += protocol_fee;
+        }
+        for (token, accrued) in tokens.into_iter().zip(accrued) {
+            assert_eq!(raw(&c.token_view(token).protocol_fees), accrued);
+        }
+
+        let treasury = Account {
+            owner: user(9),
+            subaccount: None,
+        };
+        let part = 100_000;
+        let collect = |token: Token, amount: Option<u128>| TreasuryAction::CollectProtocolFees {
+            token: token.ledger,
+            amount: amount.map(nat),
+            to: wire(treasury),
+        };
+        let held = tokens.map(|token| c.wallet(token, c.dex_account()));
+        let start = c.event_count();
+        assert_executed(
+            &c.dex
+                .propose_treasury(vec![collect(c.fake, None), collect(c.icrc, Some(part))]),
+        );
+
+        let fees = [FAKE_FEE, REAL_FEE];
+        let landed = [accrued[0] - FAKE_FEE, part];
+        let left = [0, accrued[1] - part - REAL_FEE];
+        for (i, token) in tokens.into_iter().enumerate() {
+            assert_eq!(c.wallet(token, treasury), landed[i]);
+            assert_eq!(
+                c.wallet(token, c.dex_account()),
+                held[i] - landed[i] - fees[i],
+                "the DEX's ledger balance pays amount + fee"
+            );
+            assert_eq!(raw(&c.token_view(token).protocol_fees), left[i]);
+        }
+        let sent = c.picked_since(start, |kind| match kind {
+            EventKind::ProtocolFeesCollected {
+                token,
+                amount,
+                to,
+                fee,
+                ..
+            } => Some((token, amount, to, fee)),
+            _ => None,
+        });
+        let expected: Vec<_> = (0..2)
+            .map(|i| {
+                let token = c.token_id(tokens[i]);
+                (token, landed[i], core_account(treasury), fees[i])
+            })
+            .collect();
+        assert_eq!(sent, expected);
+        assert!(c.transfers().is_empty(), "no withdrawal stays open");
     });
 }

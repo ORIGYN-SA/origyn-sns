@@ -3,7 +3,8 @@
 //! wallet to a DEX balance or a wallet; positions of one owner, pool and range stay apart;
 //! only the owner's principal changes a position; a closed position is deleted and its number
 //! never used again; minimums; one of two deposits failing sends the other back; earned fees
-//! stay through adds; a paused token stops the liquidity calls of its pools only.
+//! stay through adds; a paused token stops the liquidity calls of its pools only; a token paused
+//! by the SNS or a guardian key stops every trading call until the SNS unpauses it.
 
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
@@ -11,8 +12,10 @@ use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::add_liquidity::{AddLiquidityError, AddLiquidityOk};
 use swapic_dex_api_canister::create_pool::CreatePoolError;
 use swapic_dex_api_canister::remove_liquidity::RemoveLiquidityArgs;
+use swapic_dex_api_canister::swap::SwapError;
 use swapic_dex_api_canister::{
-    Delivery, Destination, LiquidityAmounts, LiquidityFailure, PoolKey, WithdrawalStatus,
+    Delivery, Destination, LiquidityAmounts, LiquidityFailure, PauseState, PauseTarget, PoolKey,
+    Source, SwapFailure, TokenPauseBy, WithdrawalStatus,
 };
 use swapic_dex_core::events::EventKind;
 use swapic_dex_core::types::PositionId;
@@ -21,10 +24,12 @@ use crate::swapic_dex_suite::setup::custody::{
     alice, bob, sub, user, wire, with_custody, CustodyEnv, Token,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::governance::{assert_executed, set_token_paused};
+use crate::swapic_dex_suite::setup::guardian;
 use crate::swapic_dex_suite::setup::trading::{
-    add_args, add_from, amounts, collect_args, from_dex, from_wallet, fund, holdings, nat,
-    open_args, price_one, raw, remove_args, reserves, to_dex, to_wallet, took_out, Pool,
-    FEE_MEDIUM,
+    add_args, add_from, amounts, collect_args, exact_input, from_dex, from_wallet, fund, holdings,
+    nat, open_args, price_one, provider, quote_of, raw, remove_args, reserves, swap_args, to_dex,
+    to_wallet, took_out, Pool, FEE_HIGH, FEE_LOW, FEE_MEDIUM,
 };
 
 fn destination(owner: Account, wallet: bool) -> Destination {
@@ -735,5 +740,113 @@ fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
         c.pause_token(c.fake_other, false);
         let remove = remove_args(held, None, to_dex(owner));
         assert!(c.remove_liquidity(owner.owner, &remove).is_ok());
+    });
+}
+
+/// A token paused by an SNS proposal, and then by a guardian key, stops every trading call that
+/// involves it with TokenPaused, before any deposit: create_pool, swap, quote, quote_many,
+/// open_position, add_liquidity, remove_liquidity and collect_fees. Each time the SNS unpauses
+/// it and every one of them works again.
+#[test]
+fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sns_unpauses_it() {
+    with_custody(|c| {
+        let token = c.fake_other;
+        let pool = c.liquid_pool(c.fake, token, FEE_MEDIUM);
+        c.liquid_pool(c.fake, c.icrc, FEE_MEDIUM);
+        let owner = alice();
+        let opened = open_from_dex(c, &pool, owner, (-600, 600), 1_000_000);
+        let held = opened.position_id;
+        let quarter = raw(&opened.liquidity) / 4;
+        for paid in [c.fake, token] {
+            c.deposit_ok(paid, owner, 1_000_000);
+        }
+        let through = exact_input(c.fake, &[(token, FEE_MEDIUM)], 1_000, 0);
+        let beside = exact_input(c.fake, &[(c.icrc, FEE_MEDIUM)], 1_000, 0);
+        let quotes = [quote_of(&through), quote_of(&beside)];
+        let swap = |from: Source| swap_args(through.clone(), from, to_dex(owner));
+        let open = |from: Source| open_args(&pool, (-600, 600), amounts(1_000, 1_000), from);
+        let add = |from: Source| add_args(held, amounts(1_000, 1_000), from);
+        let remove = remove_args(held, Some(quarter), to_dex(owner));
+        let collect = collect_args(held, to_dex(owner));
+
+        for (by, fee) in [
+            (TokenPauseBy::Sns, FEE_LOW),
+            (TokenPauseBy::Guardian, FEE_HIGH),
+        ] {
+            match by {
+                TokenPauseBy::Sns => assert_executed(
+                    &c.dex
+                        .propose_safety(vec![set_token_paused(token.ledger, true)]),
+                ),
+                _ => assert_eq!(
+                    c.dex
+                        .guardian_pause(guardian(1), vec![PauseTarget::Token(token.ledger)]),
+                    Ok(PauseState::default())
+                ),
+            }
+            let view = c.token_view(token);
+            assert_eq!((view.paused, view.paused_by), (true, Some(by)));
+
+            let new_pool = Pool::new(c.fake, token, fee);
+            assert_eq!(
+                c.moves_nothing(|| c.create_pool_as(provider().owner, new_pool.key, price_one())),
+                Err(CreatePoolError::TokenPaused {
+                    token: token.ledger
+                })
+            );
+            let paused = SwapFailure::TokenPaused {
+                token: token.ledger,
+            };
+            assert_eq!(c.quote(&quotes[0]), Err(paused.clone()));
+            let priced = c.quote_many(&quotes);
+            assert_eq!(priced[0], Err(paused.clone()));
+            assert!(priced[1].is_ok(), "a route beside the token: {priced:?}");
+            let paused_liquidity = LiquidityFailure::TokenPaused {
+                token: token.ledger,
+            };
+            for from in [from_dex(owner), from_wallet(owner)] {
+                assert_eq!(
+                    c.moves_nothing(|| c.swap(owner.owner, &swap(from.clone()))),
+                    Err(SwapError::Rejected(paused.clone()))
+                );
+                assert_eq!(
+                    c.moves_nothing(|| c.open_position(owner.owner, &open(from.clone()))),
+                    Err(AddLiquidityError::Rejected(paused_liquidity.clone()))
+                );
+                assert_eq!(
+                    c.moves_nothing(|| c.add_liquidity(owner.owner, &add(from))),
+                    Err(AddLiquidityError::Rejected(paused_liquidity.clone()))
+                );
+            }
+            assert_eq!(
+                c.moves_nothing(|| c.remove_liquidity(owner.owner, &remove)),
+                Err(paused_liquidity.clone())
+            );
+            assert_eq!(
+                c.moves_nothing(|| c.collect_fees(owner.owner, &collect)),
+                Err(paused_liquidity)
+            );
+
+            assert_executed(
+                &c.dex
+                    .propose_safety(vec![set_token_paused(token.ledger, false)]),
+            );
+            let view = c.token_view(token);
+            assert_eq!((view.paused, view.paused_by), (false, None));
+            let created = c.create_pool_as(provider().owner, new_pool.key, price_one());
+            assert!(created.is_ok(), "{created:?}");
+            assert!(c.quote(&quotes[0]).is_ok());
+            assert!(c.quote_many(&quotes).iter().all(Result::is_ok));
+            let swapped = c.swap(owner.owner, &swap(from_dex(owner)));
+            assert!(swapped.is_ok(), "{swapped:?}");
+            let opened = c.open_position(owner.owner, &open(from_dex(owner)));
+            assert!(opened.is_ok(), "{opened:?}");
+            let added = c.add_liquidity(owner.owner, &add(from_dex(owner)));
+            assert!(added.is_ok(), "{added:?}");
+            let collected = c.collect_fees(owner.owner, &collect);
+            assert!(collected.is_ok(), "{collected:?}");
+            let removed = c.remove_liquidity(owner.owner, &remove);
+            assert!(removed.is_ok(), "{removed:?}");
+        }
     });
 }
