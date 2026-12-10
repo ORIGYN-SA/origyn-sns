@@ -20,6 +20,7 @@ use swapic_dex_core::types::{Account, PauseSwitch, TokenInfo};
 
 use super::*;
 use crate::flows;
+use crate::flows::checks::MAX_SWAP_AMOUNT;
 use crate::flows::testkit::{
     amounts, approve_info, fund, pause_token, run, set_paused, setup, store_rows, PRICE_ONE,
 };
@@ -1826,6 +1827,87 @@ fn a_call_the_checks_refuse_gets_the_refusal_and_no_text() {
             "Swapic DEX would refuse this withdraw call: variant { Paused = variant { Withdrawals } }"
         )
     );
+}
+
+/// An amount the checks refuse, zero or too large, is named by its candid argument: every
+/// amount argument of the covered methods.
+#[test]
+fn an_amount_refusal_names_its_argument() {
+    let (_env, [own, _]) = fixture();
+    let over_swap = || nat(MAX_SWAP_AMOUNT) + nat(1);
+    let over_u128 = || nat(u128::MAX) + nat(1);
+    let input_swap = exact_input(dex_source(None), to_dex(None));
+    let output_swap = exact_output(dex_source(None), to_dex(None));
+    let open = open_args(dex_source(None));
+    let cases = [
+        (
+            "swap",
+            encode(&changed(&input_swap, |args| input(args).amount_in = nat(0))),
+            "amount_in is zero",
+        ),
+        (
+            "swap",
+            encode(&changed(&input_swap, |args| {
+                input(args).amount_out_minimum = over_swap()
+            })),
+            "amount_out_minimum is too large",
+        ),
+        (
+            "swap",
+            encode(&changed(&output_swap, |args| {
+                output(args).amount_out = nat(0)
+            })),
+            "amount_out is zero",
+        ),
+        (
+            "swap",
+            encode(&changed(&output_swap, |args| {
+                output(args).amount_in_maximum = over_swap()
+            })),
+            "amount_in_maximum is too large",
+        ),
+        (
+            "open_position",
+            encode(&changed(&open, |args| {
+                args.amounts.amount0_desired = over_u128()
+            })),
+            "amount0_desired is too large",
+        ),
+        (
+            "open_position",
+            encode(&changed(&open, |args| {
+                args.amounts.amount1_desired = over_u128()
+            })),
+            "amount1_desired is too large",
+        ),
+        (
+            "open_position",
+            encode(&changed(&open, |args| {
+                args.amounts.amount0_min = over_u128()
+            })),
+            "amount0_min is too large",
+        ),
+        (
+            "open_position",
+            encode(&changed(&open, |args| {
+                args.amounts.amount1_min = over_u128()
+            })),
+            "amount1_min is too large",
+        ),
+        (
+            "remove_liquidity",
+            encode(&remove_args(own, Some(0), to_dex(None))),
+            "liquidity is zero",
+        ),
+    ];
+    for (method, arg, reason) in cases {
+        assert_eq!(
+            ask_as(user(1), &request(method, arg, None)),
+            Err(unavailable(&format!(
+                "Swapic DEX would refuse this {method} call: {reason}"
+            ))),
+        );
+    }
 }
 
 #[test]
