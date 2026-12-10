@@ -112,14 +112,11 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             limits: Limits::default(),
         },
         EventKind::PauseChanged {
-            by: PauseBy::Dex {
-                transfer: TransferId(9),
-            },
+            by: PauseBy::Guardian,
             paused: PauseState {
                 withdrawals: true,
                 ..PauseState::default()
             },
-            reason: Some(ErrorText::new("withdrawal refused: InsufficientFunds")),
         },
         EventKind::GuardiansChanged {
             guardians: vec![Principal::anonymous(), Principal::management_canister()],
@@ -268,6 +265,7 @@ pub(crate) fn sample_kinds() -> Vec<EventKind> {
             token: TokenId(1),
             old_fee: 10,
             new_fee: 20,
+            by: TokenFeeBy::Sns,
         },
         EventKind::ProtocolFeesCollected {
             token: TokenId(1),
@@ -376,13 +374,7 @@ const GOLDEN_KINDS: [(u8, &str); 26] = [
         4,
         "8204818b0000000000000000000000",
     ),
-    (
-        5,
-        concat!(
-            "8205838202810985f4f4f4f4f578257769746864726177616c20726566757365643a20496e73756666696369",
-            "656e7446756e6473",
-        ),
-    ),
+    (5, "82058282018085f4f4f4f4f5"),
     (
         6,
         "82068182410440",
@@ -468,10 +460,7 @@ const GOLDEN_KINDS: [(u8, &str); 26] = [
         21,
         "82158409f5184d83010203",
     ),
-    (
-        22,
-        "821683010a14",
-    ),
+    (22, "821684010a14820180"),
     (
         23,
         concat!(
@@ -575,6 +564,21 @@ fn golden_bytes_of_who_paused_a_token() {
     }
 }
 
+/// Who changed the switches and who stored a fee, byte for byte.
+#[test]
+fn golden_bytes_of_who_paused_the_switches_and_who_stored_a_fee() {
+    for (by, golden) in [(PauseBy::Sns, "820080"), (PauseBy::Guardian, "820180")] {
+        assert_eq!(hex(&minicbor::to_vec(by).unwrap()), golden);
+        assert_eq!(minicbor::decode::<PauseBy>(&unhex(golden)).unwrap(), by);
+    }
+    for (by, golden) in [(TokenFeeBy::Dex, "820080"), (TokenFeeBy::Sns, "820180")] {
+        assert_eq!(hex(&minicbor::to_vec(by).unwrap()), golden);
+        assert_eq!(minicbor::decode::<TokenFeeBy>(&unhex(golden)).unwrap(), by);
+    }
+    // The DEX's own pause of the switches is gone: its bytes decode as nothing.
+    assert!(minicbor::decode::<PauseBy>(&unhex("82028109")).is_err());
+}
+
 #[test]
 fn damaged_events_are_refused() {
     use crate::store::testing::refuses_damaged_copies;
@@ -582,13 +586,10 @@ fn damaged_events_are_refused() {
         refuses_damaged_copies(&kind);
         refuses_damaged_copies(&sample_event(kind, [0x22; 32]));
     }
-    for by in [
-        PauseBy::Sns,
-        PauseBy::Guardian,
-        PauseBy::Dex {
-            transfer: TransferId(1),
-        },
-    ] {
+    for by in [PauseBy::Sns, PauseBy::Guardian] {
+        refuses_damaged_copies(&by);
+    }
+    for by in [TokenFeeBy::Dex, TokenFeeBy::Sns] {
         refuses_damaged_copies(&by);
     }
     for by in [

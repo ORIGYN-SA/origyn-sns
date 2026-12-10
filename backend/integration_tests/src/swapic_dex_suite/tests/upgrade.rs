@@ -3,6 +3,9 @@ use candid::{Nat, Principal};
 use ic_management_canister_types::{CanisterInstallMode, CanisterStatusType};
 use icrc_ledger_types::icrc1::account::Account;
 use swapic_dex_api_canister::{Args, ConfigView, TransferResolution, UpgradeArgs};
+use swapic_dex_api_canister::{
+    LimitsUpdate, PauseSwitch, PauseTarget, SafetyAction, SettingsAction,
+};
 use swapic_dex_core::events::{self, EventKind};
 use swapic_dex_core::types::BuildVersion as StoredVersion;
 
@@ -11,6 +14,10 @@ use crate::swapic_dex_suite::setup::custody::{
     alice, bob, sub, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::governance::{
+    add_fee_tier, assert_executed, set_switches, set_token_paused,
+};
+use crate::swapic_dex_suite::setup::guardian;
 use crate::swapic_dex_suite::setup::{
     init_args, resolving_args, upgrade_args, wasm_hash, with_installed_dex, DexEnv,
 };
@@ -55,6 +62,65 @@ fn an_upgrade_by_proposal_keeps_the_state() {
                 commit_hash: "upgrade to 0.2.0".to_string(),
             }
         );
+    });
+}
+
+/// v(n) to v(n+1) and back on a state governance filled: the approved tokens, a new fee tier,
+/// limits, the protocol fee, new guardians, a token the SNS paused and a switch a guardian
+/// paused survive both upgrades, and the SNS and the guardians govern as before.
+#[test]
+fn governance_settings_survive_an_upgrade_and_the_way_back() {
+    with_custody(|c| {
+        assert_executed(&c.dex.propose_settings(vec![
+            add_fee_tier(400, 8),
+            SettingsAction::SetLimits(LimitsUpdate {
+                settle_batch: Some(30),
+                ..LimitsUpdate::default()
+            }),
+            SettingsAction::SetProtocolFee { divisor: 4 },
+        ]));
+        assert_executed(&c.dex.propose_safety(vec![
+            SafetyAction::SetGuardians {
+                guardians: vec![guardian(7)],
+            },
+            set_token_paused(c.fake.ledger, true),
+        ]));
+        let swaps = vec![PauseTarget::Switch(PauseSwitch::Swaps)];
+        assert!(c.dex.guardian_pause(guardian(7), swaps).is_ok());
+        let config = c.dex.config();
+        let tokens = c.dex.tokens();
+
+        for (version, upgrades) in [
+            (BuildVersion::new(0, 2, 0), 1),
+            (BuildVersion::new(0, 1, 0), 2),
+        ] {
+            c.dex.propose_upgrade(&upgrade_args(version));
+            let after = c.dex.config();
+            assert_eq!(after.version, version);
+            assert_eq!(after.event_count, config.event_count + upgrades);
+            assert_eq!(
+                ConfigView {
+                    version: config.version,
+                    commit_hash: config.commit_hash.clone(),
+                    event_count: config.event_count,
+                    ..after
+                },
+                config
+            );
+            assert_eq!(c.dex.tokens(), tokens);
+        }
+
+        // The guardian and the SNS govern as before.
+        let icrc = vec![PauseTarget::Token(c.icrc.ledger)];
+        assert!(c.dex.guardian_pause(guardian(7), icrc).is_ok());
+        assert!(c.token_view(c.icrc).paused);
+        assert_executed(&c.dex.propose_safety(vec![
+            set_switches(false),
+            set_token_paused(c.fake.ledger, false),
+            set_token_paused(c.icrc.ledger, false),
+        ]));
+        c.deposit_ok(c.fake, alice(), 1_000);
+        CustodyEnv::completed_block(&c.withdraw(alice(), c.fake, 500, None));
     });
 }
 

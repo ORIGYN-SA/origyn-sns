@@ -14,7 +14,7 @@ use swapic_dex_core::types::{
     PoolKey, TickSpacing,
 };
 
-pub use events::{event_kind_view, hop_results};
+pub use events::{event_kind_view, hop_results, token_pause_by};
 pub use results::{
     create_pool_failure, internal_error, liquidity_failure, pool_key_failure, route_error,
     swap_failure,

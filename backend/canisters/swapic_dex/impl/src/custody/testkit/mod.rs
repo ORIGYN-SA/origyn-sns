@@ -28,7 +28,7 @@ use swapic_dex_core::types::{
 };
 
 use super::{with_waiting, Custody, WaitingDeposit};
-use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome, StandardRecord};
+use crate::ledger::{CallTimeout, CanisterInfoResult, LedgerClient, LedgerOutcome, StandardRecord};
 use crate::lifecycle::install;
 use crate::state::{mutate_state, read_state};
 use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger};
@@ -125,7 +125,6 @@ pub fn set_paused(env: &TestEnv, paused: PauseState) {
     let kind = EventKind::PauseChanged {
         by: PauseBy::Sns,
         paused,
-        reason: None,
     };
     commit_direct(env, kind, config_changes(Config { paused, ..config }));
 }
@@ -143,7 +142,7 @@ pub fn pause_token(env: &TestEnv, token: TokenId, paused: bool) {
     let row = token_row(token);
     let changes = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
-        overlay.set_token(token, TokenInfo { paused, ..row });
+        overlay.set_token(token, row.with_pause(paused.then_some(TokenPauseBy::Sns)));
         overlay.into_changes()
     });
     let kind = EventKind::TokenPauseChanged {
@@ -423,5 +422,13 @@ impl LedgerClient for FeeHoldLedger {
         timeout: CallTimeout,
     ) -> LedgerOutcome<Option<IcrcAccount>> {
         self.ledger.icrc1_minting_account(ledger, timeout).await
+    }
+
+    async fn canister_info(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<CanisterInfoResult> {
+        self.ledger.canister_info(ledger, timeout).await
     }
 }

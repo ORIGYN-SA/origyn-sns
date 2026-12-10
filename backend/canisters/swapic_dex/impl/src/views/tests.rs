@@ -149,10 +149,12 @@ fn the_token_view_shows_every_field() {
         minting_account: Some(Account::new(user(4), None)),
         ledger_module_hash: Some([5; 32]),
         ledger_controllers: vec![user(6)],
-        paused: true,
         ledger_kind: swapic_dex_core::types::LedgerKind::Other,
         ..crate::testing::token_info(ledger(1))
-    };
+    }
+    .with_pause(Some(swapic_dex_core::types::TokenPauseBy::Dex {
+        transfer: swapic_dex_core::types::TransferId(3),
+    }));
     let view = token_view(token, 77);
     assert_eq!(
         view,
@@ -168,6 +170,7 @@ fn the_token_view_shows_every_field() {
             protocol_fees: Nat::from(77u8),
             approved_event: 0,
             paused: true,
+            paused_by: Some(swapic_dex_api_canister::TokenPauseBy::Dex { transfer: 3 }),
             ledger_kind: swapic_dex_api_canister::LedgerKind::Other,
             ledger_module_hash: Some(vec![5; 32]),
             ledger_controllers: vec![user(6)],
@@ -620,6 +623,7 @@ fn an_event_whose_kind_does_not_decode_shows_no_kind() {
         token: TokenId(5),
         old_fee: 1,
         new_fee: 2,
+        by: swapic_dex_core::events::TokenFeeBy::Dex,
     };
     commit_kind(&mut state, &env, missing);
     // Bytes that are not an event at all.

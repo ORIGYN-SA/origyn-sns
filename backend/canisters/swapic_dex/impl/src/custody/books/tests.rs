@@ -399,6 +399,12 @@ fn hardening_9_insufficient_funds_gives_the_withdrawal_back_and_pauses_the_token
             assert_eq!(events_since(start), expected);
             // Only that token stops: the switches and every other token keep running.
             assert!(token_row(token).paused);
+            assert_eq!(
+                token_row(token).paused_by,
+                Some(TokenPauseBy::Dex {
+                    transfer: record.id
+                })
+            );
             assert!(!token_row(other).paused);
             assert_eq!(config().paused, PauseState::default());
             // Already paused: the next refusal pauses nothing again.
@@ -432,6 +438,7 @@ fn finding_10_badfee_rereads_fee_and_stores_the_fee_it_read() {
                     token,
                     old_fee: 10,
                     new_fee: 15,
+                    by: TokenFeeBy::Dex,
                 },
                 EventKind::TransferFailed {
                     transfer: record.id,

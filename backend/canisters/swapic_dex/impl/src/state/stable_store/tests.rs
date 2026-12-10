@@ -33,6 +33,7 @@ fn token(ledger: Principal) -> TokenInfo {
         ledger_kind: LedgerKind::Dfinity,
         ledger_module_hash: None,
         ledger_controllers: Vec::new(),
+        paused_by: None,
     }
 }
 

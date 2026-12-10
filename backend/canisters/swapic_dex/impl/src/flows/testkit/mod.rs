@@ -160,7 +160,6 @@ pub fn set_paused(env: &TestEnv, switch: PauseSwitch, paused: bool) {
     let kind = EventKind::PauseChanged {
         by: PauseBy::Sns,
         paused: config.paused,
-        reason: None,
     };
     commit_direct(env, kind, changes(|overlay| overlay.set_config(config)));
 }
@@ -168,7 +167,8 @@ pub fn set_paused(env: &TestEnv, switch: PauseSwitch, paused: bool) {
 /// Pauses or resumes one token, as an SNS proposal would.
 pub fn pause_token(env: &TestEnv, token: TokenId, paused: bool) {
     let row = read_state(|state| state.store.token(token)).unwrap();
-    let changes = changes(|overlay| overlay.set_token(token, TokenInfo { paused, ..row }));
+    let by = paused.then_some(TokenPauseBy::Sns);
+    let changes = changes(|overlay| overlay.set_token(token, row.with_pause(by)));
     let kind = EventKind::TokenPauseChanged {
         token,
         paused,

@@ -11,7 +11,9 @@ use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_core::journal::ErrorText;
 
-use crate::ledger::{CallTimeout, IcLedger, LedgerClient, LedgerOutcome, StandardRecord};
+use crate::ledger::{
+    CallTimeout, CanisterInfoResult, IcLedger, LedgerClient, LedgerOutcome, StandardRecord,
+};
 
 thread_local! {
     static LOSE: Cell<u32> = const { Cell::new(0) };
@@ -121,5 +123,13 @@ impl LedgerClient for HookedLedger {
         timeout: CallTimeout,
     ) -> LedgerOutcome<Option<Account>> {
         IcLedger.icrc1_minting_account(ledger, timeout).await
+    }
+
+    async fn canister_info(
+        &self,
+        ledger: Principal,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<CanisterInfoResult> {
+        IcLedger.canister_info(ledger, timeout).await
     }
 }

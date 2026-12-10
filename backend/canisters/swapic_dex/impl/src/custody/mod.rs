@@ -108,21 +108,28 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// The caps of a call that reaches a ledger, checked after every other check and before
     /// anything moves: the open transfers of each of `tokens` (`TokenBusy`), then the calls in
-    /// flight of `caller` and in total (`TooManyInFlight`). The guard counts the call until it
-    /// drops.
+    /// flight of `caller` and in total (`TooManyInFlight`). `tokens` names each transfer the
+    /// call opens, with its token's ledger. The guard counts the call until it drops.
     pub fn admit(
         &self,
         caller: Principal,
         tokens: &[(TokenId, Principal)],
     ) -> Result<InFlightGuard, CommonError> {
         let limits = self.limits();
-        if let Some((_, ledger)) = tokens
-            .iter()
-            .find(|(token, _)| heap::open_count(*token) >= limits.max_open_transfers_per_token)
-        {
-            return Err(CommonError::TokenBusy { token: *ledger });
-        }
+        check_room(tokens, &limits)?;
         InFlightGuard::new(caller, &limits)
+    }
+
+    /// `admit` for the executors of SNS governance: only the open transfers of each token
+    /// refuse them. SNS never retries a failed proposal, so the caps on calls in flight never
+    /// refuse an executor; the guard still counts it, so other callers' caps see it.
+    pub fn admit_sns(
+        &self,
+        caller: Principal,
+        tokens: &[(TokenId, Principal)],
+    ) -> Result<InFlightGuard, CommonError> {
+        check_room(tokens, &self.limits())?;
+        Ok(InFlightGuard::counted(caller))
     }
 
     /// The id the next commit's event gets. A record written by that commit names it.
@@ -171,6 +178,20 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             remove_waiting(*attempt);
         }
         Ok(id)
+    }
+}
+
+/// Refuses `TokenBusy` for the first of `tokens` without room: its open transfers plus the
+/// transfers `tokens` names for it would pass `max_open_transfers_per_token`.
+fn check_room(tokens: &[(TokenId, Principal)], limits: &Limits) -> Result<(), CommonError> {
+    let busy = tokens.iter().find(|(token, _)| {
+        let opening = tokens.iter().filter(|(other, _)| other == token).count();
+        let opening = u32::try_from(opening).unwrap_or(u32::MAX);
+        heap::open_count(*token).saturating_add(opening) > limits.max_open_transfers_per_token
+    });
+    match busy {
+        Some((_, ledger)) => Err(CommonError::TokenBusy { token: *ledger }),
+        None => Ok(()),
     }
 }
 

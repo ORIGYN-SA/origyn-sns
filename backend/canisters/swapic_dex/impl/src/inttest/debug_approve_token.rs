@@ -52,6 +52,7 @@ fn debug_approve_token(args: DebugApproveTokenArgs) -> Result<u32, String> {
             ledger_kind,
             ledger_module_hash: None,
             ledger_controllers: Vec::new(),
+            paused_by: None,
         };
         overlay.set_token(id, token);
         let kind = EventKind::TokenApproved {

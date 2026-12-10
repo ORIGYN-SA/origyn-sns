@@ -2,7 +2,7 @@
 //! settlement table, the fee refresh after BadFee, the DEX's own pause of a token, and an
 //! executed deposit by the core rule, late deposits included.
 
-use swapic_dex_core::events::{EventKind, TokenPauseBy};
+use swapic_dex_core::events::{EventKind, TokenFeeBy, TokenPauseBy};
 use swapic_dex_core::journal::{
     on_reply, FailCause, LedgerReply, Owner, Settlement, TransferRecord,
 };
@@ -227,21 +227,16 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let Some(row) = row else {
             return;
         };
+        let by = TokenPauseBy::Dex { transfer };
         let changes = read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
-            overlay.set_token(
-                token,
-                TokenInfo {
-                    paused: true,
-                    ..row
-                },
-            );
+            overlay.set_token(token, row.with_pause(Some(by)));
             overlay.into_changes()
         });
         let kind = EventKind::TokenPauseChanged {
             token,
             paused: true,
-            by: TokenPauseBy::Dex { transfer },
+            by,
         };
         if let Err(failure) = self.commit(kind, changes) {
             error!("the token {token:?} could not pause after transfer {transfer:?}: {failure:?}");
@@ -296,6 +291,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 token,
                 old_fee,
                 new_fee,
+                by: TokenFeeBy::Dex,
             };
             if let Err(failure) = self.commit(kind, changes) {
                 error!("the new fee of token {token:?} could not be stored: {failure:?}");

@@ -18,7 +18,7 @@ pub use config::{BuildVersion, Config, FeeTier, Limits, PauseState, PauseSwitch}
 pub use ids::{EventId, IdKind, PoolId, PositionId, TokenId, TransferId};
 pub use pool_key::{Fee, FeeError, PoolKey, PoolKeyError, TickSpacing, TickSpacingError};
 pub use rows::{IdCounters, PoolState, PositionState, TickInfo};
-pub use token::{LedgerKind, TokenInfo};
+pub use token::{LedgerKind, TokenInfo, TokenPauseBy};
 
 #[cfg(test)]
 mod tests;

@@ -28,6 +28,7 @@ use crate::client::icrc1_icrc2_token::{icrc1_balance_of, icrc1_transfer, icrc2_a
 use crate::client::pocket::{execute_query, execute_update, unwrap_response};
 use crate::swapic_dex_suite::invariants::{self, Solvency};
 use crate::swapic_dex_suite::setup::fake_ledger::{self, FakeLedger};
+use crate::swapic_dex_suite::setup::governance::{approve_token, assert_executed};
 use crate::swapic_dex_suite::setup::ledgers::{self, LedgerCode};
 use crate::swapic_dex_suite::setup::{init_args, DexEnv};
 
@@ -160,16 +161,6 @@ pub struct DebugCustody {
 }
 
 #[derive(CandidType)]
-struct ApproveTokenArgs {
-    ledger: Principal,
-    symbol: String,
-    decimals: u8,
-    fee: Nat,
-    minting_account: Option<WireAccount>,
-    ledger_kind: LedgerKind,
-}
-
-#[derive(CandidType)]
 struct SetTokenPausedArgs {
     ledger: Principal,
     paused: bool,
@@ -182,6 +173,7 @@ impl CustodyEnv {
             limits,
             ..init_args(&dex)
         });
+        dex.register_functions();
         let minter = user(0);
         let mut env = Self {
             dex,
@@ -219,19 +211,18 @@ impl CustodyEnv {
         }
     }
 
-    /// Installs a ledger running `code` and approves it in the DEX as `kind`.
+    /// Installs a ledger running `code` and approves it in the DEX as `kind`, by an
+    /// ApproveToken proposal.
     pub fn add_token(&self, code: LedgerCode, kind: LedgerKind, fee: u128) -> Token {
         let ledger = ledgers::install(&self.pic(), code, self.minter, fee);
-        let args = ApproveTokenArgs {
-            ledger,
-            symbol: format!("{code:?}"),
-            decimals: 8,
-            fee: Nat::from(fee),
-            minting_account: Some(wire(self.minting_account())),
-            ledger_kind: kind,
+        // The symbols `ledgers::install` gives each code; every test ledger has 8 decimals.
+        let symbol = match code {
+            LedgerCode::Icrc => "ICRC",
+            LedgerCode::Icp => "ICP",
+            LedgerCode::Fake => "FAKE",
         };
-        let approved: Result<u32, String> = self.update(self.minter, "debug_approve_token", &args);
-        approved.expect("the token approval failed");
+        let approval = approve_token(ledger, symbol, 8, fee, kind);
+        assert_executed(&self.dex.propose_settings(vec![approval]));
         Token {
             ledger,
             code,

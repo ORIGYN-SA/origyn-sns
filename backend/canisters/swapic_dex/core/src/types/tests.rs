@@ -356,6 +356,7 @@ fn sample_token() -> TokenInfo {
         ledger_kind: LedgerKind::Dfinity,
         ledger_module_hash: Some([9; 32]),
         ledger_controllers: vec![principal(10, 6)],
+        paused_by: None,
     }
 }
 
@@ -369,9 +370,35 @@ fn token_info_round_trips() {
         ledger_kind: LedgerKind::Other,
         ledger_module_hash: None,
         ledger_controllers: Vec::new(),
-        ..token
+        ..token.clone()
     };
     assert_eq!(round_trip(&bare), bare);
+    for by in [
+        TokenPauseBy::Sns,
+        TokenPauseBy::Guardian,
+        TokenPauseBy::Dex {
+            transfer: TransferId(u64::MAX),
+        },
+    ] {
+        let paused = token.clone().with_pause(Some(by));
+        assert!(paused.paused);
+        assert_eq!(paused.paused_by, Some(by));
+        assert_eq!(round_trip(&paused), paused);
+        assert_eq!(paused.with_pause(None), token);
+    }
+}
+
+/// A running token stores no `paused_by`: its bytes are those of a row written before the
+/// field existed (ten fields), and such a row decodes as running with no one named. A paused
+/// token stores eleven.
+#[test]
+fn a_token_row_without_who_paused_decodes() {
+    let token = sample_token();
+    let bytes = minicbor::to_vec(&token).unwrap();
+    assert_eq!(bytes[0], 0x8a);
+    assert_eq!(minicbor::decode::<TokenInfo>(&bytes).unwrap(), token);
+    let paused = token.with_pause(Some(TokenPauseBy::Sns));
+    assert_eq!(minicbor::to_vec(&paused).unwrap()[0], 0x8b);
 }
 
 fn pool_state(sqrt_price: U256, tick: i32, liquidity: u128, reserves: u128) -> PoolState {

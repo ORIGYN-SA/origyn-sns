@@ -60,6 +60,16 @@ pub struct InFlightGuard {
     caller: Principal,
 }
 
+impl InFlight {
+    /// Counts one more call of `caller`, until the guard drops.
+    fn count(&mut self, caller: Principal) -> InFlightGuard {
+        let mine = self.per_caller.entry(caller).or_default();
+        *mine = mine.saturating_add(1);
+        self.total = self.total.saturating_add(1);
+        InFlightGuard { caller }
+    }
+}
+
 impl InFlightGuard {
     /// Counts a call of `caller` until the guard drops, or refuses it when `caller` or the
     /// whole DEX already has as many calls in flight as `limits` allow.
@@ -71,10 +81,14 @@ impl InFlightGuard {
             {
                 return Err(CommonError::TooManyInFlight);
             }
-            in_flight.per_caller.insert(caller, mine.saturating_add(1));
-            in_flight.total = in_flight.total.saturating_add(1);
-            Ok(Self { caller })
+            Ok(in_flight.count(caller))
         })
+    }
+
+    /// Counts a call of `caller` that no cap refuses, until the guard drops. Other callers'
+    /// caps see it in the total.
+    pub fn counted(caller: Principal) -> Self {
+        IN_FLIGHT.with_borrow_mut(|in_flight| in_flight.count(caller))
     }
 }
 
