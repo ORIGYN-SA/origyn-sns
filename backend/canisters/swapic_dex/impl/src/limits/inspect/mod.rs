@@ -9,8 +9,9 @@ use std::fmt;
 
 use candid::Principal;
 use swapic_dex_core::store::Store;
+use swapic_dex_core::types::Config;
 
-use crate::guards::check_guardian;
+use crate::guards::{check_guardian, check_sns_governance};
 use crate::state::read_state;
 
 /// Ingress arguments longer than this are refused. Every valid argument is much shorter.
@@ -29,8 +30,12 @@ pub enum Ingress {
     Signed,
     /// A guardian key only.
     GuardianKey,
-    /// No one: only SNS governance calls the method, from its own canister.
-    Never,
+    /// The SNS governance principal only. SNS governance calls these methods from its own
+    /// canister, never by ingress, and no key can sign an ingress message as a canister id:
+    /// a canister id is not self-authenticating. So on the IC this rule refuses every ingress
+    /// message. PocketIC lets a test send ingress as any principal, and the tests use that
+    /// to stand in for the SNS.
+    SnsGovernance,
 }
 
 /// Every method of the candid interface with its ingress rule.
@@ -45,12 +50,12 @@ pub const METHODS: [(&str, Ingress); 31] = [
     ("withdraw", Ingress::Signed),
     ("guardian_pause", Ingress::GuardianKey),
     ("icrc21_canister_call_consent_message", Ingress::Anyone),
-    ("safety_actions", Ingress::Never),
-    ("settings_actions", Ingress::Never),
-    ("treasury_actions", Ingress::Never),
-    ("validate_safety_actions", Ingress::Never),
-    ("validate_settings_actions", Ingress::Never),
-    ("validate_treasury_actions", Ingress::Never),
+    ("safety_actions", Ingress::SnsGovernance),
+    ("settings_actions", Ingress::SnsGovernance),
+    ("treasury_actions", Ingress::SnsGovernance),
+    ("validate_safety_actions", Ingress::SnsGovernance),
+    ("validate_settings_actions", Ingress::SnsGovernance),
+    ("validate_treasury_actions", Ingress::SnsGovernance),
     ("get_balances", Ingress::Anyone),
     ("get_config", Ingress::Anyone),
     ("get_event_bytes", Ingress::Anyone),
@@ -139,13 +144,13 @@ impl fmt::Display for IngressRefusal {
 }
 
 /// The refusal of an ingress message to `method` from `caller` with an argument of
-/// `arg_bytes` bytes, or `None` to accept it. `is_guardian` is asked only about a call to
-/// `guardian_pause`.
+/// `arg_bytes` bytes, or `None` to accept it. `config` is read only for the rules that name
+/// a key: `guardian_pause` and the governance methods.
 pub fn refusal(
     method: &str,
     caller: Principal,
     arg_bytes: usize,
-    is_guardian: impl FnOnce(Principal) -> bool,
+    config: impl FnOnce() -> Config,
 ) -> Option<IngressRefusal> {
     let Some((method, ingress)) = rule(method) else {
         return Some(IngressRefusal::UnknownMethod {
@@ -160,13 +165,16 @@ pub fn refusal(
     }
     match ingress {
         Ingress::Anyone => None,
-        Ingress::Never => Some(IngressRefusal::GovernanceOnly { method }),
         Ingress::Signed if caller == Principal::anonymous() => {
             Some(IngressRefusal::Anonymous { method })
         }
         Ingress::Signed => None,
-        Ingress::GuardianKey if is_guardian(caller) => None,
-        Ingress::GuardianKey => Some(IngressRefusal::NotGuardian),
+        Ingress::GuardianKey => check_guardian(caller, &config())
+            .err()
+            .map(|_| IngressRefusal::NotGuardian),
+        Ingress::SnsGovernance => check_sns_governance(caller, &config())
+            .err()
+            .map(|_| IngressRefusal::GovernanceOnly { method }),
     }
 }
 
@@ -181,9 +189,8 @@ fn inspect_message() {
     let method = ic_cdk::api::msg_method_name();
     let caller = ic_cdk::api::msg_caller();
     let arg_bytes = ic_cdk::api::msg_arg_data().len();
-    let is_guardian =
-        |caller| read_state(|state| check_guardian(caller, &state.store.config()).is_ok());
-    match refusal(&method, caller, arg_bytes, is_guardian) {
+    let config = || read_state(|state| state.store.config());
+    match refusal(&method, caller, arg_bytes, config) {
         None => ic_cdk::api::accept_message(),
         Some(refusal) => ic_cdk::trap(refusal.to_string()),
     }

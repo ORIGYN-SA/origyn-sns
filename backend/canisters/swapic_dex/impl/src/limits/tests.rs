@@ -149,6 +149,7 @@ struct Sample {
     cost: usize,
     then_nat: Box<dyn Fn(&Nat) -> Vec<u8>>,
     then_nested: Box<dyn Fn(usize) -> Vec<u8>>,
+    then_null_vec: Box<dyn Fn(usize) -> Vec<u8>>,
     decode: fn(&[u8]) -> Result<(), ArgRefusal>,
 }
 
@@ -175,12 +176,14 @@ fn sample_as<A: Argument, M: CandidType + Clone + 'static>(
     let cost = cost::<A>(&bytes);
     let first = argument.clone();
     let second = argument.clone();
+    let third = argument.clone();
     Sample {
         method,
         bytes,
         cost,
         then_nat: Box::new(move |nat| encode_args((&first, nat)).unwrap()),
         then_nested: Box::new(move |depth| encode_args((&second, Nested(depth))).unwrap()),
+        then_null_vec: Box::new(move |length| encode_args((&third, NullVec(length))).unwrap()),
         decode: checked::<A>,
     }
 }
@@ -202,6 +205,7 @@ fn no_argument(method: &'static str) -> Sample {
         cost,
         then_nat: Box::new(|nat| encode_args((nat,)).unwrap()),
         then_nested: Box::new(|depth| encode_args((Nested(depth),)).unwrap()),
+        then_null_vec: Box::new(|length| encode_args((NullVec(length),)).unwrap()),
         decode: checked::<()>,
     }
 }
@@ -220,6 +224,20 @@ impl CandidType for Nested {
             None => serializer.serialize_option::<Nested>(None),
             Some(depth) => serializer.serialize_option(Some(&Nested(depth))),
         }
+    }
+}
+
+/// A `vec null` of `.0` elements. A null takes no bytes, so on the wire the vector is its
+/// length alone: a billion elements fit in five bytes.
+struct NullVec(usize);
+
+impl CandidType for NullVec {
+    fn _ty() -> Type {
+        TypeInner::Vec(TypeInner::Null.into()).into()
+    }
+
+    fn idl_serialize<S: Serializer>(&self, serializer: S) -> Result<(), S::Error> {
+        serializer.serialize_vec(self.0).map(drop)
     }
 }
 
@@ -600,6 +618,25 @@ fn a_deep_nesting_is_refused() {
         }
     }
     let alone = encode_one(Nested(500)).unwrap();
+    assert!(matches!(
+        decode::<SwapArgs>(&alone),
+        Err(ArgRefusal::NotDecoded { .. })
+    ));
+}
+
+#[test]
+fn a_long_vec_null_is_refused() {
+    // Each element costs the decoder at least one, and fifty when it is skipped.
+    let length = 1 << 30;
+    for class in CLASSES {
+        for sample in largest_valid_arguments(class) {
+            let bomb = (sample.then_null_vec)(length);
+            assert!(bomb.len() <= class.limits().max_bytes, "{}", sample.method);
+            assert_over_quota((sample.decode)(&bomb), sample.method);
+        }
+    }
+    let alone = encode_one(NullVec(length)).unwrap();
+    assert!(alone.len() < 16);
     assert!(matches!(
         decode::<SwapArgs>(&alone),
         Err(ArgRefusal::NotDecoded { .. })

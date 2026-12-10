@@ -6,6 +6,15 @@ use candid_parser::utils::CandidSource;
 use super::*;
 use crate::testing::{user, GOVERNANCE, GUARDIANS};
 
+/// The config the rules read: the SNS governance and the guardian keys of the tests.
+fn config() -> Config {
+    Config {
+        sns_governance: GOVERNANCE,
+        guardians: GUARDIANS.to_vec(),
+        ..Config::default()
+    }
+}
+
 /// Every method of the committed can.did, and whether it is a query.
 fn interface() -> Vec<(String, bool)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/can.did");
@@ -29,9 +38,8 @@ fn names(ingress: Ingress) -> Vec<&'static str> {
         .collect()
 }
 
-/// A refusal for a caller that is no guardian key.
 fn refused(method: &str, caller: Principal, arg_bytes: usize) -> Option<IngressRefusal> {
-    refusal(method, caller, arg_bytes, |_| false)
+    refusal(method, caller, arg_bytes, config)
 }
 
 /// The refusal's text, as the trap shows it.
@@ -104,11 +112,14 @@ fn the_consent_message_is_open_to_anonymous_callers() {
     assert_eq!(refused(method, user(1), 0), None);
 }
 
+/// SNS governance never sends ingress, and no key can sign as its canister id, so on the IC
+/// the governance methods get no ingress at all. Only a test can send ingress as SNS
+/// governance, to stand in for it.
 #[test]
-fn the_validators_and_executors_refuse_all_ingress() {
-    let never = names(Ingress::Never);
+fn the_validators_and_executors_take_ingress_only_as_sns_governance() {
+    let governance = names(Ingress::SnsGovernance);
     assert_eq!(
-        never,
+        governance,
         [
             "safety_actions",
             "settings_actions",
@@ -118,29 +129,29 @@ fn the_validators_and_executors_refuse_all_ingress() {
             "validate_treasury_actions"
         ]
     );
-    for method in never {
-        for caller in [GOVERNANCE, GUARDIANS[0], user(1), Principal::anonymous()] {
+    for method in governance {
+        assert_eq!(refused(method, GOVERNANCE, 0), None, "{method}");
+        for caller in [GUARDIANS[0], user(1), Principal::anonymous()] {
             assert_eq!(
-                refusal(method, caller, 0, |_| true),
+                refused(method, caller, 0),
                 Some(IngressRefusal::GovernanceOnly { method })
             );
         }
     }
     assert_eq!(
-        reason("validate_safety_actions", GOVERNANCE, 0),
+        reason("validate_safety_actions", user(1), 0),
         "validate_safety_actions: only SNS governance calls this method, never by ingress"
     );
 }
 
 #[test]
 fn guardian_pause_needs_a_guardian_key() {
-    let is_guardian = |caller| GUARDIANS.contains(&caller);
     for guardian in GUARDIANS {
-        assert_eq!(refusal("guardian_pause", guardian, 0, is_guardian), None);
+        assert_eq!(refused("guardian_pause", guardian, 0), None);
     }
     for caller in [user(1), GOVERNANCE, Principal::anonymous()] {
         assert_eq!(
-            refusal("guardian_pause", caller, 0, is_guardian),
+            refused("guardian_pause", caller, 0),
             Some(IngressRefusal::NotGuardian)
         );
     }
@@ -151,11 +162,19 @@ fn guardian_pause_needs_a_guardian_key() {
 }
 
 #[test]
-fn the_guardian_keys_are_read_only_for_guardian_pause() {
+fn the_config_is_read_only_by_the_rules_that_name_a_key() {
     let all = METHODS.iter().map(|(name, _)| *name).chain(HIDDEN_QUERIES);
-    for method in all.filter(|name| *name != "guardian_pause") {
-        let asked = |_| panic!("{method} asked for the guardian keys");
-        let _ = refusal(method, user(1), 0, asked);
+    for method in all {
+        let names_a_key = matches!(
+            rule(method),
+            Some((_, Ingress::GuardianKey | Ingress::SnsGovernance))
+        );
+        let read = std::cell::Cell::new(false);
+        let _ = refusal(method, user(1), 0, || {
+            read.set(true);
+            config()
+        });
+        assert_eq!(read.get(), names_a_key, "{method}");
     }
 }
 
@@ -221,15 +240,14 @@ fn arguments_over_4_kb_are_refused() {
     assert_eq!(MAX_INGRESS_ARG_BYTES, 4_096);
     let all = METHODS.iter().map(|(name, _)| *name).chain(HIDDEN_QUERIES);
     for method in all {
-        let is_guardian = |_| true;
         assert_eq!(
-            refusal(method, user(1), 4_097, is_guardian),
+            refused(method, GUARDIANS[0], 4_097),
             Some(IngressRefusal::ArgumentTooLong {
                 method,
                 bytes: 4_097
             })
         );
-        let accepted = refusal(method, user(1), 4_096, is_guardian);
+        let accepted = refused(method, GUARDIANS[0], 4_096);
         assert!(
             !matches!(accepted, Some(IngressRefusal::ArgumentTooLong { .. })),
             "{method}"
