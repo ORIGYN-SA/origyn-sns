@@ -1,10 +1,10 @@
 use crate::state::mutate_state;
 use crate::state::read_state;
-use candid::Principal;
+use candid::{Nat, Principal};
 use gldt_swap_common::bridge::{BridgeError, EvmChain};
 use gldt_swap_common::nft::Nft;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::marker::PhantomData;
 use utils::env::Environment;
 
@@ -110,6 +110,11 @@ pub fn reject_anonymous_caller() -> Result<(), String> {
 /// Filling it needs 100 calls running at once, sent again as each ends.
 const MAX_CONCURRENT_BRIDGE_CALLS: usize = 100;
 
+/// At most this many reverse swap calls ask the ledger for their fee at once, for the same
+/// reason: a call with no allowance costs its caller nothing. Filling it refuses new reverse
+/// swaps for a few seconds while it lasts, and nothing else.
+const MAX_CONCURRENT_FEE_CALLS: usize = 100;
+
 /// A job guard older than this no longer blocks a new run of the same job.
 pub const JOB_LEASE_NANOS: u64 = 10 * 60 * 1_000_000_000;
 
@@ -117,36 +122,124 @@ thread_local! {
     static BRIDGE_CALLERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
     static JOB_GUARDS: RefCell<BTreeMap<Job, u64>> = const { RefCell::new(BTreeMap::new()) };
     static OUTBOUND_IN_FLIGHT: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
-    static SWAP_FEES_HELD: Cell<u64> = const { Cell::new(0) };
+    static FEE_CALLS: Cell<usize> = const { Cell::new(0) };
+    static SWAP_FEES: RefCell<BTreeMap<Principal, SwapFees>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// Marks a reverse swap whose fee may have to be refunded: from before the fee is asked for
-/// until the swap no longer needs a refund. Released on drop, also when the call traps after
-/// an await. While one is held, the fee job leaves the swap fee account alone, so a refund
-/// always finds its fee there.
+/// One ledger's reverse swap fees that may be in the swap fee account and refunded from it.
+#[derive(Clone, Debug, Default)]
+struct SwapFees {
+    /// Held now: asked for and not known to be refused, by swaps that may still refund them.
+    held: Nat,
+    /// Let go since the canister started, refunded or kept. Only grows.
+    released: Nat,
+}
+
+/// One reverse swap call asking the ledger for its fee, at most [MAX_CONCURRENT_FEE_CALLS] at
+/// once. Released on drop.
+#[must_use]
+pub struct FeeCallGuard {
+    _marker: PhantomData<FeeCallGuard>,
+}
+
+impl FeeCallGuard {
+    /// Fails while [MAX_CONCURRENT_FEE_CALLS] calls hold one.
+    pub fn new() -> Option<Self> {
+        FEE_CALLS.with(|calls| {
+            if calls.get() >= MAX_CONCURRENT_FEE_CALLS {
+                return None;
+            }
+            calls.set(calls.get() + 1);
+            Some(Self {
+                _marker: PhantomData,
+            })
+        })
+    }
+}
+
+impl Drop for FeeCallGuard {
+    fn drop(&mut self) {
+        FEE_CALLS.with(|calls| calls.set(calls.get().saturating_sub(1)));
+    }
+}
+
+/// The fees of a reverse swap that may have to be refunded, per ledger: from before they are
+/// asked for until the swap no longer needs a refund. Released on drop, also when the call
+/// traps after an await. The fee job leaves them in the swap fee account
+/// ([swap_fees_to_keep]), so a refund always finds its fee there.
 #[must_use]
 pub struct SwapFeeHeld {
-    _marker: PhantomData<SwapFeeHeld>,
+    fees: Vec<(Principal, Nat)>,
 }
 
 impl SwapFeeHeld {
-    pub fn new() -> Self {
-        SWAP_FEES_HELD.with(|held| held.set(held.get() + 1));
-        Self {
-            _marker: PhantomData,
-        }
+    pub fn new(fees: &HashMap<Principal, Nat>) -> Self {
+        let fees: Vec<(Principal, Nat)> = fees
+            .iter()
+            .map(|(ledger, amount)| (*ledger, amount.clone()))
+            .collect();
+        SWAP_FEES.with_borrow_mut(|all| {
+            for (ledger, amount) in &fees {
+                all.entry(*ledger).or_default().held += amount.clone();
+            }
+        });
+        Self { fees }
+    }
+
+    /// The ledger refused the fee: it never reached the account, and needs no keeping.
+    pub fn refused(&mut self, ledger: Principal) {
+        let Some(i) = self.fees.iter().position(|(l, _)| *l == ledger) else {
+            return;
+        };
+        let (ledger, amount) = self.fees.remove(i);
+        SWAP_FEES.with_borrow_mut(|all| {
+            if let Some(fees) = all.get_mut(&ledger) {
+                fees.held = sub_or_zero(&fees.held, &amount);
+            }
+        });
     }
 }
 
 impl Drop for SwapFeeHeld {
     fn drop(&mut self) {
-        SWAP_FEES_HELD.with(|held| held.set(held.get().saturating_sub(1)));
+        SWAP_FEES.with_borrow_mut(|all| {
+            for (ledger, amount) in &self.fees {
+                let fees = all.entry(*ledger).or_default();
+                fees.held = sub_or_zero(&fees.held, amount);
+                fees.released += amount.clone();
+            }
+        });
     }
 }
 
-/// Whether a reverse swap holds a fee it may refund.
-pub fn swap_fees_held() -> bool {
-    SWAP_FEES_HELD.with(|held| held.get() > 0)
+fn sub_or_zero(a: &Nat, b: &Nat) -> Nat {
+    if a > b {
+        a.clone() - b.clone()
+    } else {
+        Nat::from(0u8)
+    }
+}
+
+/// What the fee job notes before it reads the balance of `ledger`'s swap fee account.
+pub fn swap_fee_mark(ledger: Principal) -> Nat {
+    SWAP_FEES.with_borrow(|all| {
+        all.get(&ledger)
+            .map(|f| f.released.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// How much of the balance of `ledger`'s swap fee account, read after `mark`
+/// ([swap_fee_mark]), a reverse swap may still refund: the fees held now, and those let go
+/// since the mark. A fee in the balance read that a swap still needs is held now (its call may
+/// still be in flight), or was refunded since the mark: keeping both leaves every refund its
+/// fee, whatever the order of the answers.
+pub fn swap_fees_to_keep(ledger: Principal, mark: &Nat) -> Nat {
+    SWAP_FEES.with_borrow(|all| {
+        all.get(&ledger).map_or_else(Nat::default, |f| {
+            f.held.clone() + sub_or_zero(&f.released, mark)
+        })
+    })
 }
 
 /// Whether a `bridge_to_evm` call is running: its burn may be in flight.
@@ -322,15 +415,42 @@ mod tests {
     }
 
     #[test]
-    fn swap_fee_held_counts_every_holder() {
-        assert!(!swap_fees_held());
-        let first = SwapFeeHeld::new();
-        let second = SwapFeeHeld::new();
-        assert!(swap_fees_held());
-        drop(first);
-        assert!(swap_fees_held());
+    fn the_fee_job_keeps_every_fee_a_swap_may_refund() {
+        let gldt = Principal::from_slice(&[7; 29]);
+        let other = Principal::from_slice(&[8; 29]);
+        let fees = |amount: u64| HashMap::from([(gldt, Nat::from(amount))]);
+        let keep = |mark: &Nat| swap_fees_to_keep(gldt, mark);
+
+        let start = swap_fee_mark(gldt);
+        assert_eq!(keep(&start), Nat::from(0u8));
+        let first = SwapFeeHeld::new(&fees(30));
+        let mut second = SwapFeeHeld::new(&fees(50));
+        assert_eq!(keep(&start), Nat::from(80u8));
+        assert_eq!(swap_fees_to_keep(other, &start), Nat::from(0u8));
+
+        // a refused fee never reached the account
+        second.refused(gldt);
+        assert_eq!(keep(&start), Nat::from(30u8));
         drop(second);
-        assert!(!swap_fees_held());
+        assert_eq!(keep(&start), Nat::from(30u8));
+
+        // the job notes its mark, then the first fee is refunded before the balance comes back:
+        // the balance may still hold it
+        let mark = swap_fee_mark(gldt);
+        drop(first);
+        assert_eq!(keep(&mark), Nat::from(30u8));
+        // a later run keeps nothing for it
+        assert_eq!(keep(&swap_fee_mark(gldt)), Nat::from(0u8));
+    }
+
+    #[test]
+    fn at_most_100_fee_calls_run_at_once() {
+        let calls: Vec<FeeCallGuard> = (0..MAX_CONCURRENT_FEE_CALLS)
+            .map(|_| FeeCallGuard::new().expect("a free slot"))
+            .collect();
+        assert!(FeeCallGuard::new().is_none());
+        drop(calls);
+        assert!(FeeCallGuard::new().is_some());
     }
 
     #[test]

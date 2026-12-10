@@ -322,6 +322,7 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
 
     let mut successful_swap_ids = Vec::new();
     let mut failed_swaps: HashMap<SwapIndex, String> = HashMap::new();
+    let mut unknown = 0usize;
 
     // each swap by its own NFT's result
     for swap in swaps.values() {
@@ -340,6 +341,7 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
             // the NFT may have moved: the swap stays `Init`, which reserves the NFT, and the
             // settlement asks the NFT canister who holds it (audit finding A2)
             NftTransferOutcome::Failed(FromError::Unknown(reason)) => {
+                unknown += 1;
                 error!(
                     "swap {}: whether NFT {} of {} moved is not known: {reason}",
                     swap.index, swap.nft.id, swap.nft.canister_id
@@ -369,12 +371,15 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
     });
 
     if successful_swap_ids.is_empty() {
-        return Err(
-            SwapNftForTokensErrors::GeneralError(GeneralError::CallError(
-                "No NFT transfers succeeded; tokens are not transferred.".into(),
-            ))
-            .into(),
-        );
+        let msg = if unknown > 0 {
+            format!(
+                "Whether {unknown} NFT(s) moved is not known; no GLDT was sent. Those swaps are \
+                 settled later: an NFT that moved is given back."
+            )
+        } else {
+            "No NFT transfers succeeded; tokens are not transferred.".to_string()
+        };
+        return Err(SwapNftForTokensErrors::GeneralError(GeneralError::CallError(msg)).into());
     }
 
     // 3. Issue the GLDT

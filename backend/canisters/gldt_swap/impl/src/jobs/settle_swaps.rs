@@ -176,7 +176,7 @@ pub async fn settle_one<I: SettleIo>(
     if read_state(|s| s.data.nft_guards.contains(&swap.nft)) {
         return Err(SettleError::InProgress);
     }
-    // the NFT is free, so this fails only when too many calls hold guards
+    // the NFT is free and nothing ran since the check, so this does not fail
     let _guard = GuardNft::new(swap.nft.clone()).map_err(|e| {
         SettleError::AttemptFailed(format!("gldt_swap is busy, nothing was tried: {e}"))
     })?;

@@ -39,10 +39,11 @@
 //! `created_at_time` stored in the step that sends it ([`mint_call`], [`burn_call`]). A swap
 //! left with no answer that settles them, `NftTransferredFrom` or `Init`, is sent the same
 //! transfer again ([`Plan::Resend`]), and the ledger answers `Duplicate` if the first went
-//! through (audit finding A2). The fee is one transfer per ledger with no memo: it is kept when
-//! a swap fails anyway. Swaps from before stored no timestamp, and sent one mint and one burn
-//! per ledger for all their swaps with no memo, so the alert names the user's swaps made at the
-//! same time and their total ([`hidden_reason`]).
+//! through (audit finding A2). The fee is one transfer per ledger, with the memo `GLDT-FE` and
+//! an id: the swap call refunds it when the swap stops before its burn, and keeps it once the
+//! burn was sent; the settlement never refunds a fee. Swaps from before stored no timestamp,
+//! and sent one mint and one burn per ledger for all their swaps with no memo, so the alert
+//! names the user's swaps made at the same time and their total ([`hidden_reason`]).
 //!
 //! A refund is an `icrc1_transfer` from the minting account with the memo `GLDT-RF` and the
 //! swap index, and a `created_at_time` stored before the first call ([`begin_refund`]), which
@@ -50,9 +51,10 @@
 //! with the same arguments, and the ledger answers `Duplicate` if it minted. The swap flow's
 //! own refund goes the same way.
 //!
-//! The settlement never burns GLDT and never brings an NFT in: it gives an NFT back, which
-//! lowers the gold, or refunds GLDT, which raises the supply, of a swap whose NFT the supply
-//! balancer already leaves out. A settlement during a balancer run can only make it mint less.
+//! The settlement never brings an NFT in. It gives an NFT back, refunds GLDT, which raises the
+//! supply, or sends a swap's own mint or burn again, always for a swap whose NFT the supply
+//! balancer already leaves out of the gold: a mint raises the supply, and a burn only takes the
+//! GLDT out for that NFT. A settlement during a balancer run can only make it mint less.
 
 use crate::bridge::inbound::MintResult;
 use crate::model::swap_system::SwapSystem;

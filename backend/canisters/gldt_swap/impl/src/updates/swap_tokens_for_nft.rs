@@ -1,6 +1,8 @@
 use crate::bridge::inbound::{classify_mint, MintResult};
 use crate::bridge::outbound::{classify_burn, send_burn, BurnResult};
-use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft, SwapFeeHeld};
+use crate::guards::{
+    balancer_running, reject_anonymous_caller, FeeCallGuard, GuardNft, SwapFeeHeld,
+};
 use crate::jobs::settle_swaps::{refund_swaps, IcSettleIo};
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
 use crate::model::settlement::{burn_call, fix_refund_timestamp};
@@ -90,8 +92,16 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
         .calculate_fees_amount()
         .map_err(SwapTokensForNftErrors::GeneralError)?;
 
-    let _fee_held = SwapFeeHeld::new();
-    let fees = take_fees(caller, swap_fees).await?;
+    let fee_call = FeeCallGuard::new().ok_or_else(|| {
+        SwapTokensForNftErrors::Retry(RetryInMilliseconds(
+            SECOND_IN_MS * 5,
+            "Too many swaps are taking their fee right now. Please try again in a few seconds."
+                .to_string(),
+        ))
+    })?;
+    let mut fee_held = SwapFeeHeld::new(&swap_fees);
+    let fees = take_fees(caller, swap_fees, &mut fee_held).await?;
+    drop(fee_call);
 
     // In the step that reads the fee's answer, with no await: the NFTs are held and the swaps
     // recorded. A trap after the next await then leaves swaps the settlement reports for a
@@ -210,6 +220,7 @@ fn alert(msg: String) {
 async fn take_fees(
     caller: Principal,
     fees: HashMap<Principal, Nat>,
+    held: &mut SwapFeeHeld,
 ) -> Result<Vec<TakenFee>, SwapTokensForNftErrors> {
     let (here, now) = read_state(|s| (s.env.canister_id(), s.env.now_nanos()));
     let calls: Vec<(TakenFee, TransferFromArgs)> = fees
@@ -242,7 +253,10 @@ async fn take_fees(
     for ((fee, _), result) in calls.into_iter().zip(results) {
         match result {
             BurnResult::Ok(_) | BurnResult::Duplicate(_) => taken.push(fee),
-            BurnResult::Definite(e) => refused = Some(e),
+            BurnResult::Definite(e) => {
+                held.refused(fee.ledger);
+                refused = Some(e);
+            }
             result @ (BurnResult::NoAnswer | BurnResult::TooOld) => {
                 unknown = true;
                 alert(format!(

@@ -8,7 +8,7 @@ use std::time::Duration;
 use tracing::{error, info};
 use utils::env::Environment;
 
-use crate::guards::swap_fees_held;
+use crate::guards::{swap_fee_mark, swap_fees_to_keep};
 use crate::state::read_state;
 
 pub fn start_job() {
@@ -69,38 +69,41 @@ async fn transfer_fees_job_impl() {
             let to_account = buy_back_and_burn_canister;
             let ledger_id = *ledger_canister;
             futures.push(async move {
+                let mark = swap_fee_mark(ledger_id);
                 match icrc1_balance_of(ledger_id, from_account).await {
-                    // a reverse swap may refund a fee it took: it must find it in the account
-                    Ok(_) if name == "SWAP_FEE_ACCOUNT" && swap_fees_held() => {
-                        info!(
-                            "{} :: a swap may refund a fee from it, skipping ledger {}",
-                            name, ledger_id
-                        );
-                    }
-                    Ok(balance) if balance > 10_000_000_000_u64 => {
-                        match transfer_to_buyback_and_burn(
-                            ledger_id,
-                            from_account,
-                            balance.clone(),
-                            to_account,
-                        )
-                        .await
-                        {
-                            Ok(_) => info!(
-                                "{} :: transferred {} tokens from ledger {} successfully",
-                                name, balance, ledger_id
-                            ),
-                            Err(e) => error!(
-                                "{} :: failed to transfer {} tokens from ledger {}: {:?}",
-                                name, balance, ledger_id, e
-                            ),
-                        }
-                    }
                     Ok(balance) => {
-                        info!(
-                            "{} :: ledger {} balance {} is below threshold, skipping",
-                            name, ledger_id, balance
-                        );
+                        // a reverse swap may refund a fee in the swap fee account: it stays
+                        let keep = if name == "SWAP_FEE_ACCOUNT" {
+                            swap_fees_to_keep(ledger_id, &mark)
+                        } else {
+                            Nat::from(0u8)
+                        };
+                        let amount = movable(&balance, &keep);
+                        if amount > 10_000_000_000_u64 {
+                            match transfer_to_buyback_and_burn(
+                                ledger_id,
+                                from_account,
+                                amount.clone(),
+                                to_account,
+                            )
+                            .await
+                            {
+                                Ok(_) => info!(
+                                    "{} :: transferred {} tokens from ledger {} successfully",
+                                    name, amount, ledger_id
+                                ),
+                                Err(e) => error!(
+                                    "{} :: failed to transfer {} tokens from ledger {}: {:?}",
+                                    name, amount, ledger_id, e
+                                ),
+                            }
+                        } else {
+                            info!(
+                                "{} :: ledger {} balance {} less {} kept for refunds is below \
+                                 threshold, skipping",
+                                name, ledger_id, balance, keep
+                            );
+                        }
                     }
                     Err(e) => {
                         error!(
@@ -114,6 +117,15 @@ async fn transfer_fees_job_impl() {
 
         // Execute all transfers in parallel for this account
         futures::future::join_all(futures).await;
+    }
+}
+
+/// What the job may move out of an account holding `balance`, leaving `keep` in it.
+fn movable(balance: &Nat, keep: &Nat) -> Nat {
+    if balance > keep {
+        balance.clone() - keep.clone()
+    } else {
+        Nat::from(0u8)
     }
 }
 
@@ -146,5 +158,18 @@ async fn transfer_to_buyback_and_burn(
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(format!("{e:?}")),
         Err(e) => Err(format!("{e:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_job_moves_the_balance_less_what_it_keeps() {
+        let n = |v: u64| Nat::from(v);
+        assert_eq!(movable(&n(500), &n(0)), n(500));
+        assert_eq!(movable(&n(500), &n(120)), n(380));
+        assert_eq!(movable(&n(100), &n(120)), n(0));
     }
 }
