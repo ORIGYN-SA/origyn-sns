@@ -546,7 +546,7 @@ fn valid_arguments(class: ArgClass) -> Vec<Sample> {
         ArgClass::Governance => governance_arguments(),
         ArgClass::Consent => vec![sample(LONGEST_METHOD, &largest_consent_request())],
         ArgClass::Http => vec![
-            sample_as::<HttpRequest, _>("http_request", &browser_request(MAX_CALL_ARG_BYTES)),
+            sample_as::<HttpRequest, _>("http_request", &browser_request(MAX_MESSAGE_BYTES)),
             sample_as::<HttpRequest, _>("http_request", &gateway_request()),
         ],
     }
@@ -843,7 +843,7 @@ fn each_limit_follows_the_largest_valid_argument_of_its_class() {
         let (bytes, cost) = largest(class);
         let max_bytes = match class {
             ArgClass::GuardianPause => MAX_INGRESS_ARG_BYTES,
-            ArgClass::Http => MAX_CALL_ARG_BYTES,
+            ArgClass::Http => MAX_MESSAGE_BYTES,
             _ => 2 * bytes,
         };
         assert!(bytes <= max_bytes, "{class:?}");
@@ -1183,23 +1183,23 @@ fn a_method_without_an_argument_checks_only_the_length() {
 }
 
 /// A gateway forwards a browser's headers, its cookies among them, and adds
-/// `certificate_version`. http_request takes such a request up to what a call carries, and
+/// `certificate_version`. http_request takes such a request as long as an ingress message, and
 /// refuses a nat or an int in it before decoding.
 #[test]
-fn http_request_takes_a_browser_request_as_long_as_a_call_carries() {
-    for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, MAX_CALL_ARG_BYTES - 16] {
+fn http_request_takes_a_browser_request_as_long_as_an_ingress_message() {
+    for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, MAX_MESSAGE_BYTES - 16] {
         let request = GatewayRequest::from(browser_request(bytes));
         let encoded = encode_one(&request).unwrap();
-        assert!(encoded.len() <= MAX_CALL_ARG_BYTES, "{bytes}");
+        assert!(encoded.len() <= MAX_MESSAGE_BYTES, "{bytes}");
         let (decoded,) = decode::<HttpRequest>(&encoded).unwrap();
         assert_eq!(decoded.headers, request.headers, "{bytes}");
     }
-    let over = vec![0; MAX_CALL_ARG_BYTES + 1];
+    let over = vec![0; MAX_MESSAGE_BYTES + 1];
     assert_eq!(
         decode::<HttpRequest>(&over).map(drop),
         Err(ArgRefusal::TooLong {
-            bytes: MAX_CALL_ARG_BYTES + 1,
-            max: MAX_CALL_ARG_BYTES
+            bytes: MAX_MESSAGE_BYTES + 1,
+            max: MAX_MESSAGE_BYTES
         })
     );
     let with_nat = encode_args((gateway_request(), Nat::from(0u8))).unwrap();

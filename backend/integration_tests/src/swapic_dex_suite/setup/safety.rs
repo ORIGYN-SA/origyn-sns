@@ -141,9 +141,13 @@ pub fn guard_refusal<T: Debug>(answer: Result<T, RejectResponse>) -> String {
     reject.reject_message
 }
 
+/// What the decode guard of http_request answers an argument whose types name a nat or an int.
+pub const NAT_OR_INT: &str = "the argument names a nat or an int, which this method never takes";
+
 /// Whether `reason` is a refusal of the decode guard.
 pub fn is_guard_reason(reason: &str) -> bool {
     (reason.starts_with("the argument has ")
         && reason.contains(" bytes; this method takes at most "))
         || reason.starts_with("the argument does not decode within this method's limits: ")
+        || reason == NAT_OR_INT
 }

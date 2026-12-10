@@ -19,16 +19,17 @@ use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
 use swapic_dex_api_canister::swap::{self, SwapArgs, SwapError};
 use swapic_dex_api_canister::{
-    Account as WireAccount, Destination, ExactInputParams, GetEventsArgs, LedgerKind, PathKey,
-    PauseState, PauseSwitch, PauseTarget, PoolKey, QuoteArgs, Source, SwapFailure, SwapRoute,
+    quote_many, Account as WireAccount, Destination, ExactInputParams, GetEventsArgs,
+    GuardianError, LedgerKind, PathKey, PauseState, PauseSwitch, PauseTarget, PoolKey, QuoteArgs,
+    Source, SwapFailure, SwapRoute,
 };
-use types::HttpRequest;
+use types::{HttpRequest, HttpResponse};
 
 use crate::swapic_dex_suite::setup::custody::user;
 use crate::swapic_dex_suite::setup::governance::{assert_refused, SAFETY, SETTINGS, TREASURY};
 use crate::swapic_dex_suite::setup::safety::{
     guard_refusal, huge_nat, inspect_refusal, instructions, interface, is_guard_reason, Answer,
-    MAX_INGRESS_ARG_BYTES,
+    MAX_INGRESS_ARG_BYTES, NAT_OR_INT,
 };
 use crate::swapic_dex_suite::setup::{guardian, with_installed_dex, DexEnv};
 use crate::utils::random_principal;
@@ -76,8 +77,15 @@ const OLD_DEX: [&str; 14] = [
     "user_balances",
 ];
 
+/// The methods with a decode guard that take no argument. The cdk never reads the argument
+/// of such a method, so the guard checks its length alone.
+const NO_ARGUMENT: [&str; 2] = ["get_config", "__get_candid_interface_tmp_hack"];
+
 /// The longest argument a user method takes: twice the largest valid one.
 const USER_MAX_BYTES: usize = 804;
+
+/// The longest argument quote_many takes: twice twenty four-hop routes.
+const QUOTE_MANY_MAX_BYTES: usize = 4_036;
 
 /// A token ledger no test installs.
 fn ledger(n: u8) -> Principal {
@@ -514,23 +522,30 @@ impl CandidType for Nested {
 
 /// The most instructions a huge argument may cost the DEX when the decode guard refuses it, on
 /// top of the fixed fees of its ingress message and its execution. The dearest measured is a
-/// nat after the swap's argument, which candid decodes once before the decoding quota refuses
-/// it: 2,404,221 instructions on 2026-12-10.
-const GUARD_REFUSAL_CAP: u128 = 3_000_000;
+/// nat sent as the swap's argument, which candid refuses by its type before it reads the nat:
+/// 420,759 instructions on 2026-12-10.
+const GUARD_REFUSAL_CAP: u128 = 1_000_000;
 
-/// The most instructions a huge nat may cost the DEX when it decodes as the swap's amount and
-/// the swap refuses the amount. The guard and the cdk each decode the nat, in time quadratic
-/// in its length, which the method's byte limit bounds: 6,511,797 instructions on 2026-12-10,
-/// 3,685,435 more than for an amount of 19 bytes, while a one-hop swap costs 3,587,833. At one
-/// cycle an instruction, that is less than the fixed fees of the message itself, 7.8 M cycles
-/// for 804 bytes.
-const AMOUNT_REFUSAL_CAP: u128 = 8_000_000;
+/// The most instructions a long nat in the swap's argument may cost the DEX: as the swap's
+/// amount, which the swap refuses, or after the argument, which the guard and the cdk skip
+/// before the swap answers. The guard and the cdk each decode the nat, in time quadratic in its
+/// length, which the method's byte limit bounds: 6,511,375 and 6,693,840 instructions on
+/// 2026-12-10, while a swap with an amount of 19 bytes costs 2,826,032. At one cycle an
+/// instruction, that is less than the fixed fees of the message itself, 7.8 M cycles for 804
+/// bytes.
+const LONG_NAT_CAP: u128 = 8_000_000;
+
+/// The most instructions a nesting after the swap's argument may cost the DEX: 780 options
+/// deep, the most the byte limit leaves room for, which the guard and the cdk each skip one
+/// level at a time. 10,994,991 instructions on 2026-12-10.
+const NESTING_CAP: u128 = 13_000_000;
 
 /// A huge nat sent by ingress is refused before the method's code runs. Over 4 KB,
 /// canister_inspect_message refuses it, the message is never inducted, and the DEX pays
 /// nothing. Up to 4 KB the message runs: the decode guard refuses it by its length, or, within
-/// the length, by its type or by the decoding quota, and a nat that decodes as an amount is
-/// refused by the swap's own check. Each of these costs the DEX under a fixed cap.
+/// the length, by its type, and a nat that decodes as an amount is refused by the swap's own
+/// check. A nat or a nesting after the swap's argument is skipped, as the cdk's own decode
+/// skips it, and the swap answers. Each of these costs the DEX under a fixed cap.
 #[test]
 fn finding_15_huge_nat_ingress_rejected_cheaply() {
     with_installed_dex(|env| {
@@ -588,7 +603,7 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
             ("an amount of 19 bytes", short),
             ("a nat as the swap's amount", long),
         ] {
-            let answer = measure(what, AMOUNT_REFUSAL_CAP, arg);
+            let answer = measure(what, LONG_NAT_CAP, arg);
             let reply: swap::Response = decode_one(&answer.unwrap()).unwrap();
             assert_eq!(
                 reply,
@@ -598,21 +613,23 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
         }
 
         // After a valid swap argument, a nat and a deep nesting the swap does not take: the
-        // decoding quota refuses them.
+        // guard skips them as the cdk's own decode does, and the swap answers.
         let swap = || swap_of(Nat::from(1u8));
         let base = encode_args((swap(), Nat::from(0u8))).unwrap().len();
         let arg = encode_args((swap(), nat_of(USER_MAX_BYTES - base + 1))).unwrap();
         assert_eq!(arg.len(), USER_MAX_BYTES);
-        let skipped_nat = guard_refusal(measure("a nat the swap does not take", guard, arg));
+        let skipped_nat = measure("a nat the swap does not take", LONG_NAT_CAP, arg);
         let base = encode_args((swap(), Nested(0))).unwrap().len();
         let arg = encode_args((swap(), Nested(USER_MAX_BYTES - base))).unwrap();
         assert_eq!(arg.len(), USER_MAX_BYTES);
-        let nested = guard_refusal(measure("a nesting the swap does not take", guard, arg));
-        for reason in [skipped_nat, nested] {
-            assert!(
-                reason.starts_with("the argument does not decode within this method's limits: ")
-                    && reason.ends_with("Decoding cost exceeds the limit"),
-                "{reason}"
+        let nested = measure("a nesting the swap does not take", NESTING_CAP, arg);
+        for answer in [skipped_nat, nested] {
+            let reply: swap::Response = decode_one(&answer.unwrap()).unwrap();
+            assert_eq!(
+                reply,
+                Err(SwapError::Rejected(SwapFailure::TokenNotApproved {
+                    token: ledger(1)
+                }))
             );
         }
 
@@ -633,8 +650,10 @@ const UNGUARDED: [&str; 1] = ["icrc10_supported_standards"];
 
 /// Every method of can.did and the two hidden queries refuse a huge nat in their decode guard
 /// before their code runs: as a query, by ingress from a caller canister_inspect_message lets
-/// through, and within the method's own byte limit. A method added without the guard fails
-/// here.
+/// through, and within the method's own byte limit. http_request, whose limit is the largest
+/// ingress message, refuses any nat for being one. A method without an argument never reads
+/// it, so within its limit a nat passes, as the cdk lets it. A method added without the guard
+/// fails here.
 #[test]
 fn every_method_of_the_interface_refuses_a_huge_nat() {
     with_installed_dex(|env| {
@@ -667,6 +686,12 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
                 }
                 continue;
             }
+            if method == "http_request" {
+                for answer in by_query.into_iter().chain([by_ingress]) {
+                    assert_eq!(guard_refusal(answer), NAT_OR_INT);
+                }
+                continue;
+            }
             let mut max = MAX_INGRESS_ARG_BYTES;
             for (answer, bytes) in [
                 (by_query, 100_000),
@@ -677,15 +702,24 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
                 let prefix = format!("the argument has {bytes} bytes; this method takes at most ");
                 match reason.strip_prefix(&prefix) {
                     Some(limit) => max = limit.parse().unwrap(),
-                    // Only http_request takes more than an ingress message carries.
-                    None if method == "http_request" && bytes == MAX_INGRESS_ARG_BYTES => {
-                        assert!(is_guard_reason(&reason), "{reason}")
+                    // guardian_pause takes as much as an ingress message carries.
+                    None if method == "guardian_pause" && bytes == MAX_INGRESS_ARG_BYTES => {
+                        assert!(
+                            reason.starts_with(
+                                "the argument does not decode within this method's limits: "
+                            ),
+                            "{reason}"
+                        )
                     }
                     None => panic!("{method}: {reason}"),
                 }
             }
-            let fits = huge_nat(max.min(MAX_INGRESS_ARG_BYTES));
-            let reason = guard_refusal(env.ingress(sender, method, fits));
+            let fits = env.ingress(sender, method, huge_nat(max.min(MAX_INGRESS_ARG_BYTES)));
+            if NO_ARGUMENT.contains(&method) {
+                assert!(fits.is_ok(), "{method}: {fits:?}");
+                continue;
+            }
+            let reason = guard_refusal(fits);
             assert!(
                 reason.starts_with("the argument does not decode within this method's limits: "),
                 "{method}: {reason}"
@@ -714,5 +748,262 @@ fn a_proposal_whose_payload_is_a_huge_nat_is_refused_by_the_validator_guard() {
             );
         }
         assert_eq!(env.config(), config);
+    });
+}
+
+/// get_config and the candid query take no argument, and the cdk never reads theirs, so the
+/// decode guard checks its length alone: an empty argument, without even candid's magic
+/// bytes, gets the answer of candid's empty argument list, by query and by ingress.
+#[test]
+fn a_method_without_an_argument_takes_an_empty_argument() {
+    with_installed_dex(|env| {
+        for method in NO_ARGUMENT {
+            let none = encode_args(()).unwrap();
+            let candid = env
+                .query_bytes(Principal::anonymous(), method, none)
+                .unwrap();
+            let empty = env.query_bytes(Principal::anonymous(), method, Vec::new());
+            assert_eq!(empty.unwrap(), candid, "{method}");
+            let empty = accepted(env, user(1), method, Vec::new());
+            assert_eq!(empty.unwrap(), candid, "{method}");
+        }
+    });
+}
+
+/// What an HTTP gateway sends to http_request: the browser's request and
+/// `certificate_version`, a field the DEX's type does not have.
+#[derive(CandidType)]
+struct GatewayRequest {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: ByteBuf,
+    certificate_version: Option<u16>,
+}
+
+/// A gateway's request for the metrics, `bytes` long: 32 headers and a cookie header that
+/// takes the rest.
+fn browser_request(bytes: usize) -> GatewayRequest {
+    let mut headers: Vec<(String, String)> = (0..32)
+        .map(|n| (format!("x-header-{n:02}"), "v".repeat(64)))
+        .collect();
+    headers.push(("cookie".to_string(), String::new()));
+    let mut request = GatewayRequest {
+        method: "GET".to_string(),
+        url: "/metrics".to_string(),
+        headers,
+        body: ByteBuf::new(),
+        certificate_version: Some(2),
+    };
+    // A cookie of 16 KiB or more takes two bytes more for its length.
+    let cookie = bytes - encode_one(&request).unwrap().len() - 2;
+    assert!(cookie >= 16 * 1024, "{bytes} bytes");
+    request.headers.last_mut().unwrap().1 = "c".repeat(cookie);
+    assert_eq!(encode_one(&request).unwrap().len(), bytes);
+    request
+}
+
+/// A browser with many cookies sends a request far longer than the old limit of 14,586 bytes,
+/// and the gateway forwards it as a query with `certificate_version`. The DEX answers it, up
+/// to the largest ingress message. A nat in it is refused before anything decodes.
+#[test]
+fn http_request_answers_a_browser_request_with_many_cookies() {
+    with_installed_dex(|env| {
+        for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, 2 * 1024 * 1024 - 64] {
+            let arg = encode_one(browser_request(bytes)).unwrap();
+            let answer = env.query_bytes(Principal::anonymous(), "http_request", arg);
+            let reply = answer.unwrap_or_else(|reject| panic!("{bytes} bytes: {reject:?}"));
+            let response: HttpResponse = decode_one(&reply).unwrap();
+            assert_eq!(response.status_code, 200, "{bytes} bytes");
+        }
+        let with_nat = encode_args((browser_request(32 * 1024), Nat::from(0u8))).unwrap();
+        let answer = env.query_bytes(Principal::anonymous(), "http_request", with_nat);
+        assert_eq!(guard_refusal(answer), NAT_OR_INT);
+    });
+}
+
+/// A canister id, 10 bytes, as every ledger's.
+fn canister_id(n: u16) -> Principal {
+    let [high, low] = n.to_be_bytes();
+    Principal::from_slice(&[high, low, 0, 0, 0, 0, 0xD0, 0, 1, 1])
+}
+
+/// Every switch, then `tokens` ledgers the DEX never approved.
+fn guardian_list(tokens: u16) -> Vec<PauseTarget> {
+    let switches = [
+        PauseSwitch::Swaps,
+        PauseSwitch::AddLiquidity,
+        PauseSwitch::RemoveLiquidity,
+        PauseSwitch::Deposits,
+        PauseSwitch::Withdrawals,
+    ]
+    .map(PauseTarget::Switch);
+    let tokens = (0..tokens).map(|n| PauseTarget::Token(canister_id(n)));
+    switches.into_iter().chain(tokens).collect()
+}
+
+fn fits_in_ingress(list: &[PauseTarget]) -> bool {
+    encode_one(list).unwrap().len() <= MAX_INGRESS_ARG_BYTES
+}
+
+/// A guardian may pause as much as one ingress message carries: every switch and the most
+/// ledgers that fit, and the most targets, every one a switch. Both reach the method: it
+/// refuses the first ledger, which the DEX never approved, and pauses every switch. One ledger
+/// more is longer than canister_inspect_message lets through.
+#[test]
+fn guardian_pause_takes_the_longest_list_an_ingress_message_carries() {
+    with_installed_dex(|env| {
+        let mut tokens = 0;
+        while fits_in_ingress(&guardian_list(tokens + 1)) {
+            tokens += 1;
+        }
+        assert_eq!(tokens, 309);
+        let reply = env.try_guardian_pause(guardian(1), guardian_list(tokens));
+        assert_eq!(
+            reply.expect("the longest list with ledgers was refused"),
+            Err(GuardianError::TokenNotApproved {
+                token: canister_id(0)
+            })
+        );
+        let longer = guardian_list(tokens + 1);
+        let bytes = encode_one(&longer).unwrap().len();
+        assert_eq!(
+            inspect_refusal(env.try_guardian_pause(guardian(1), longer)),
+            format!("guardian_pause: the argument has {bytes} bytes; ingress arguments have at most 4096")
+        );
+        assert_eq!(env.config().paused, PauseState::default());
+        let switches = |n: usize| -> Vec<PauseTarget> {
+            guardian_list(0).into_iter().cycle().take(n).collect()
+        };
+        let mut most = 0;
+        while fits_in_ingress(&switches(most + 1)) {
+            most += 1;
+        }
+        assert_eq!(most, 2_019);
+        let reply = env.try_guardian_pause(guardian(1), switches(most));
+        assert_eq!(
+            reply.expect("the most switches were refused"),
+            Ok(PauseState {
+                swaps: true,
+                add_liquidity: true,
+                remove_liquidity: true,
+                deposits: true,
+                withdrawals: true,
+            })
+        );
+    });
+}
+
+/// A one-hop route of `amount_in`.
+fn route_of(amount_in: Nat) -> QuoteArgs {
+    QuoteArgs::ExactInput {
+        token_in: ledger(1),
+        path: vec![PathKey {
+            intermediary_token: ledger(2),
+            fee: 3_000,
+        }],
+        amount_in,
+    }
+}
+
+/// The most instructions a nat as long as a 4 KB method's argument may cost the DEX by
+/// ingress. Candid decodes a nat in time quadratic in its length, before it charges the
+/// decoding quota for it, and the guard and the cdk each decode it: 78,557,921 instructions as
+/// quote_many's amount, which anyone may send as an update, and 81,088,928 after a guardian's
+/// list, on 2026-12-10. The fixed fees of such a message are about 14.3 M cycles.
+const LONG_NAT_4_KB_CAP: u128 = 100_000_000;
+
+/// The most instructions the deepest nesting the skipping quota allows after quote_many's
+/// routes may cost the DEX by ingress: 3,332 options deep, which the guard and the cdk each
+/// skip one level at a time. 34,152,553 instructions on 2026-12-10.
+const DEEPEST_NESTING_CAP: u128 = 45_000_000;
+
+/// `routes`, then a value nested `depth` options deep, built without recursion.
+fn routes_then_nesting(routes: &[QuoteArgs], depth: usize) -> Vec<u8> {
+    let mut arg = encode_args((routes, Nested(1))).unwrap();
+    assert_eq!(arg.split_off(arg.len() - 2), [1, 0]);
+    arg.extend(std::iter::repeat_n(1, depth));
+    arg.push(0);
+    arg
+}
+
+/// The dearest arguments of the 4 KB methods cost the DEX under a cap by ingress: a nat as
+/// long as the argument may be, as quote_many's amount and after a guardian's list, and the
+/// deepest nesting after quote_many's routes. The wasm skips that nesting one level at a time
+/// without a trap, as the cdk's own decode does, up to the skipping quota, and one level more
+/// is refused by that quota.
+#[test]
+fn the_dearest_4_kb_arguments_cost_the_dex_under_a_cap() {
+    with_installed_dex(|env| {
+        let mut costs = Vec::new();
+        let mut measure =
+            |what: &'static str, cap: u128, sender: Principal, method: &str, arg: Vec<u8>| {
+                let bytes = arg.len();
+                let (answer, cycles) = env.ingress_cost(sender, method, arg);
+                let cost = instructions(cycles, method, bytes);
+                println!("4 KB cost: {what} ({bytes} bytes): {cost} instructions");
+                costs.push((what, cost, cap));
+                answer.unwrap_or_else(|reject| panic!("{what}: {reject:?}"))
+            };
+        let anyone = Principal::anonymous();
+        let base = encode_one(vec![route_of(Nat::from(0u8))]).unwrap().len();
+        let arg = encode_one(vec![route_of(nat_of(QUOTE_MANY_MAX_BYTES - base + 1))]).unwrap();
+        assert_eq!(arg.len(), QUOTE_MANY_MAX_BYTES);
+        let reply = measure(
+            "quote_many's amount",
+            LONG_NAT_4_KB_CAP,
+            anyone,
+            "quote_many",
+            arg,
+        );
+        let reply: quote_many::Response = decode_one(&reply).unwrap();
+        assert_eq!(reply, vec![Err(SwapFailure::AmountTooLarge)]);
+
+        let list = vec![PauseTarget::Switch(PauseSwitch::Swaps)];
+        let base = encode_args((&list, Nat::from(0u8))).unwrap().len();
+        let arg = encode_args((&list, nat_of(MAX_INGRESS_ARG_BYTES - base + 1))).unwrap();
+        assert_eq!(arg.len(), MAX_INGRESS_ARG_BYTES);
+        let what = "a nat after a guardian's list";
+        let reply = measure(what, LONG_NAT_4_KB_CAP, guardian(1), "guardian_pause", arg);
+        let reply: Result<PauseState, GuardianError> = decode_one(&reply).unwrap();
+        assert!(reply.unwrap().swaps);
+
+        let routes = vec![route_of(Nat::from(1u8))];
+        let answers = |depth: usize| {
+            let arg = routes_then_nesting(&routes, depth);
+            env.query_bytes(anyone, "quote_many", arg).is_ok()
+        };
+        let (mut deepest, mut refused) = (500, 4_000);
+        assert!(answers(deepest) && !answers(refused));
+        while refused - deepest > 1 {
+            let middle = (deepest + refused) / 2;
+            if answers(middle) {
+                deepest = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        assert_eq!(deepest, 3_332);
+        let reason = guard_refusal(env.query_bytes(
+            anyone,
+            "quote_many",
+            routes_then_nesting(&routes, refused),
+        ));
+        assert!(
+            reason.ends_with("Skipping cost exceeds the limit"),
+            "{reason}"
+        );
+        let arg = routes_then_nesting(&routes, deepest);
+        let what = "the deepest nesting after quote_many's routes";
+        let reply = measure(what, DEEPEST_NESTING_CAP, anyone, "quote_many", arg);
+        let reply: quote_many::Response = decode_one(&reply).unwrap();
+        assert_eq!(reply.len(), 1);
+
+        for (what, cost, cap) in costs {
+            assert!(
+                cost <= cap,
+                "{what} costs {cost} instructions, over the cap of {cap}"
+            );
+        }
     });
 }

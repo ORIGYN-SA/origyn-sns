@@ -9,9 +9,9 @@
 //! The byte cap bounds what the quotas cannot: candid decodes a nat or an int in full, in
 //! time quadratic in its length, before it charges for it. Each cap is twice the largest valid
 //! argument of its class, but two. `guardian_pause` takes what an ingress message carries, so
-//! inspect and the guard refuse at the same length. `http_request` takes what a call carries,
-//! so no request a gateway forwards is too long, and refuses a nat or an int, which no gateway
-//! sends, before it decodes anything.
+//! inspect and the guard refuse at the same length. `http_request` takes the largest ingress
+//! message, so no request a gateway forwards is too long, and refuses a nat or an int, which no
+//! gateway sends, before it decodes anything.
 //!
 //! The skipping quota is the cdk's own, 10,000: the guard skips what the endpoint's decode
 //! skips, extra record fields and extra arguments as candid's subtyping allows them, and
@@ -68,8 +68,9 @@ const EXTRA_FIELD_COST: usize = 6;
 /// What candid charges for each byte of the type table.
 const TYPE_TABLE_COST: usize = 4;
 
-/// The longest argument a call from a canister may carry on the IC: 2 MiB.
-pub const MAX_CALL_ARG_BYTES: usize = 2 * 1024 * 1024;
+/// The largest ingress message an application subnet takes: 2 MiB. A browser's request,
+/// headers and cookies included, is far below it.
+pub const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 
 /// The decode limits of one class of methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,10 +133,10 @@ impl ArgClass {
             Self::Governance => limits_of(2 * 2_016, 7_842),
             // A request whose argument is as long as a user call's limit.
             Self::Consent => limits_of(2 * 986, 3_761),
-            // A browser's request as long as a call carries, most of it one cookie header.
+            // A browser's request as long as an ingress message, most of it one cookie header.
             Self::Http => DecodeLimits {
                 refuses_nat: true,
-                ..limits_of(MAX_CALL_ARG_BYTES, 2_097_683)
+                ..limits_of(MAX_MESSAGE_BYTES, 2_097_683)
             },
         }
     }
