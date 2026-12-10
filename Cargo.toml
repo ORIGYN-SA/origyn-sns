@@ -10,6 +10,7 @@ members = [
   "backend/canisters/gldt_swap/common",
   "backend/canisters/gldt_swap/impl",
   "backend/canisters/swapic_dex/api",
+  "backend/canisters/swapic_dex/check",
   "backend/canisters/swapic_dex/core",
   "backend/canisters/swapic_dex/impl",
   "backend/external_canisters/sns_governance/api",

@@ -71,6 +71,7 @@ icrc_ledger_canister = { path = "../external_canisters/icrc_ledger/api" }
 swapic_dex_api_canister = { path = "../canisters/swapic_dex/api" }
 # The event log checks: hash chain, rebuild and invariants.
 swapic_dex_core = { path = "../canisters/swapic_dex/core" }
+swapic_dex_check = { path = "../canisters/swapic_dex/check" }
 # The certificate check of the event log tip: parse, BLS signature, delegation.
 ic-cbor = "3.2.0"
 ic-certificate-verification = "3.2.0"

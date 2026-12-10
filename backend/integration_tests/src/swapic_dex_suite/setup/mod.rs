@@ -3,6 +3,7 @@
 //! leaves root as the only controller, and an UpgradeSnsControlledCanister proposal in mode
 //! `install` puts the code in.
 
+pub mod check_tool;
 pub mod custody;
 pub mod fake_ledger;
 pub mod governance;

@@ -1,0 +1,25 @@
+[package]
+name = "swapic_dex_check"
+version = "0.1.0"
+description = "Swapic DEX check tool: checks a live DEX against its certified event log, its ledgers and its approved ledger code"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "swapic_dex_check"
+path = "src/main.rs"
+
+[dependencies]
+swapic_dex_api_canister = { path = "../api" }
+swapic_dex_core = { path = "../core" }
+candid = { workspace = true }
+candid_parser = { workspace = true }
+clap = { version = "4.6.0", features = ["derive"] }
+hex = { workspace = true }
+ic-agent = "0.40.1"
+ic-cbor = "3.2.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { version = "1.45.1", features = ["rt-multi-thread", "macros", "time"] }
