@@ -15,7 +15,7 @@ use utils::env::Environment;
 /// its NFT back, a reverse swap its GLDT, less the swap fee. The settlement job tries every
 /// such swap each hour; this is the same attempt, on demand. The swap's user or an authorized
 /// principal may call it, at most once every 10 minutes per swap.
-#[update(guard = "reject_anonymous_caller")]
+#[update(guard = "crate::guards::small_arg", guard = "reject_anonymous_caller")]
 async fn recover_stuck_swap(index: RecoverStuckSwapArgs) -> RecoverStuckSwapResponse {
     let _span = tracing::info_span!("RECOVER_STUCK_SWAP").entered();
     let caller = msg_caller();

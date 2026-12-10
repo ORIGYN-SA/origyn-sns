@@ -14,7 +14,7 @@ use gldt_swap_common::bridge::{
 use ic_cdk::query;
 use utils::env::Environment;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_bridge_status() -> GetBridgeStatusResponse {
     read_state(|s| {
         let bridge = &s.data.bridge;

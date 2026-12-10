@@ -4,7 +4,7 @@ pub use gldt_swap_api_canister::get_bridge_evm_signers::Response as GetBridgeEvm
 use ic_cdk::query;
 
 /// The EIP-55 addresses of the claims and admin keys, once loaded.
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_bridge_evm_signers() -> GetBridgeEvmSignersResponse {
     read_state(|s| GetBridgeEvmSignersResponse {
         claims: s

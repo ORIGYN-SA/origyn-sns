@@ -1,4 +1,5 @@
 use crate::client::gldt_swap::get_active_swaps_by_ids;
+use crate::client::gldt_swap::get_failed_swaps_by_user;
 use crate::client::gldt_swap::swap_nft_for_tokens;
 use crate::client::gldt_swap::swap_tokens_for_nft;
 use crate::client::icrc1::client::balance_of;
@@ -209,14 +210,17 @@ pub fn reverse_swap_not_enough_tokens() {
         canister_id: origyn_nft_test_env.collection_canister_id,
     });
 
-    // NOTE: it works with not enough funds
+    // nothing approved: the fee is refused first, and the swap leaves no record
     let res = swap_tokens_for_nft(pic, owner_1, gldt_swap_canister_id, &nfts_to_buy);
     match res {
         Err(SwapTokensForNftErrors::GeneralError(GeneralError::CallError(msg))) => {
-            assert_eq!(msg, "No token burns succeeded; NFTs not transferred.");
+            assert!(msg.starts_with("The swap fee was not taken"), "{msg}");
         }
         other => panic!("unexpected result: {:?}", other),
     }
+    assert!(
+        get_failed_swaps_by_user(pic, owner_1, gldt_swap_canister_id, &Some(owner_1)).is_empty()
+    );
 
     let nft_1_owner = origyn_nft_test_env.owner_of(&nft_1);
     assert_eq!(
@@ -329,7 +333,7 @@ pub fn reverse_swap_multiple_not_enough_tokens() {
     tick_n_blocks(pic, 20);
     match res {
         Err(SwapTokensForNftErrors::GeneralError(GeneralError::CallError(msg))) => {
-            assert_eq!(msg, "No token burns succeeded; NFTs not transferred.");
+            assert!(msg.starts_with("The swap fee was not taken"), "{msg}");
         }
         other => panic!("unexpected result: {:?}", other),
     }

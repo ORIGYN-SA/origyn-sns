@@ -1284,24 +1284,19 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_canister_is_not_an_attempt() {
+    fn nfts_held_by_other_calls_do_not_block_the_settlement() {
         setup(vec![swap(
             2,
             SwapType::Forward,
             SwapStatus::MintFailed(e()),
         )]);
         let io = FakeIo::new(here());
-        let others: Vec<GuardNft> = (100..100 + crate::guards::MAX_CONCURRENT as u64)
+        // more than the 100 a shared limit used to allow (audit finding A7)
+        let others: Vec<GuardNft> = (100..250u64)
             .map(|id| GuardNft::new(nft(id)).unwrap())
             .collect();
-        assert!(matches!(
-            block_on(settle_one(&io, &Nat::from(2u8), Attempt::Job)),
-            Err(SettleError::AttemptFailed(msg)) if msg.contains("busy")
-        ));
-        assert_eq!(settlement(2).map(|s| s.failures).unwrap_or(0), 0);
-        assert!(io.returned.borrow().is_empty());
-        drop(others);
         assert!(block_on(settle_one(&io, &Nat::from(2u8), Attempt::Job)).is_ok());
+        drop(others);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use ic_cdk::query;
 /// The account's inbound transfers, newest first. `start` skips that many (the number already
 /// shown); `limit` is capped at 100.
 // the full path because `export_candid!` resolves argument types at the crate root
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_bridge_transfers_in_by_account(
     account: icrc_ledger_types::icrc1::account::Account,
     start: Option<u64>,

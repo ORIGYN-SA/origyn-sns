@@ -1,33 +1,57 @@
+use crate::bridge::inbound::{classify_mint, MintResult};
 use crate::bridge::outbound::{classify_burn, send_burn, BurnResult};
-use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft};
+use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft, SwapFeeHeld};
 use crate::jobs::settle_swaps::{refund_swaps, IcSettleIo};
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
 use crate::model::settlement::{burn_call, fix_refund_timestamp};
+use crate::model::swap_transaction::SwapTransaction;
 use crate::state::{icrc3_commit_prepared_transaction, mutate_state, read_state};
 use crate::utils::prepare_transactions;
 use bity_ic_canister_time::SECOND_IN_MS;
-use candid::Principal;
+use bity_ic_icrc3::types::prepare_transaction::PreparedTransaction;
+use candid::{Nat, Principal};
 use futures::future::join_all;
 pub use gldt_swap_api_canister::swap_tokens_for_nft::{
     Args as SwapTokensForNftArgs, Response as SwapTokensForNftResponse, RetryInMilliseconds,
     SwapTokensForNftErrors,
 };
+use gldt_swap_common::bridge::Severity;
 use gldt_swap_common::general_error::GeneralError;
-use gldt_swap_common::gldt::GLDT_SWAP_FEE_ACCOUNT;
+use gldt_swap_common::gldt::{GLDT_SWAP_FEE_ACCOUNT, GLDT_TX_FEE};
+use gldt_swap_common::nft::Nft;
 use gldt_swap_common::swap::{SwapIndex, SwapInfo, SwapStatus, SwapType};
 use ic_cdk::update;
-use icrc_ledger_canister_c2c_client::icrc2_transfer_from;
+use icrc_ledger_canister_c2c_client::{icrc1_transfer, icrc2_transfer_from};
 use icrc_ledger_types::icrc1::account::Account;
+use icrc_ledger_types::icrc1::transfer::{Memo, TransferArg};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromArgs;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use tracing::{error, info};
 use utils::env::Environment;
 
-#[update]
+/// The memo of a reverse swap's fee: `b"GLDT-FE"` and the fee's id, big endian.
+pub const FEE_MEMO_PREFIX: &[u8; 7] = b"GLDT-FE";
+/// The memo of a fee's refund: `b"GLDT-FR"` and the fee's id, big endian.
+pub const FEE_REFUND_MEMO_PREFIX: &[u8; 7] = b"GLDT-FR";
+
+thread_local! {
+    /// The id the next fee takes. It starts again at 0 after an upgrade, when the clock has
+    /// moved on: no two fees share a memo and a `created_at_time`, so the ledger never takes one
+    /// fee for another.
+    static NEXT_FEE_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+#[update(guard = "crate::guards::small_arg")]
 async fn swap_tokens_for_nft(args: SwapTokensForNftArgs) -> SwapTokensForNftResponse {
     swap_tokens_for_nft_impl(args).await
 }
 
+/// The reverse swap. The fee comes first, before any NFT is held or any swap recorded: a
+/// caller who cannot pay it holds nothing and leaves nothing behind (audit findings A7 and
+/// A17). If the swap then stops before any GLDT is burned (an NFT another swap took meanwhile,
+/// or one gldt_swap does not hold), the fee is refunded, less the refund's ledger fee. Once
+/// the burns are sent, the fee is kept, as before.
 pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensForNftResponse {
     let _span = tracing::info_span!("SWAP_TOKENS_FOR_NFT").entered();
 
@@ -58,66 +82,30 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
 
     read_state(|s| s.data.swap_configs.validate_nfts(&args))?;
 
+    // an NFT that is busy now is refused before any fee is taken
+    nfts_free(&args)?;
+
     let batched_nfts = GroupedNftsByCanister::from_nfts(args.clone());
-
-    // An NFT another swap is on, or reserved for an ended swap that is not settled, is not
-    // free: it may be owed to that swap's user. This check and the guards below run with no
-    // await between them, so no other swap can take one of these NFTs after the check. The
-    // guards are taken before the owner check below: an NFT checked first could be taken by
-    // another swap during that check's await, and its transfer here would then fail with the
-    // NFT gone to that swap's user.
-    let in_use = read_state(|s| s.data.swap_system.nfts_in_use());
-    if let Some(nft) = args.iter().find(|nft| in_use.contains(nft)) {
-        return Err(SwapTokensForNftErrors::GeneralError(
-            GeneralError::AlreadyProcessing(format!(
-                "NFT {} of {} is held for another swap",
-                nft.id, nft.canister_id
-            )),
-        ));
-    }
-
-    let _nft_guards: Vec<_> = args
-        .iter()
-        .map(|nft| {
-            GuardNft::new(nft.clone()).map_err(|e| {
-                SwapTokensForNftErrors::GeneralError(GeneralError::AlreadyProcessing(e))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let canister_principal = ic_cdk::api::canister_self();
-    batched_nfts
-        .validate_all_owned_by(canister_principal)
-        .await
-        .into_iter()
-        .find_map(|res| res.err())
-        .map_or(Ok(()), |err| {
-            Err(SwapTokensForNftErrors::GeneralError(
-                GeneralError::UserIsNotNftOwner(err.to_string()),
-            ))
-        })?;
-
-    let swap_fees: HashMap<Principal, candid::Nat> = batched_nfts
+    let swap_fees: HashMap<Principal, Nat> = batched_nfts
         .calculate_fees_amount()
         .map_err(SwapTokensForNftErrors::GeneralError)?;
 
-    // 1. Create swaps
-    let swaps = mutate_state(|s| {
-        s.data.swap_system.create_swaps_batch(
-            SwapType::Reverse,
-            caller,
-            args.clone(),
-            &s.data.swap_configs,
-        )
-    })
-    .map_err(|e| {
-        error!("Failed to create swaps: {:?}", e);
-        SwapTokensForNftErrors::GeneralError(e)
-    })?;
+    let _fee_held = SwapFeeHeld::new();
+    let fees = take_fees(caller, swap_fees).await?;
 
-    let swap_ids: Vec<candid::Nat> = swaps.keys().cloned().collect();
+    // In the step that reads the fee's answer, with no await: the NFTs are held and the swaps
+    // recorded. A trap after the next await then leaves swaps the settlement reports for a
+    // person, not a fee nobody knows of.
+    let (_nft_guards, swaps) = match hold_and_record(caller, &args) {
+        Ok(held) => held,
+        Err(e) => {
+            refund_fees(caller, &fees).await;
+            return Err(e);
+        }
+    };
+    let swap_ids: Vec<SwapIndex> = swaps.keys().cloned().collect();
 
-    let result = burn_transfer_and_reimburse(caller, &swaps, &swap_ids, swap_fees).await;
+    let result = check_and_swap(caller, &batched_nfts, &swaps, &swap_ids, &fees).await;
     // however the steps ended, this call's swaps leave the active swaps
     mutate_state(|s| {
         s.data
@@ -127,117 +115,268 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
     result.map(|()| swap_ids)
 }
 
-/// Steps 2 to 4 of the reverse swap, for the swaps [`swap_tokens_for_nft_impl`] just created.
-/// It finalizes them however this returns.
+/// Refuses `nfts` if one is held by another call, or reserved for an ended swap that is not
+/// settled: it may be owed to that swap's user.
+fn nfts_free(nfts: &HashSet<Nft>) -> Result<(), SwapTokensForNftErrors> {
+    read_state(|s| {
+        let in_use = s.data.swap_system.nfts_in_use();
+        match nfts
+            .iter()
+            .find(|nft| in_use.contains(nft) || s.data.nft_guards.contains(nft))
+        {
+            Some(nft) => Err(SwapTokensForNftErrors::GeneralError(
+                GeneralError::AlreadyProcessing(format!(
+                    "NFT {} of {} is held for another swap",
+                    nft.id, nft.canister_id
+                )),
+            )),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Holds `nfts` and records a swap for each, checking again that they are free: another call
+/// may have taken one while the fee was taken. The check, the guards and the records run with
+/// no await between them, so no other swap takes one of these NFTs after the check.
+fn hold_and_record(
+    caller: Principal,
+    nfts: &HashSet<Nft>,
+) -> Result<(Vec<GuardNft>, HashMap<SwapIndex, SwapInfo>), SwapTokensForNftErrors> {
+    nfts_free(nfts)?;
+    let guards = nfts
+        .iter()
+        .map(|nft| {
+            GuardNft::new(nft.clone()).map_err(|e| {
+                SwapTokensForNftErrors::GeneralError(GeneralError::AlreadyProcessing(e))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let swaps = mutate_state(|s| {
+        s.data.swap_system.create_swaps_batch(
+            SwapType::Reverse,
+            caller,
+            nfts.iter().cloned(),
+            &s.data.swap_configs,
+        )
+    })
+    .map_err(|e| {
+        error!("Failed to create swaps: {:?}", e);
+        SwapTokensForNftErrors::GeneralError(e)
+    })?;
+    Ok((guards, swaps))
+}
+
+/// A fee taken from the caller into the swap fee account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TakenFee {
+    ledger: Principal,
+    amount: Nat,
+    id: u64,
+}
+
+fn next_fee_id() -> u64 {
+    NEXT_FEE_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        id
+    })
+}
+
+fn fee_memo(prefix: &[u8; 7], id: u64) -> Memo {
+    let mut memo = prefix.to_vec();
+    memo.extend_from_slice(&id.to_be_bytes());
+    Memo::from(memo)
+}
+
+/// What a fee's refund sends: the fee less the ledger fee of the refund. `None` when the fee
+/// does not cover that ledger fee.
+fn refund_amount(fee: &Nat) -> Option<Nat> {
+    (*fee > Nat::from(GLDT_TX_FEE)).then(|| fee.clone() - Nat::from(GLDT_TX_FEE))
+}
+
+/// Raises a critical alert, for a fee or a refund whose outcome a person has to settle.
+fn alert(msg: String) {
+    mutate_state(|s| {
+        let now = s.env.now_nanos();
+        s.data.bridge.push_alert(now, Severity::Critical, msg);
+    });
+}
+
+/// Takes the fee of every ledger in `fees` from `caller` into the swap fee account, each with
+/// its own memo and `created_at_time`. A call with no answer is sent again once with the same
+/// arguments: the ledger takes a fee at most once. Returns the fees when every one was taken.
+/// Otherwise refunds those that were, raises an alert for a fee whose outcome is not known,
+/// and returns why: nothing is held and no swap is recorded.
+async fn take_fees(
+    caller: Principal,
+    fees: HashMap<Principal, Nat>,
+) -> Result<Vec<TakenFee>, SwapTokensForNftErrors> {
+    let (here, now) = read_state(|s| (s.env.canister_id(), s.env.now_nanos()));
+    let calls: Vec<(TakenFee, TransferFromArgs)> = fees
+        .into_iter()
+        .map(|(ledger, amount)| {
+            let id = next_fee_id();
+            let args = TransferFromArgs {
+                spender_subaccount: None,
+                from: Account {
+                    owner: caller,
+                    subaccount: None,
+                },
+                to: Account {
+                    owner: here,
+                    subaccount: Some(GLDT_SWAP_FEE_ACCOUNT),
+                },
+                amount: amount.clone(),
+                fee: None,
+                memo: Some(fee_memo(FEE_MEMO_PREFIX, id)),
+                created_at_time: Some(now),
+            };
+            (TakenFee { ledger, amount, id }, args)
+        })
+        .collect();
+    let results = join_all(calls.iter().map(|(fee, args)| take_fee(fee.ledger, args))).await;
+
+    let mut taken = Vec::new();
+    let mut refused = None;
+    let mut unknown = false;
+    for ((fee, _), result) in calls.into_iter().zip(results) {
+        match result {
+            BurnResult::Ok(_) | BurnResult::Duplicate(_) => taken.push(fee),
+            BurnResult::Definite(e) => refused = Some(e),
+            result @ (BurnResult::NoAnswer | BurnResult::TooOld) => {
+                unknown = true;
+                alert(format!(
+                    "whether the swap fee of {} e8s from {caller} on ledger {} was taken is not \
+                     known ({result:?}); look for memo {} in the ledger and refund it by hand \
+                     if it was taken: no swap was made",
+                    fee.amount,
+                    fee.ledger,
+                    alloy_primitives::hex::encode(fee_memo(FEE_MEMO_PREFIX, fee.id).0.as_slice())
+                ));
+            }
+        }
+    }
+    if refused.is_none() && !unknown {
+        return Ok(taken);
+    }
+    refund_fees(caller, &taken).await;
+    let reason = match refused {
+        Some(e) => format!("The swap fee was not taken: {e:?}. Nothing was swapped"),
+        None => "Whether the swap fee was taken is not known; it is reported to be refunded if \
+                 it was. Nothing was swapped"
+            .to_string(),
+    };
+    Err(SwapTokensForNftErrors::GeneralError(
+        GeneralError::CallError(reason),
+    ))
+}
+
+/// Sends one fee, and once more with the same arguments if the first call got no answer.
+async fn take_fee(ledger: Principal, args: &TransferFromArgs) -> BurnResult {
+    let first = classify_burn(icrc2_transfer_from(ledger, args).await.ok(), false);
+    if first != BurnResult::NoAnswer {
+        return first;
+    }
+    classify_burn(icrc2_transfer_from(ledger, args).await.ok(), true)
+}
+
+/// Refunds `fees` to `caller`, each less the refund's ledger fee, with the memo `GLDT-FR` and
+/// the fee's id. A refund with no answer is sent again once with the same arguments; one that
+/// still fails raises a critical alert naming the caller, the amount and the memo.
+async fn refund_fees(caller: Principal, fees: &[TakenFee]) {
+    let now = read_state(|s| s.env.now_nanos());
+    join_all(fees.iter().map(|fee| refund_fee(caller, fee, now))).await;
+}
+
+async fn refund_fee(caller: Principal, fee: &TakenFee, now: u64) {
+    let memo = fee_memo(FEE_REFUND_MEMO_PREFIX, fee.id);
+    let memo_text = alloy_primitives::hex::encode(memo.0.as_slice());
+    let Some(amount) = refund_amount(&fee.amount) else {
+        alert(format!(
+            "the swap fee of {} e8s from {caller} on ledger {} is too small to refund",
+            fee.amount, fee.ledger
+        ));
+        return;
+    };
+    let args = TransferArg {
+        from_subaccount: Some(GLDT_SWAP_FEE_ACCOUNT),
+        to: Account {
+            owner: caller,
+            subaccount: None,
+        },
+        fee: None,
+        created_at_time: Some(now),
+        memo: Some(memo),
+        amount: amount.clone(),
+    };
+    let mut result = classify_mint(icrc1_transfer(fee.ledger, &args).await.ok(), false);
+    if result == MintResult::NoAnswer {
+        result = classify_mint(icrc1_transfer(fee.ledger, &args).await.ok(), true);
+    }
+    match result {
+        MintResult::Ok(_) | MintResult::Duplicate(_) => {
+            info!(%caller, %amount, memo = %memo_text, "swap fee refunded");
+        }
+        result => alert(format!(
+            "the refund of {amount} e8s of swap fee to {caller} on ledger {} (memo {memo_text}) \
+             was not confirmed ({result:?}); check the ledger and refund it by hand if it did \
+             not arrive",
+            fee.ledger
+        )),
+    }
+}
+
+/// Steps 2 to 4 of the reverse swap, for the swaps just recorded, whose fees were taken. An
+/// NFT gldt_swap does not hold, or a swap that cannot be logged, stops the swap with nothing
+/// burned: the swaps are removed and the fees refunded. The NFTs are held during the owner
+/// check: an NFT checked before would be free to another swap during its await.
+async fn check_and_swap(
+    caller: Principal,
+    batched_nfts: &GroupedNftsByCanister,
+    swaps: &HashMap<SwapIndex, SwapInfo>,
+    swap_ids: &[SwapIndex],
+    fees: &[TakenFee],
+) -> Result<(), SwapTokensForNftErrors> {
+    let not_held = batched_nfts
+        .validate_all_owned_by(ic_cdk::api::canister_self())
+        .await
+        .into_iter()
+        .find_map(|res| res.err());
+    let stop = match not_held {
+        Some(err) => Some(SwapTokensForNftErrors::GeneralError(
+            GeneralError::UserIsNotNftOwner(err.to_string()),
+        )),
+        None => None,
+    };
+    let prepared = match stop {
+        Some(stop) => Err(stop),
+        None => prepare_transactions(swaps).map_err(SwapTokensForNftErrors::from),
+    };
+    let prepared_transactions = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // nothing was burned and no NFT moved: the swaps leave no record (audit finding A17)
+            mutate_state(|s| {
+                for swap_id in swap_ids {
+                    s.data.swap_system.remove_swap(swap_id);
+                }
+            });
+            refund_fees(caller, fees).await;
+            return Err(e);
+        }
+    };
+    burn_transfer_and_reimburse(caller, swaps, swap_ids, prepared_transactions).await
+}
+
+/// Steps 2 to 4 of the reverse swap, once the NFTs are known to be held: the burns, the NFT
+/// transfers and the refunds of NFTs not sent.
 async fn burn_transfer_and_reimburse(
     caller: Principal,
     swaps: &HashMap<SwapIndex, SwapInfo>,
     swap_ids: &[SwapIndex],
-    swap_fees: HashMap<Principal, candid::Nat>,
+    prepared_transactions: HashMap<SwapIndex, (SwapTransaction, PreparedTransaction)>,
 ) -> Result<(), SwapTokensForNftErrors> {
-    let prepared_transactions = match prepare_transactions(swaps) {
-        Ok(prepared) => prepared,
-        Err(e) => {
-            // nothing was sent: the swaps end settled, with nothing taken
-            mutate_state(|s| {
-                for swap_id in swap_ids {
-                    s.data.swap_system.update_swaps_status(
-                        swap_id,
-                        SwapStatus::BurnFailed(format!(
-                            "the swap stopped before taking any GLDT: {e:?}"
-                        )),
-                    );
-                }
-            });
-            return Err(e.into());
-        }
-    };
-
-    // 2.0 Transfer fees
-    // NOTE: if something fails further - the fee is not returned
-    let transfer_args: Vec<_> = swap_fees
-        .iter()
-        .map(|(ledger_id, amount)| {
-            (
-                *ledger_id,
-                TransferFromArgs {
-                    spender_subaccount: None,
-                    from: Account {
-                        owner: caller,
-                        subaccount: None,
-                    },
-                    to: Account {
-                        owner: read_state(|s| s.env.canister_id()),
-                        subaccount: Some(GLDT_SWAP_FEE_ACCOUNT),
-                    },
-                    fee: None,
-                    created_at_time: None,
-                    memo: None,
-                    amount: amount.clone(),
-                },
-            )
-        })
-        .collect();
-
-    let transfer_fee_futures = transfer_args
-        .iter()
-        .map(|(ledger_id, arg)| icrc2_transfer_from(*ledger_id, arg))
-        .collect::<Vec<_>>();
-    let transfer_fee_results = futures::future::join_all(transfer_fee_futures).await;
-    ic_cdk::println!("transfer_fee_results: {:?}", transfer_fee_results);
-
-    let mut transfer_fee_success: Vec<SwapIndex> = Vec::new();
-    let mut transfer_fee_failed: Vec<SwapIndex> = Vec::new();
-    let mut transfer_fee_fail_reasons: HashMap<SwapIndex, String> = HashMap::new();
-    for ((ledger_id, _arg), result) in transfer_args.iter().zip(transfer_fee_results.into_iter()) {
-        let swaps_for_ledger: Vec<&SwapInfo> = swaps
-            .values()
-            .filter(|s| s.tokens_amount.ledger_id == *ledger_id)
-            .collect();
-        for swap in swaps_for_ledger {
-            match &result {
-                Ok(icrc_ledger_canister::icrc2_transfer_from::Response::Ok(_amt)) => {
-                    transfer_fee_success.push(swap.index.clone());
-                }
-                Ok(icrc_ledger_canister::icrc2_transfer_from::Response::Err(e)) => {
-                    transfer_fee_failed.push(swap.index.clone());
-                    transfer_fee_fail_reasons.insert(
-                        swap.index.clone(),
-                        format!("Token transfer failed: {:?}", e),
-                    );
-                }
-                Err(call_err) => {
-                    transfer_fee_failed.push(swap.index.clone());
-                    transfer_fee_fail_reasons.insert(
-                        swap.index.clone(),
-                        format!("IC call failed during fee transfer: {:?}", call_err),
-                    );
-                }
-            }
-        }
-    }
-
-    // A swap whose fee was taken stays `Init` until its GLDT is burned: `Burned` says the burn
-    // happened, and a swap that ends `Burned` reserves its NFT.
-    mutate_state(|s| {
-        let sys = &mut s.data.swap_system;
-        for idx in &transfer_fee_failed {
-            let reason = transfer_fee_fail_reasons
-                .get(idx)
-                .cloned()
-                .unwrap_or_else(|| "Unknown burn failure".to_string());
-            sys.update_swaps_status(idx, SwapStatus::BurnFailed(reason));
-        }
-    });
-
-    if transfer_fee_success.is_empty() {
-        return Err(SwapTokensForNftErrors::GeneralError(
-            GeneralError::CallError("No token burns succeeded; NFTs not transferred.".into()),
-        ));
-    }
-
-    // 2.1. Burn the GLDT of each swap whose fee was taken: a swap whose fee failed ended
-    // `BurnFailed`, and GLDT burned for it would never be paid back. One burn per swap, with the
+    // 2.1. Burn the GLDT of each swap. One burn per swap, with the
     // memo `GLDT-BN` and the swap index and a `created_at_time` stored in the step that sends it
     // ([`burn_call`]). A burn with no answer that settles it leaves its swap `Init`, with its
     // NFT not sent, and the settlement sends the same burn again: the ledger burns at most once
@@ -246,7 +385,7 @@ async fn burn_transfer_and_reimburse(
     let calls = mutate_state(|s| {
         let now = s.env.now_nanos();
         let here = s.env.canister_id();
-        transfer_fee_success
+        swap_ids
             .iter()
             .map(|index| {
                 let call = burn_call(&mut s.data.swap_system, index, now, here);
@@ -422,4 +561,47 @@ async fn burn_transfer_and_reimburse(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::settlement::{BURN_MEMO_PREFIX, MINT_MEMO_PREFIX, REFUND_MEMO_PREFIX};
+
+    #[test]
+    fn each_fee_has_its_own_memo_and_its_refund_a_matching_one() {
+        let first = next_fee_id();
+        assert_ne!(first, next_fee_id());
+
+        let fee = fee_memo(FEE_MEMO_PREFIX, 5);
+        assert_eq!(fee.0.as_slice(), b"GLDT-FE\0\0\0\0\0\0\0\x05");
+        let refund = fee_memo(FEE_REFUND_MEMO_PREFIX, 5);
+        assert_eq!(&refund.0[..7], b"GLDT-FR");
+        assert_eq!(&refund.0[7..], &fee.0[7..]);
+        assert_ne!(fee, fee_memo(FEE_MEMO_PREFIX, 6));
+
+        // no other transfer of gldt_swap uses these prefixes
+        for other in [REFUND_MEMO_PREFIX, MINT_MEMO_PREFIX, BURN_MEMO_PREFIX] {
+            assert_ne!(other, FEE_MEMO_PREFIX);
+            assert_ne!(other, FEE_REFUND_MEMO_PREFIX);
+        }
+        assert_ne!(
+            &crate::bridge::inbound::IN_MEMO_PREFIX[..],
+            &FEE_MEMO_PREFIX[..]
+        );
+    }
+
+    #[test]
+    fn a_refund_returns_the_fee_less_the_ledger_fee() {
+        assert_eq!(
+            refund_amount(&Nat::from(100_000_000u64)),
+            Some(Nat::from(90_000_000u64))
+        );
+        assert_eq!(
+            refund_amount(&Nat::from(GLDT_TX_FEE + 1)),
+            Some(Nat::from(1u64))
+        );
+        assert_eq!(refund_amount(&Nat::from(GLDT_TX_FEE)), None);
+        assert_eq!(refund_amount(&Nat::from(0u64)), None);
+    }
 }

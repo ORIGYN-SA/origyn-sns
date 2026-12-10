@@ -7,7 +7,7 @@ pub struct Icrc28TrustedOriginsResponse {
 }
 
 // list every base URL that users will authenticate to your app from
-#[update]
+#[update(guard = "crate::guards::small_arg")]
 fn icrc28_trusted_origins() -> Icrc28TrustedOriginsResponse {
     let trusted_origins = vec![
         String::from("https://gldt.org"),

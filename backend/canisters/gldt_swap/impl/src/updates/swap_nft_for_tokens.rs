@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use tracing::{error, info};
 use utils::env::Environment;
 
-#[update]
+#[update(guard = "crate::guards::small_arg")]
 async fn swap_nft_for_tokens(args: SwapNftForTokensArgs) -> SwapNftForTokensResponse {
     swap_nft_for_tokens_impl(args).await
 }
@@ -259,40 +259,59 @@ pub(crate) async fn forward_swap<P: ForwardPayout>(
 
     let swap_ids: Vec<candid::Nat> = swaps.keys().cloned().collect();
 
-    let result =
-        transfer_issue_and_reimburse(caller, &batched_nfts, &swaps, &swap_ids, payout).await;
+    let mut dropped = Vec::new();
+    let result = transfer_issue_and_reimburse(
+        caller,
+        &batched_nfts,
+        &swaps,
+        &swap_ids,
+        payout,
+        &mut dropped,
+    )
+    .await;
     // however the steps ended, this call's swaps leave the active swaps
     mutate_state(|s| {
         s.data
             .swap_system
             .finalize_call_swaps(&swap_ids, &s.data.nft_guards)
     });
-    Ok((swap_ids, result?))
+    let receipt = result?;
+    Ok((
+        swap_ids
+            .into_iter()
+            .filter(|id| !dropped.contains(id))
+            .collect(),
+        receipt,
+    ))
+}
+
+/// Removes the swaps `ids`, whose NFT never moved: they leave no record, so a caller cannot
+/// grow the failed swaps for free with NFTs it did not approve (audit finding A17).
+fn drop_swaps(ids: &[SwapIndex]) {
+    mutate_state(|s| {
+        for id in ids {
+            s.data.swap_system.remove_swap(id);
+        }
+    });
 }
 
 /// Steps 2 to 4 of the forward swap, for the swaps [`forward_swap`] just created. It finalizes
-/// them however this returns.
+/// them however this returns. The swaps whose NFT the NFT canister refused to move are
+/// removed, and their ids added to `dropped`.
 async fn transfer_issue_and_reimburse<P: ForwardPayout>(
     caller: Principal,
     batched_nfts: &GroupedNftsByCanister,
     swaps: &HashMap<SwapIndex, SwapInfo>,
     swap_ids: &[SwapIndex],
     payout: &mut P,
+    dropped: &mut Vec<SwapIndex>,
 ) -> Result<P::Receipt, P::Error> {
     let prepared_transactions = match prepare_transactions(swaps) {
         Ok(prepared) => prepared,
         Err(e) => {
-            // nothing was sent: the swaps end settled, their NFTs never moved
-            mutate_state(|s| {
-                for swap_id in swap_ids {
-                    s.data.swap_system.update_swaps_status(
-                        swap_id,
-                        SwapStatus::NftTransferFromFailed(format!(
-                            "the swap stopped before the NFT moved: {e:?}"
-                        )),
-                    );
-                }
-            });
+            // nothing was sent and no NFT moved
+            drop_swaps(swap_ids);
+            dropped.extend_from_slice(swap_ids);
             return Err(SwapNftForTokensErrors::from(e).into());
         }
     };
@@ -310,8 +329,13 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
             NftTransferOutcome::Moved => {
                 successful_swap_ids.push(swap.index.clone());
             }
+            // the NFT did not move: the swap leaves no record (audit finding A17)
             NftTransferOutcome::Failed(FromError::Refused(err)) => {
-                failed_swaps.insert(swap.index.clone(), format!("Transfer error: {:?}", err));
+                info!(
+                    "swap {}: NFT {} of {} not moved: {err:?}",
+                    swap.index, swap.nft.id, swap.nft.canister_id
+                );
+                dropped.push(swap.index.clone());
             }
             // the NFT may have moved: the swap stays `Init`, which reserves the NFT, and the
             // settlement asks the NFT canister who holds it (audit finding A2)
@@ -330,6 +354,7 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
         }
     }
 
+    drop_swaps(dropped);
     mutate_state(|s| {
         let swap_system = &mut s.data.swap_system;
 

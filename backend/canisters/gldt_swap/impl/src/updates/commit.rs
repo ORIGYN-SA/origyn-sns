@@ -1,4 +1,4 @@
 use ic_cdk::update;
 
-#[update]
+#[update(guard = "crate::guards::small_arg")]
 async fn commit() {}

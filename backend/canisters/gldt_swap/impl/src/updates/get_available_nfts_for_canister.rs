@@ -5,7 +5,7 @@ use ic_cdk::update;
 
 use crate::state::read_state;
 
-#[update]
+#[update(guard = "crate::guards::small_arg")]
 async fn get_available_nfts_for_canister(
     arg: GetAvailableNftsForCanisterArgs,
 ) -> GetAvailableNftsForCanisterResponse {

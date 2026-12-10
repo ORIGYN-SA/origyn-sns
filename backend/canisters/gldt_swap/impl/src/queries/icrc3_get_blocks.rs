@@ -5,7 +5,7 @@ pub use gldt_swap_api_canister::queries::icrc3_get_blocks::{
 use ic_cdk::query;
 pub use icrc_ledger_types::icrc3::blocks::GetBlocksResult;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 fn icrc3_get_blocks(args: GetBlocksArg) -> GetBlocksResult {
     icrc3_get_blocks_impl(args)
 }

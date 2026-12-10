@@ -8,6 +8,7 @@ use std::time::Duration;
 use tracing::{error, info};
 use utils::env::Environment;
 
+use crate::guards::swap_fees_held;
 use crate::state::read_state;
 
 pub fn start_job() {
@@ -69,6 +70,13 @@ async fn transfer_fees_job_impl() {
             let ledger_id = *ledger_canister;
             futures.push(async move {
                 match icrc1_balance_of(ledger_id, from_account).await {
+                    // a reverse swap may refund a fee it took: it must find it in the account
+                    Ok(_) if name == "SWAP_FEE_ACCOUNT" && swap_fees_held() => {
+                        info!(
+                            "{} :: a swap may refund a fee from it, skipping ledger {}",
+                            name, ledger_id
+                        );
+                    }
                     Ok(balance) if balance > 10_000_000_000_u64 => {
                         match transfer_to_buyback_and_burn(
                             ledger_id,

@@ -59,7 +59,8 @@ impl SwapConfigs {
             .iter()
             .any(|nft| !nft_canisters.contains(&nft.canister_id))
         {
-            error!("Invalid NFT canisters provided: {:?}", args);
+            // not the NFTs themselves: a caller chooses them, and the log keeps what it is given
+            error!(nfts = args.len(), "NFTs of an unknown canister");
 
             return Err(GeneralError::InvalidNftCanister(format!(
                 "You may not specify an unknown GLD NFT canister. \

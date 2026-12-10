@@ -4,7 +4,7 @@ pub use gldt_swap_api_canister::icrc3_get_properties::{
 };
 use ic_cdk::query;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn icrc3_get_properties(_: GetArchivePropsArg) -> GetArchivePropsResponse {
     icrc3_get_properties_impl()
 }

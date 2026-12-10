@@ -3,16 +3,15 @@ use crate::state::read_state;
 use candid::Principal;
 use gldt_swap_common::bridge::{BridgeError, EvmChain};
 use gldt_swap_common::nft::Nft;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use utils::env::Environment;
 
-// TODO: think on the limit, how much NFTs are issued now? + how much can be issued in the future?
-pub(crate) const MAX_CONCURRENT: usize = 100;
-
-/// Guards a block from executing twice when called by the same user and from being
-/// executed [MAX_CONCURRENT] or more times in parallel.
+/// Keeps two calls from working on the same NFT at once. There is no limit on how many NFTs
+/// are held at once: a shared limit let one caller block every swap and the settlement with
+/// made-up NFT ids (audit finding A7). A reverse swap takes its fee before it holds an NFT,
+/// and a forward swap holds only NFTs its caller owns.
 #[must_use]
 pub struct GuardNft {
     nft: Nft,
@@ -20,16 +19,11 @@ pub struct GuardNft {
 }
 
 impl GuardNft {
-    /// Attempts to create a new guard for the current block. Fails if there is
-    /// already a pending request for the specified [nft] or if there
-    /// are at least [MAX_CONCURRENT] pending requests.
+    /// Fails while another call holds `nft`.
     pub fn new(nft: Nft) -> Result<Self, String> {
         mutate_state(|s| {
             if s.data.nft_guards.contains(&nft) {
                 return Err("Error: Duplicate request".to_string());
-            }
-            if s.data.nft_guards.len() >= MAX_CONCURRENT {
-                return Err("Service is too busy, try again shortly".to_string());
             }
             s.data.nft_guards.insert(nft.clone());
             Ok(Self {
@@ -67,6 +61,37 @@ pub fn caller_is_sns_governance() -> Result<(), String> {
     read_state(|s| crate::bridge::sns::check_caller(&s.data.bridge, s.env.caller()))
 }
 
+/// The largest argument, in bytes, a method takes from a caller that is not authorized or the
+/// bridge's SNS governance. A swap of 100 NFTs takes about 1.5 KB. Candid reads a `nat` in
+/// time that grows with the square of its length: a 4 KB number costs about 0.2B cycles to
+/// read, a 100 KB one about 100B (audit finding A4).
+pub const MAX_ARG_BYTES: usize = 4 * 1024;
+
+/// Whether an argument of `size` bytes is allowed, from a caller that is `privileged` or not.
+fn arg_fits(size: usize, privileged: bool) -> bool {
+    size <= MAX_ARG_BYTES || privileged
+}
+
+/// Whether this message's argument is allowed from its caller. Reads only the argument's size.
+pub fn arg_allowed() -> bool {
+    arg_fits(ic0::msg_arg_data_size(), false)
+        || read_state(|s| {
+            s.is_caller_authorized()
+                || crate::bridge::sns::check_caller(&s.data.bridge, s.env.caller()).is_ok()
+        })
+}
+
+/// The guard of every method a caller may use without being authorized: it runs before the
+/// argument is read. A query answered by one node is left alone: only replicated execution
+/// is charged to the canister. `inspect_message` refuses the same messages sent by users.
+pub fn small_arg() -> Result<(), String> {
+    if !ic_cdk::api::in_replicated_execution() || arg_allowed() {
+        Ok(())
+    } else {
+        Err(format!("The argument is larger than {MAX_ARG_BYTES} bytes"))
+    }
+}
+
 pub fn reject_anonymous_caller() -> Result<(), String> {
     if ic_cdk::api::msg_caller() == Principal::anonymous() {
         return Err("You may not use an anonymous principal".to_string());
@@ -79,7 +104,10 @@ pub fn reject_anonymous_caller() -> Result<(), String> {
 // They live on the heap only: every call and job they guard has ended before an upgrade,
 // because an upgrade first stops the canister, which waits for every open call.
 
-/// At most this many bridge calls run at once.
+/// At most this many bridge calls run at once. Unlike [GuardNft], this limit stays: without it,
+/// a flood of `bridge_to_evm` calls from many callers could take every slot the canister has
+/// for calls to the ledger, and swaps, settlements and mints would fail with it.
+/// Filling it needs 100 calls running at once, sent again as each ends.
 const MAX_CONCURRENT_BRIDGE_CALLS: usize = 100;
 
 /// A job guard older than this no longer blocks a new run of the same job.
@@ -89,6 +117,36 @@ thread_local! {
     static BRIDGE_CALLERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
     static JOB_GUARDS: RefCell<BTreeMap<Job, u64>> = const { RefCell::new(BTreeMap::new()) };
     static OUTBOUND_IN_FLIGHT: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
+    static SWAP_FEES_HELD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Marks a reverse swap whose fee may have to be refunded: from before the fee is asked for
+/// until the swap no longer needs a refund. Released on drop, also when the call traps after
+/// an await. While one is held, the fee job leaves the swap fee account alone, so a refund
+/// always finds its fee there.
+#[must_use]
+pub struct SwapFeeHeld {
+    _marker: PhantomData<SwapFeeHeld>,
+}
+
+impl SwapFeeHeld {
+    pub fn new() -> Self {
+        SWAP_FEES_HELD.with(|held| held.set(held.get() + 1));
+        Self {
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl Drop for SwapFeeHeld {
+    fn drop(&mut self) {
+        SWAP_FEES_HELD.with(|held| held.set(held.get().saturating_sub(1)));
+    }
+}
+
+/// Whether a reverse swap holds a fee it may refund.
+pub fn swap_fees_held() -> bool {
+    SWAP_FEES_HELD.with(|held| held.get() > 0)
 }
 
 /// Whether a `bridge_to_evm` call is running: its burn may be in flight.
@@ -251,6 +309,28 @@ mod tests {
         drop(guard);
         assert!(BridgeCallerGuard::new(alice).is_ok());
         drop(bob_guard);
+    }
+
+    #[test]
+    fn an_argument_over_the_limit_is_allowed_only_from_a_privileged_caller() {
+        assert!(arg_fits(0, false));
+        assert!(arg_fits(MAX_ARG_BYTES, false));
+        assert!(!arg_fits(MAX_ARG_BYTES + 1, false));
+        assert!(!arg_fits(2 * 1024 * 1024, false));
+        assert!(arg_fits(MAX_ARG_BYTES + 1, true));
+        assert_eq!(MAX_ARG_BYTES, 4096);
+    }
+
+    #[test]
+    fn swap_fee_held_counts_every_holder() {
+        assert!(!swap_fees_held());
+        let first = SwapFeeHeld::new();
+        let second = SwapFeeHeld::new();
+        assert!(swap_fees_held());
+        drop(first);
+        assert!(swap_fees_held());
+        drop(second);
+        assert!(!swap_fees_held());
     }
 
     #[test]
