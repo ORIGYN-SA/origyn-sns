@@ -1,8 +1,9 @@
 //! The check tool on a live DEX, through PocketIC's HTTP gateway and the tool's real ic-agent
-//! source, run the way its binary runs: verify, solvency and ledgers pass after a session and
-//! an upgrade; solvency holds on both bounds of an open withdrawal and is exact once it
-//! settles; and ledgers flags a ledger whose code or controllers changed until a person
-//! reviews exactly that pair, and a ledger with no code.
+//! source, run the way its binary runs: verify, solvency and ledgers pass after a session of
+//! custody, pools, a position's whole life and swaps of every length, and an upgrade;
+//! solvency holds on both bounds of an open withdrawal and is exact once it settles; and
+//! ledgers flags a ledger whose code or controllers changed until a person reviews exactly
+//! that pair, and a ledger with no code.
 
 use bity_ic_types::BuildVersion;
 use candid::{encode_one, Nat};
@@ -12,10 +13,14 @@ use swapic_dex_api_canister::{PauseSwitch, PauseTarget, SafetyAction};
 
 use crate::swapic_dex_suite::setup::check_tool::{init_text, module_hash, with_custom_section};
 use crate::swapic_dex_suite::setup::custody::{
-    alice, bob, sub, user, with_custody, CustodyEnv, FAKE_FEE,
+    alice, bob, sub, user, with_custody, CustodyEnv, Token, FAKE_FEE,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::{self, Method};
 use crate::swapic_dex_suite::setup::governance::{assert_executed, set_token_paused};
+use crate::swapic_dex_suite::setup::trading::{
+    add_args, amounts, collect_args, exact_input, exact_output, from_dex, from_wallet, open_args,
+    raw, remove_args, swap_args, to_dex, to_wallet, FEE_LOW, FEE_MEDIUM,
+};
 use crate::swapic_dex_suite::setup::{guardian, init_args, upgrade_args, wasm_hash};
 
 /// What every line of a run on PocketIC says about its certificates.
@@ -29,6 +34,67 @@ fn line_of(stdout: &str, ledger: candid::Principal) -> String {
         .find(|line| line.contains(&name))
         .unwrap_or_else(|| panic!("no line for {ledger} in:\n{stdout}"))
         .to_string()
+}
+
+/// A pool created, and a position in it opened from a DEX balance, added to from a wallet,
+/// paid fees by swaps through the pool, its fees collected to the wallet and half its
+/// liquidity removed to the DEX balance. It is the pool's only liquidity, so it earns every
+/// fee.
+fn a_position_through_its_life(c: &CustodyEnv) {
+    let pool = c.create_pool(c.icrc, c.fake, FEE_LOW);
+    let owner = sub(user(3), 1);
+    for token in [pool.token0, pool.token1] {
+        c.deposit_ok(token, owner, 100_000_000);
+    }
+    let desired = amounts(100_000_000, 100_000_000);
+    let args = open_args(&pool, (-600, 1_200), desired, from_dex(owner));
+    let opened = c.open_position(owner.owner, &args);
+    let id = opened.expect("the open failed").position_id;
+    for token in [pool.token0, pool.token1] {
+        c.ready_to_deposit(token, owner, 50_000_000);
+    }
+    let args = add_args(id, amounts(50_000_000, 50_000_000), from_wallet(owner));
+    let added = c.add_liquidity(owner.owner, &args).expect("the add failed");
+    c.move_price(&pool, pool.token0, 30_000_000);
+    c.move_price(&pool, pool.token1, 30_000_000);
+    let collected = c.collect_fees(owner.owner, &collect_args(id, to_wallet(owner)));
+    let collected = collected.expect("the collection failed");
+    assert!(raw(&collected.fees0) > 0 && raw(&collected.fees1) > 0);
+    let half = raw(&added.liquidity) / 2;
+    let removed = c.remove_liquidity(owner.owner, &remove_args(id, Some(half), to_dex(owner)));
+    assert!(!removed.expect("the removal failed").closed);
+}
+
+/// Swaps of one to four hops along `tokens`, exact input and exact output, paid from alice's
+/// wallet to her wallet and from her DEX balance to her DEX balance.
+fn swaps_of_every_length(c: &CustodyEnv, tokens: &[Token; 5]) {
+    let (payer, first) = (alice(), tokens[0]);
+    c.deposit_ok(first, payer, 100_000_000);
+    for hops in 1..=4 {
+        let with_fee = |token: &Token| (*token, FEE_MEDIUM);
+        let outputs: Vec<(Token, u32)> = tokens[1..=hops].iter().map(with_fee).collect();
+        let inputs: Vec<(Token, u32)> = tokens[..hops].iter().map(with_fee).collect();
+        for wallet in [false, true] {
+            let (from, to) = match wallet {
+                true => (from_wallet(payer), to_wallet(payer)),
+                false => (from_dex(payer), to_dex(payer)),
+            };
+            let routes = [
+                (exact_input(first, &outputs, 1_000_000, 1), 1_000_000),
+                (
+                    exact_output(tokens[hops], &inputs, 400_000, 2_000_000),
+                    2_000_000,
+                ),
+            ];
+            for (route, paid) in routes {
+                if wallet {
+                    c.ready_to_deposit(first, payer, paid);
+                }
+                let ok = c.swap(payer.owner, &swap_args(route, from.clone(), to.clone()));
+                assert_eq!(ok.expect("the swap failed").hops.len(), hops);
+            }
+        }
+    }
 }
 
 #[test]
@@ -54,6 +120,20 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
             },
             set_token_paused(c.fake.ledger, false),
         ]));
+        // Five tokens in a row of pools, each with a provider's position over the whole
+        // range.
+        let tokens = [
+            c.icrc,
+            c.fake,
+            c.fake_other,
+            c.add_fake(FAKE_FEE),
+            c.add_fake(FAKE_FEE),
+        ];
+        for pair in tokens.windows(2) {
+            c.liquid_pool(pair[0], pair[1], FEE_MEDIUM);
+        }
+        a_position_through_its_life(c);
+        swaps_of_every_length(c, &tokens);
         // An upgrade changes the version in the config: the install argument still matches
         // the install event.
         let version = BuildVersion::new(0, 2, 0);
@@ -93,7 +173,7 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
         assert!(verify.stdout.contains(", 0 divergences\n"));
         assert!(verify.stdout.contains("invariants: none broken\n"));
         assert!(verify.stdout.contains(
-            "compared with the live queries, each answered by one node and not certified: the config, 3 tokens"
+            "compared with the live queries, each answered by one node and not certified: the config, 5 tokens, 5 pools, 10 ticks, 5 positions, the balances of "
         ));
         assert!(verify.stdout.contains(": 0 differences\n"));
         assert!(verify
@@ -105,13 +185,13 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
         assert!(verify.stdout.ends_with("result: ok\n"));
 
         assert_eq!(solvency.code, 0, "{}{}", solvency.stdout, solvency.stderr);
-        for token in [c.icrc, c.fake, c.fake_other] {
+        for token in tokens {
             let line = line_of(&solvency.stdout, token.ledger);
             assert!(line.ends_with(": exact"), "{line}");
         }
 
         assert_eq!(ledgers.code, 0, "{}{}", ledgers.stdout, ledgers.stderr);
-        for token in [c.icrc, c.fake, c.fake_other] {
+        for token in tokens {
             let line = line_of(&ledgers.stdout, token.ledger);
             assert!(line.ends_with(": unchanged"), "{line}");
         }
@@ -120,6 +200,9 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
         let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
         assert_eq!(value["passed"], true);
         assert_eq!(value["result"]["differences"], serde_json::json!([]));
+        let compared = &value["result"]["compared"];
+        let counts = ["tokens", "pools", "ticks", "positions"].map(|name| compared[name].clone());
+        assert_eq!(counts, [5, 5, 10, 5].map(serde_json::Value::from));
         assert!(value["result"]["root_key"]
             .as_str()
             .unwrap()

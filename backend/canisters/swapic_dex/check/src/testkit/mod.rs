@@ -10,10 +10,14 @@ use std::str::FromStr;
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister as api;
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
+use swapic_dex_api_canister::get_pools::GetPoolsArgs;
+use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::get_ticks::GetTicksArgs;
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
-use swapic_dex_api_canister::{ConfigView, GetEventBytesResult, TickView, TokenView, TransferView};
+use swapic_dex_api_canister::{
+    ConfigView, GetEventBytesResult, PoolView, PositionView, TickView, TokenView, TransferView,
+};
 use swapic_dex_core::events::{
     self, DepositReceipt, Event, EventKind, PauseBy, Source as PaidFrom,
 };
@@ -23,11 +27,20 @@ use swapic_dex_core::journal::{
     TransferState, WithdrawalAmounts,
 };
 use swapic_dex_core::math::constants::Q96;
-use swapic_dex_core::ops::{self, Commit, CreatePoolArgs, LiquidityAmounts, OpenPositionArgs};
+use swapic_dex_core::math::liquidity_amounts::get_amounts_for_liquidity;
+use swapic_dex_core::math::safe_cast::to_u160;
+use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
+use swapic_dex_core::ops::{
+    self, Commit, CreatePoolArgs, Destination, LiquidityAmounts, OpenPositionArgs,
+    RemoveLiquidityArgs,
+};
+use swapic_dex_core::position::{update as update_position, PositionError};
 use swapic_dex_core::store::{apply, MemStore, Overlay, Store, StoreScan};
+use swapic_dex_core::tick::{fee_growth_inside, max_liquidity_per_tick, FeeGrowth};
 use swapic_dex_core::types::{
     Account, BuildVersion, Config, EventId, Fee, FeeTier, LedgerKind, Limits, PauseState, PoolId,
-    PoolKey, TickSpacing, TokenId, TokenInfo, TokenPauseBy, TransferId,
+    PoolKey, PoolState, PositionId, PositionState, TickSpacing, TokenId, TokenInfo, TokenPauseBy,
+    TransferId,
 };
 
 use crate::agent::SNS_W;
@@ -414,6 +427,24 @@ impl FakeDex {
         });
     }
 
+    /// Removes all the liquidity of `position` to its owner's DEX balance, which closes it.
+    pub fn close_position(&mut self, position: PositionId) {
+        let owner = self.live.position(position).unwrap().owner;
+        self.commit(owner.owner, |ov, commit| {
+            let args = RemoveLiquidityArgs {
+                caller: owner.owner,
+                position,
+                liquidity: None,
+                amount0_min: 0,
+                amount1_min: 0,
+                to: Destination::DexBalance(owner),
+                deadline: None,
+            };
+            let removed = ops::remove_liquidity(ov, &args, commit).unwrap();
+            EventKind::LiquidityRemoved(Box::new(removed))
+        });
+    }
+
     /// A guardian pauses swaps, or the SNS lifts the pause.
     pub fn pause_swaps(&mut self, paused: bool) {
         let (caller, by) = if paused {
@@ -487,6 +518,9 @@ type Edit<T> = Option<Box<dyn Fn(&mut T)>>;
 /// Changes a page of `get_transfers`, knowing what it was asked.
 type TransfersEdit = Option<Box<dyn Fn(&GetTransfersArgs, &mut Vec<TransferView>)>>;
 
+/// Changes a page of `get_positions`, knowing what it was asked.
+type PositionsEdit = Option<Box<dyn Fn(&GetPositionsArgs, &mut Vec<PositionView>)>>;
+
 /// Faults planted in the answers.
 #[derive(Default)]
 pub struct Edits {
@@ -494,6 +528,10 @@ pub struct Edits {
     pub config: Edit<ConfigView>,
     pub tokens: Edit<Vec<TokenView>>,
     pub ticks: Edit<Vec<TickView>>,
+    pub pool: Edit<Option<PoolView>>,
+    pub pools: Edit<Vec<PoolView>>,
+    pub position: Edit<Option<PositionView>>,
+    pub positions: PositionsEdit,
     pub balances: Edit<Vec<BalanceView>>,
     pub transfer: Edit<Option<TransferView>>,
     pub transfers: TransfersEdit,
@@ -615,6 +653,94 @@ fn token_view(store: &MemStore, id: TokenId, info: TokenInfo) -> TokenView {
         ledger_module_hash: info.ledger_module_hash.map(|hash| hash.to_vec()),
         ledger_controllers: info.ledger_controllers,
     }
+}
+
+/// The wire key of a pool, as the DEX shows it.
+fn wire_pool_key(store: &MemStore, pool: &PoolState) -> Option<api::PoolKey> {
+    Some(api::PoolKey {
+        token0: store.token(pool.token0)?.ledger,
+        token1: store.token(pool.token1)?.ledger,
+        fee: pool.fee.pips(),
+    })
+}
+
+/// The stored pool a wire key names, as `get_pool` and `get_ticks` find it.
+fn pool_by_wire_key(store: &MemStore, key: &api::PoolKey) -> Option<PoolId> {
+    let token0 = store.token_by_ledger(&key.token0)?;
+    let token1 = store.token_by_ledger(&key.token1)?;
+    let fee = Fee::new(key.fee).ok()?;
+    store.pool_by_key(&PoolKey {
+        token0,
+        token1,
+        fee,
+    })
+}
+
+/// A pool as the canister's views show it; `None` when a token row it names is missing.
+fn pool_view(store: &MemStore, id: PoolId, pool: &PoolState) -> Option<PoolView> {
+    let spacing = pool.tick_spacing.get();
+    Some(PoolView {
+        pool_id: id.0,
+        pool: wire_pool_key(store, pool)?,
+        tick_spacing: spacing,
+        sqrt_price_x96: nat_u256(pool.sqrt_price_x96),
+        tick: pool.tick,
+        liquidity: Nat::from(pool.liquidity),
+        fee_growth_global0_x128: nat_u256(pool.fee_growth_global0_x128),
+        fee_growth_global1_x128: nat_u256(pool.fee_growth_global1_x128),
+        reserve0: Nat::from(pool.reserve0),
+        reserve1: Nat::from(pool.reserve1),
+        max_liquidity_per_tick: Nat::from(max_liquidity_per_tick(spacing).ok()?),
+        created_event: pool.created_event.0,
+    })
+}
+
+/// A position as the canister's views show it, its fees and amounts computed now.
+fn position_view(
+    store: &MemStore,
+    id: PositionId,
+    position: &PositionState,
+) -> Option<PositionView> {
+    let pool = store.pool(position.pool)?;
+    let (lower, upper) = (position.tick_lower, position.tick_upper);
+    let global = FeeGrowth {
+        token0: pool.fee_growth_global0_x128,
+        token1: pool.fee_growth_global1_x128,
+    };
+    let inside = fee_growth_inside(
+        store.tick(position.pool, lower).as_ref(),
+        store.tick(position.pool, upper).as_ref(),
+        lower,
+        upper,
+        pool.tick,
+        global,
+    );
+    let owed = match update_position(position, 0, inside) {
+        Ok((updated, _)) => updated,
+        Err(PositionError::EmptyPosition) => *position,
+        Err(_) => return None,
+    };
+    let (amount0, amount1) = get_amounts_for_liquidity(
+        to_u160(pool.sqrt_price_x96).ok()?,
+        get_sqrt_price_at_tick(lower).ok()?,
+        get_sqrt_price_at_tick(upper).ok()?,
+        position.liquidity,
+    )
+    .ok()?;
+    Some(PositionView {
+        position_id: id.0,
+        owner: wire_account(&position.owner),
+        pool: wire_pool_key(store, &pool)?,
+        tick_lower: lower,
+        tick_upper: upper,
+        liquidity: Nat::from(position.liquidity),
+        fee_growth_inside0_last_x128: nat_u256(position.fee_growth_inside0_last_x128),
+        fee_growth_inside1_last_x128: nat_u256(position.fee_growth_inside1_last_x128),
+        tokens_owed0: Nat::from(owed.tokens_owed0),
+        tokens_owed1: Nat::from(owed.tokens_owed1),
+        amount0: nat_u256(amount0),
+        amount1: nat_u256(amount1),
+    })
 }
 
 fn transfer_view(store: &MemStore, record: &TransferRecord) -> TransferView {
@@ -793,17 +919,7 @@ impl Source for FakeSource {
         let limit = self.page_limit(args.limit);
         let dex = self.dex.borrow();
         let store = &dex.live;
-        let key = store
-            .token_by_ledger(&args.pool.token0)
-            .zip(store.token_by_ledger(&args.pool.token1))
-            .zip(Fee::new(args.pool.fee).ok());
-        let pool = key.and_then(|((token0, token1), fee)| {
-            store.pool_by_key(&PoolKey {
-                token0,
-                token1,
-                fee,
-            })
-        });
+        let pool = pool_by_wire_key(store, &args.pool);
         let mut page: Vec<TickView> = store
             .scan_ticks()
             .into_iter()
@@ -821,6 +937,74 @@ impl Source for FakeSource {
             .collect();
         if let Some(edit) = &self.edits.borrow().ticks {
             edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    async fn pool(&self, key: api::PoolKey) -> Result<Option<PoolView>, SourceError> {
+        self.enter("get_pool", dex_id())?;
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let mut view =
+            pool_by_wire_key(store, &key).and_then(|id| pool_view(store, id, &store.pool(id)?));
+        if let Some(edit) = &self.edits.borrow().pool {
+            edit(&mut view);
+        }
+        Ok(view)
+    }
+
+    async fn pools(&self, args: GetPoolsArgs) -> Result<Vec<PoolView>, SourceError> {
+        self.enter("get_pools", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let mut page: Vec<PoolView> = store
+            .scan_pools()
+            .into_iter()
+            .filter(|(id, _)| args.start_after.is_none_or(|after| id.0 > after))
+            .take(limit)
+            .filter_map(|(id, pool)| pool_view(store, id, &pool))
+            .collect();
+        if let Some(edit) = &self.edits.borrow().pools {
+            edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    async fn position(&self, id: u64) -> Result<Option<PositionView>, SourceError> {
+        self.enter("get_position", dex_id())?;
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let id = PositionId(id);
+        let mut view = store
+            .position(id)
+            .and_then(|position| position_view(store, id, &position));
+        if let Some(edit) = &self.edits.borrow().position {
+            edit(&mut view);
+        }
+        Ok(view)
+    }
+
+    async fn positions(&self, args: GetPositionsArgs) -> Result<Vec<PositionView>, SourceError> {
+        self.enter("get_positions", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let Ok(owner) = Account::from_wire(args.owner.owner, args.owner.subaccount.as_deref())
+        else {
+            return Ok(Vec::new());
+        };
+        let mut page: Vec<PositionView> = store
+            .scan_position_index()
+            .into_iter()
+            .filter(|(account, id)| {
+                *account == owner && args.start_after.is_none_or(|after| id.0 > after)
+            })
+            .take(limit)
+            .filter_map(|(_, id)| position_view(store, id, &store.position(id)?))
+            .collect();
+        if let Some(edit) = &self.edits.borrow().positions {
+            edit(&args, &mut page);
         }
         Ok(page)
     }

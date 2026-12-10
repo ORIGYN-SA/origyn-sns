@@ -4,13 +4,19 @@
 
 use candid::Principal;
 use swapic_dex_api_canister::{
-    ConfigView, LedgerKind as WireLedgerKind, OpenTransferStatus, TickView,
-    TokenPauseBy as WirePauseBy, TokenView, TransferKind as WireTransferKind, TransferOwner,
-    TransferPurpose, TransferView,
+    ConfigView, LedgerKind as WireLedgerKind, OpenTransferStatus, PoolKey, PoolView, PositionView,
+    TickView, TokenPauseBy as WirePauseBy, TokenView, TransferKind as WireTransferKind,
+    TransferOwner, TransferPurpose, TransferView,
 };
 use swapic_dex_core::journal::{Owner, Purpose, TransferKind, TransferRecord, TransferState};
+use swapic_dex_core::math::liquidity_amounts::get_amounts_for_liquidity;
+use swapic_dex_core::math::safe_cast::to_u160;
+use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
+use swapic_dex_core::position::{update as update_position, PositionError};
+use swapic_dex_core::tick::{fee_growth_inside, max_liquidity_per_tick, FeeGrowth};
 use swapic_dex_core::types::{
-    Config, IdCounters, LedgerKind, Limits, PauseState, TickInfo, TokenInfo, TokenPauseBy,
+    Config, IdCounters, LedgerKind, Limits, PauseState, PoolId, PoolState, PositionId,
+    PositionState, TickInfo, TokenInfo, TokenPauseBy,
 };
 
 use crate::render;
@@ -301,6 +307,143 @@ pub fn tick_live(view: &TickView) -> Fields {
             "fee_growth_outside1_x128",
             render::nat(&view.fee_growth_outside1_x128),
         ),
+    ]
+}
+
+/// A pool key as text: its two ledgers and its fee in pips.
+pub fn pool_key(key: &PoolKey) -> String {
+    format!("{} {} {}", key.token0, key.token1, key.fee)
+}
+
+/// The fields `get_pool` and `get_pools` must show for pool `id`, whose tokens' ledgers make
+/// `key`; `None` when the DEX shows no view of it, as for a tick spacing without a
+/// liquidity cap, which the engine never allows.
+pub fn pool_rebuilt(id: PoolId, pool: &PoolState, key: &PoolKey) -> Option<Fields> {
+    let spacing = pool.tick_spacing.get();
+    let max_liquidity = max_liquidity_per_tick(spacing).ok()?;
+    Some(vec![
+        ("pool_id", id.0.to_string()),
+        ("pool", pool_key(key)),
+        ("tick_spacing", spacing.to_string()),
+        ("sqrt_price_x96", pool.sqrt_price_x96.to_string()),
+        ("tick", pool.tick.to_string()),
+        ("liquidity", pool.liquidity.to_string()),
+        (
+            "fee_growth_global0_x128",
+            pool.fee_growth_global0_x128.to_string(),
+        ),
+        (
+            "fee_growth_global1_x128",
+            pool.fee_growth_global1_x128.to_string(),
+        ),
+        ("reserve0", pool.reserve0.to_string()),
+        ("reserve1", pool.reserve1.to_string()),
+        ("max_liquidity_per_tick", max_liquidity.to_string()),
+        ("created_event", pool.created_event.0.to_string()),
+    ])
+}
+
+pub fn pool_live(view: &PoolView) -> Fields {
+    vec![
+        ("pool_id", view.pool_id.to_string()),
+        ("pool", pool_key(&view.pool)),
+        ("tick_spacing", view.tick_spacing.to_string()),
+        ("sqrt_price_x96", render::nat(&view.sqrt_price_x96)),
+        ("tick", view.tick.to_string()),
+        ("liquidity", render::nat(&view.liquidity)),
+        (
+            "fee_growth_global0_x128",
+            render::nat(&view.fee_growth_global0_x128),
+        ),
+        (
+            "fee_growth_global1_x128",
+            render::nat(&view.fee_growth_global1_x128),
+        ),
+        ("reserve0", render::nat(&view.reserve0)),
+        ("reserve1", render::nat(&view.reserve1)),
+        (
+            "max_liquidity_per_tick",
+            render::nat(&view.max_liquidity_per_tick),
+        ),
+        ("created_event", view.created_event.to_string()),
+    ]
+}
+
+/// The fields `get_position` and `get_positions` must show for position `id` in `pool`,
+/// whose tokens' ledgers make `key`, with `lower` and `upper` its two tick rows. The DEX
+/// computes two of them now, and so does this: the unclaimed fees are the stored ones plus
+/// what the position earned since its last update (Uniswap's `PositionValue.fees`), and the
+/// amounts are what its liquidity holds at the pool's current price
+/// (`PositionValue.principal`). `None` when the DEX shows no view of it, as when that math
+/// fails, which the engine never allows.
+pub fn position_rebuilt(
+    id: PositionId,
+    position: &PositionState,
+    pool: &PoolState,
+    key: &PoolKey,
+    (lower, upper): (Option<&TickInfo>, Option<&TickInfo>),
+) -> Option<Fields> {
+    let (tick_lower, tick_upper) = (position.tick_lower, position.tick_upper);
+    let global = FeeGrowth {
+        token0: pool.fee_growth_global0_x128,
+        token1: pool.fee_growth_global1_x128,
+    };
+    let inside = fee_growth_inside(lower, upper, tick_lower, tick_upper, pool.tick, global);
+    let owed = match update_position(position, 0, inside) {
+        Ok((updated, _)) => updated,
+        // Without liquidity it earns nothing.
+        Err(PositionError::EmptyPosition) => *position,
+        Err(_) => return None,
+    };
+    let (amount0, amount1) = get_amounts_for_liquidity(
+        to_u160(pool.sqrt_price_x96).ok()?,
+        get_sqrt_price_at_tick(tick_lower).ok()?,
+        get_sqrt_price_at_tick(tick_upper).ok()?,
+        position.liquidity,
+    )
+    .ok()?;
+    Some(vec![
+        ("position_id", id.0.to_string()),
+        ("owner", render::core_account(&position.owner)),
+        ("pool", pool_key(key)),
+        ("tick_lower", tick_lower.to_string()),
+        ("tick_upper", tick_upper.to_string()),
+        ("liquidity", position.liquidity.to_string()),
+        (
+            "fee_growth_inside0_last_x128",
+            position.fee_growth_inside0_last_x128.to_string(),
+        ),
+        (
+            "fee_growth_inside1_last_x128",
+            position.fee_growth_inside1_last_x128.to_string(),
+        ),
+        ("tokens_owed0", owed.tokens_owed0.to_string()),
+        ("tokens_owed1", owed.tokens_owed1.to_string()),
+        ("amount0", amount0.to_string()),
+        ("amount1", amount1.to_string()),
+    ])
+}
+
+pub fn position_live(view: &PositionView) -> Fields {
+    vec![
+        ("position_id", view.position_id.to_string()),
+        ("owner", render::wire_account(&view.owner)),
+        ("pool", pool_key(&view.pool)),
+        ("tick_lower", view.tick_lower.to_string()),
+        ("tick_upper", view.tick_upper.to_string()),
+        ("liquidity", render::nat(&view.liquidity)),
+        (
+            "fee_growth_inside0_last_x128",
+            render::nat(&view.fee_growth_inside0_last_x128),
+        ),
+        (
+            "fee_growth_inside1_last_x128",
+            render::nat(&view.fee_growth_inside1_last_x128),
+        ),
+        ("tokens_owed0", render::nat(&view.tokens_owed0)),
+        ("tokens_owed1", render::nat(&view.tokens_owed1)),
+        ("amount0", render::nat(&view.amount0)),
+        ("amount1", render::nat(&view.amount1)),
     ]
 }
 

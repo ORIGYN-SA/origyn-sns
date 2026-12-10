@@ -3,7 +3,7 @@ use swapic_dex_api_canister::{OpenTransferStatus, TransferOwner};
 use swapic_dex_core::events::{self, EventKind, PauseBy};
 use swapic_dex_core::replay::{ChainError, RerunFailure, StateDiff};
 use swapic_dex_core::store::{ApplyError, Changes, Store};
-use swapic_dex_core::types::{BuildVersion, EventId, PoolId, TokenId, TransferId};
+use swapic_dex_core::types::{BuildVersion, EventId, PoolId, PositionId, TokenId, TransferId};
 
 use super::*;
 use crate::log::LogFailure;
@@ -69,6 +69,8 @@ fn a_clean_session_passes() {
         Compared {
             tokens: 2,
             pools: 1,
+            ticks: 2,
+            positions: 1,
             owners: 5,
             transfers: 0
         }
@@ -82,7 +84,7 @@ fn a_clean_session_passes() {
             ),
             format!("rerun: 6 of {events} events run again, 0 divergences"),
             "invariants: none broken".to_owned(),
-            "compared with the live queries, each answered by one node and not certified: the config, 2 tokens, the ticks of 1 pools, the balances of 5 owners, 0 open transfers: 0 differences".to_owned(),
+            "compared with the live queries, each answered by one node and not certified: the config, 2 tokens, 1 pools, 2 ticks, 1 positions, the balances of 5 owners, 0 open transfers: 0 differences".to_owned(),
             "result: ok".to_owned(),
         ]
     );
@@ -318,6 +320,216 @@ fn a_pool_whose_token_has_no_row_is_named() {
             "token ids 0 and 2, one without a row",
             "not asked"
         )]
+    );
+}
+
+/// The key of the session's pool, as text.
+fn pool_key() -> String {
+    format!("{} {} 3000", ledger(1), ledger(2))
+}
+
+#[test]
+fn a_listed_pool_that_differs_is_named() {
+    let source = FakeSource::session();
+    let rebuilt = source.dex.borrow().live.pool(PoolId(0)).unwrap().reserve0;
+    source.edits.borrow_mut().pools = Some(Box::new(|page| {
+        for view in page.iter_mut() {
+            view.reserve0 = Nat::from(0_u8);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference("pool 0", "reserve0", &rebuilt.to_string(), "0")]
+    );
+    assert!(source.called("get_pools"));
+}
+
+#[test]
+fn a_pool_asked_by_key_that_differs_is_named() {
+    let source = FakeSource::session();
+    let rebuilt = source.dex.borrow().live.pool(PoolId(0)).unwrap().liquidity;
+    source.edits.borrow_mut().pool = Some(Box::new(|view| {
+        if let Some(view) = view {
+            view.liquidity = Nat::from(1_u8);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            format!("get_pool {}", pool_key()),
+            "liquidity",
+            &rebuilt.to_string(),
+            "1"
+        )]
+    );
+}
+
+#[test]
+fn a_pool_listed_twice_is_named() {
+    let source = FakeSource::session();
+    source.edits.borrow_mut().pools = Some(Box::new(|page| {
+        if let Some(first) = page.first().cloned() {
+            page.push(first);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            "get_pools listing",
+            "rows",
+            "each row once",
+            "a row comes twice, so the listing stopped there"
+        )]
+    );
+}
+
+#[test]
+fn a_pool_only_the_live_listing_has_is_named_in_both_reads() {
+    let source = FakeSource::session();
+    let mut extra = run(source.pool(swapic_dex_api_canister::PoolKey {
+        token0: ledger(1),
+        token1: ledger(2),
+        fee: 3_000,
+    }))
+    .unwrap()
+    .unwrap();
+    extra.pool_id = 1;
+    extra.pool.fee = 500;
+    let listed = extra.clone();
+    source.edits.borrow_mut().pools = Some(Box::new(move |page| {
+        if page.first().is_some_and(|view| view.pool_id == 0) {
+            page.push(listed.clone());
+        }
+    }));
+    source.edits.borrow_mut().pool = Some(Box::new(move |view| {
+        if view.is_none() {
+            *view = Some(extra.clone());
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![
+            difference("pool 1", "row", "absent", "present"),
+            difference(
+                format!("get_pool {} {} 500", ledger(1), ledger(2)),
+                "row",
+                "absent",
+                "present"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_listed_position_that_differs_is_named() {
+    let source = FakeSource::session();
+    source.edits.borrow_mut().positions = Some(Box::new(|_, page| {
+        for view in page.iter_mut() {
+            view.tokens_owed0 = Nat::from(5_u8);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            format!("position 0 of {}", user(1)),
+            "tokens_owed0",
+            "0",
+            "5"
+        )]
+    );
+    assert!(source.called("get_positions"));
+}
+
+#[test]
+fn a_position_asked_by_number_that_differs_is_named() {
+    let source = FakeSource::session();
+    let rebuilt = run(source.position(0)).unwrap().unwrap().amount0;
+    source.edits.borrow_mut().position = Some(Box::new(|view| {
+        if let Some(view) = view {
+            view.amount0 = Nat::from(1_u8);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            "get_position 0",
+            "amount0",
+            &crate::render::nat(&rebuilt),
+            "1"
+        )]
+    );
+}
+
+#[test]
+fn a_position_number_the_log_never_gave_is_named() {
+    // The next number: a position the DEX opened without an event would have it.
+    let source = FakeSource::session();
+    let mut extra = run(source.position(0)).unwrap().unwrap();
+    extra.position_id = 1;
+    source.edits.borrow_mut().position = Some(Box::new(move |view| {
+        if view.is_none() {
+            *view = Some(extra.clone());
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference("get_position 1", "row", "absent", "present")]
+    );
+}
+
+#[test]
+fn a_closed_position_still_listed_is_named() {
+    // The log names the owner of a closed position, so its listing is asked too.
+    let owner = account(2, Some(4));
+    let mut dex = FakeDex::session();
+    dex.deposit(TokenId(0), owner, 1_000);
+    dex.deposit(TokenId(1), owner, 1_000);
+    dex.open_position(owner, PoolId(0), 1_000, 1_000);
+    let source = FakeSource::new(dex);
+    let row = run(source.position(1)).unwrap().unwrap();
+    source.dex.borrow_mut().close_position(PositionId(1));
+    source.edits.borrow_mut().positions = Some(Box::new(move |args, page| {
+        if args.owner == testkit::wire_account(&owner) && args.start_after.is_none() {
+            page.push(row.clone());
+        }
+    }));
+    let name = crate::render::core_account(&owner);
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            format!("position 1 of {name}"),
+            "row",
+            "absent",
+            "present"
+        )]
+    );
+}
+
+#[test]
+fn a_positions_listing_past_its_cap_stops_and_is_named() {
+    let source = FakeSource::session();
+    let next = std::cell::Cell::new(10_u64);
+    let template = std::cell::RefCell::new(None);
+    source.edits.borrow_mut().positions = Some(Box::new(move |_, page| {
+        if template.borrow().is_none() {
+            *template.borrow_mut() = page.first().cloned();
+        }
+        if next.get() < 100 {
+            let mut row: swapic_dex_api_canister::PositionView = template.borrow().clone().unwrap();
+            row.position_id = next.get();
+            next.set(next.get() + 1);
+            *page = vec![row];
+        }
+    }));
+    let differences = differences(&source);
+    assert!(
+        differences.contains(&difference(
+            format!("get_positions of {} listing", user(1)),
+            "rows",
+            "1 rows",
+            "more than 3 rows (1 rebuilt rows plus max_page_size 2), so the listing stopped there"
+        )),
+        "{differences:?}"
     );
 }
 

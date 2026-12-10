@@ -380,6 +380,12 @@ async fn every_read_names_its_canister_and_method_when_it_fails() {
         owner: dex(),
         subaccount: None,
     };
+    let pool = ticks.pool;
+    let positions = GetPositionsArgs {
+        owner: account.clone(),
+        start_after: None,
+        limit: None,
+    };
     let calls = [
         (
             source.event_page(0, 10).await.err(),
@@ -387,6 +393,18 @@ async fn every_read_names_its_canister_and_method_when_it_fails() {
             "get_event_bytes",
         ),
         (source.ticks(ticks).await.err(), dex(), "get_ticks"),
+        (source.pool(pool).await.err(), dex(), "get_pool"),
+        (
+            source.pools(GetPoolsArgs::default()).await.err(),
+            dex(),
+            "get_pools",
+        ),
+        (source.position(1).await.err(), dex(), "get_position"),
+        (
+            source.positions(positions).await.err(),
+            dex(),
+            "get_positions",
+        ),
         (source.balances(balances).await.err(), dex(), "get_balances"),
         (source.transfer(1).await.err(), dex(), "get_transfer"),
         (

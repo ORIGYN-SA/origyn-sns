@@ -21,11 +21,14 @@ use ic_cbor::{CborValue, CertificateToCbor};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
+use swapic_dex_api_canister::get_pools::GetPoolsArgs;
+use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::get_ticks::GetTicksArgs;
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
 use swapic_dex_api_canister::{
-    Account, ConfigView, GetEventBytesResult, GetEventsArgs, TickView, TokenView, TransferView,
+    Account, ConfigView, GetEventBytesResult, GetEventsArgs, PoolKey, PoolView, PositionView,
+    TickView, TokenView, TransferView,
 };
 
 use crate::hash::Hash256;
@@ -427,6 +430,22 @@ impl Source for AgentSource {
 
     async fn ticks(&self, args: GetTicksArgs) -> Result<Vec<TickView>, SourceError> {
         self.query(self.dex, "get_ticks", (args,)).await
+    }
+
+    async fn pool(&self, key: PoolKey) -> Result<Option<PoolView>, SourceError> {
+        self.query(self.dex, "get_pool", (key,)).await
+    }
+
+    async fn pools(&self, args: GetPoolsArgs) -> Result<Vec<PoolView>, SourceError> {
+        self.query(self.dex, "get_pools", (args,)).await
+    }
+
+    async fn position(&self, id: u64) -> Result<Option<PositionView>, SourceError> {
+        self.query(self.dex, "get_position", (id,)).await
+    }
+
+    async fn positions(&self, args: GetPositionsArgs) -> Result<Vec<PositionView>, SourceError> {
+        self.query(self.dex, "get_positions", (args,)).await
     }
 
     async fn balances(&self, args: GetBalancesArgs) -> Result<Vec<BalanceView>, SourceError> {

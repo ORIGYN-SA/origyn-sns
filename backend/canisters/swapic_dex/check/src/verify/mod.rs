@@ -11,7 +11,7 @@ use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{Owner, TransferKind};
 use swapic_dex_core::replay::{self, Divergence};
 use swapic_dex_core::store::{MemStore, StoreScan};
-use swapic_dex_core::types::Config;
+use swapic_dex_core::types::{Account, Config};
 
 use crate::command::{CommandError, ATTEMPTS};
 use crate::hash::Hash256;
@@ -22,7 +22,7 @@ use crate::source::{RootKey, Source};
 pub mod compare;
 pub mod fields;
 
-pub use compare::{Compared, Difference};
+pub use compare::{Asked, Compared, Difference};
 
 #[cfg(test)]
 mod tests;
@@ -93,10 +93,12 @@ pub async fn verify<S: Source>(
         let log = log::download(source, known, options.max_events).await?;
         let rebuilt = replay::rebuild(log.events.iter().cloned())?;
         let rerun = replay::rerun(&log.events)?;
-        let owners = owners(&rebuilt, &log.events);
+        let asked = Asked {
+            owners: &owners(&rebuilt, &log.events),
+            position_owners: &position_owners(&rebuilt, &log.events),
+        };
         let events = log.event_count();
-        let (compared, differences) =
-            compare::live_state(source, &rebuilt, events, &owners).await?;
+        let (compared, differences) = compare::live_state(source, &rebuilt, events, &asked).await?;
         if log::current_length(source, events).await? != events {
             known = log.blocks;
             continue;
@@ -174,6 +176,23 @@ fn owners(rebuilt: &MemStore, events: &[Event]) -> BTreeSet<Principal> {
     owners
 }
 
+/// Every account that held a position: the owners of the open positions and every owner a
+/// liquidity event names, so a position the log closed is looked for too.
+fn position_owners(rebuilt: &MemStore, events: &[Event]) -> BTreeSet<Account> {
+    let mut accounts: BTreeSet<Account> = rebuilt
+        .scan_positions()
+        .into_iter()
+        .map(|(_, position)| position.owner)
+        .collect();
+    accounts.extend(events.iter().filter_map(|event| match &event.kind {
+        EventKind::LiquidityAdded(added) => Some(added.owner),
+        EventKind::LiquidityRemoved(removed) => Some(removed.owner),
+        EventKind::FeesCollected(collected) => Some(collected.owner),
+        _ => None,
+    }));
+    accounts
+}
+
 fn broken_invariants(rebuilt: &MemStore) -> Vec<String> {
     invariants::check(rebuilt)
         .into_iter()
@@ -240,9 +259,11 @@ impl VerifyOutcome {
         );
         let compared = &self.compared;
         lines.push(format!(
-            "compared with the live queries, each answered by one node and not certified: the config, {} tokens, the ticks of {} pools, the balances of {} owners, {} open transfers: {} differences",
+            "compared with the live queries, each answered by one node and not certified: the config, {} tokens, {} pools, {} ticks, {} positions, the balances of {} owners, {} open transfers: {} differences",
             compared.tokens,
             compared.pools,
+            compared.ticks,
+            compared.positions,
             compared.owners,
             compared.transfers,
             self.differences.len()

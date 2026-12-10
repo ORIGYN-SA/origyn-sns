@@ -10,11 +10,14 @@ use std::future::Future;
 use candid::{CandidType, Nat, Principal};
 use serde::{Deserialize, Serialize, Serializer};
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
+use swapic_dex_api_canister::get_pools::GetPoolsArgs;
+use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::get_ticks::GetTicksArgs;
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
 use swapic_dex_api_canister::{
-    Account, ConfigView, GetEventBytesResult, TickView, TokenView, TransferView,
+    Account, ConfigView, GetEventBytesResult, PoolKey, PoolView, PositionView, TickView, TokenView,
+    TransferView,
 };
 
 use crate::hash::Hash256;
@@ -141,6 +144,18 @@ pub trait Source {
 
     fn ticks(&self, args: GetTicksArgs)
         -> impl Future<Output = Result<Vec<TickView>, SourceError>>;
+
+    fn pool(&self, key: PoolKey) -> impl Future<Output = Result<Option<PoolView>, SourceError>>;
+
+    fn pools(&self, args: GetPoolsArgs)
+        -> impl Future<Output = Result<Vec<PoolView>, SourceError>>;
+
+    fn position(&self, id: u64) -> impl Future<Output = Result<Option<PositionView>, SourceError>>;
+
+    fn positions(
+        &self,
+        args: GetPositionsArgs,
+    ) -> impl Future<Output = Result<Vec<PositionView>, SourceError>>;
 
     fn balances(
         &self,

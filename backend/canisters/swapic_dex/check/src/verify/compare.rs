@@ -1,6 +1,7 @@
-//! The rebuilt state against every live query: the config, the tokens, the ticks of every
-//! pool, the balances of every owner, and the open transfers, listed whole, one by one and
-//! per owner.
+//! The rebuilt state against every live query: the config, the tokens, the pools listed
+//! whole and asked by key, the ticks of every pool, the positions listed per account and
+//! asked by number, the balances of every owner, and the open transfers, listed whole, one
+//! by one and per owner.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -9,13 +10,15 @@ use std::future::Future;
 use candid::Principal;
 use serde::Serialize;
 use swapic_dex_api_canister::get_balances::{BalanceCursor, GetBalancesArgs};
+use swapic_dex_api_canister::get_pools::GetPoolsArgs;
+use swapic_dex_api_canister::get_positions::GetPositionsArgs;
 use swapic_dex_api_canister::get_ticks::GetTicksArgs;
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
-use swapic_dex_api_canister::{PoolKey, TransferOwner};
+use swapic_dex_api_canister::{Account as WireAccount, PoolKey, TransferOwner};
 use swapic_dex_core::journal::Owner;
 use swapic_dex_core::store::{MemStore, Store, StoreScan};
-use swapic_dex_core::types::TokenId;
+use swapic_dex_core::types::{Account, PoolId, PoolState, TokenId};
 
 use super::fields::{self, Fields};
 use crate::render;
@@ -41,23 +44,32 @@ impl fmt::Display for Difference {
     }
 }
 
-/// How much was compared.
+/// How much was compared: the rows of the rebuilt state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Compared {
     pub tokens: usize,
     pub pools: usize,
+    pub ticks: usize,
+    pub positions: usize,
     pub owners: usize,
     pub transfers: usize,
 }
 
-/// Compares the rebuilt state of a log of `event_count` events with every live query;
-/// `owners` are the principals whose balances are listed. Every listing is capped at the
-/// rows the rebuilt state expects plus one page of `max_page_size` rows.
+/// Who the live queries are asked about: `owners` are the principals whose balances are
+/// listed, and `position_owners` the accounts whose positions are listed.
+pub struct Asked<'a> {
+    pub owners: &'a BTreeSet<Principal>,
+    pub position_owners: &'a BTreeSet<Account>,
+}
+
+/// Compares the rebuilt state of a log of `event_count` events with every live query. Every
+/// listing is capped at the rows the rebuilt state expects plus one page of `max_page_size`
+/// rows.
 pub async fn live_state<S: Source>(
     source: &S,
     rebuilt: &MemStore,
     event_count: u64,
-    owners: &BTreeSet<Principal>,
+    asked: &Asked<'_>,
 ) -> Result<(Compared, Vec<Difference>), SourceError> {
     let ledgers: BTreeMap<TokenId, Principal> = rebuilt
         .scan_tokens()
@@ -66,20 +78,65 @@ pub async fn live_state<S: Source>(
         .collect();
     let page = rebuilt.config().limits.max_page_size;
     let mut out = Vec::new();
+    let keyed = keyed_pools(rebuilt, &ledgers, &mut out);
     config(source, rebuilt, event_count, &mut out).await?;
     tokens(source, rebuilt, page, &mut out).await?;
-    ticks(source, rebuilt, &ledgers, page, &mut out).await?;
-    for owner in owners {
+    pools(source, &keyed, page, &mut out).await?;
+    ticks(source, rebuilt, &keyed, page, &mut out).await?;
+    positions(
+        source,
+        rebuilt,
+        &keyed,
+        asked.position_owners,
+        page,
+        &mut out,
+    )
+    .await?;
+    for owner in asked.owners {
         balances(source, rebuilt, &ledgers, *owner, page, &mut out).await?;
     }
     transfers(source, rebuilt, &ledgers, page, &mut out).await?;
     let compared = Compared {
         tokens: ledgers.len(),
         pools: rebuilt.scan_pools().len(),
-        owners: owners.len(),
+        ticks: rebuilt.scan_ticks().len(),
+        positions: rebuilt.scan_positions().len(),
+        owners: asked.owners.len(),
         transfers: rebuilt.scan_transfers().len(),
     };
     Ok((compared, out))
+}
+
+/// The rebuilt pools with the key the DEX shows each by: its tokens' ledgers and its fee. A
+/// pool whose token has no row has no key, so it is named and not asked about.
+fn keyed_pools(
+    rebuilt: &MemStore,
+    ledgers: &BTreeMap<TokenId, Principal>,
+    out: &mut Vec<Difference>,
+) -> BTreeMap<PoolId, (PoolState, PoolKey)> {
+    let mut keyed = BTreeMap::new();
+    for (id, pool) in rebuilt.scan_pools() {
+        let (Some(token0), Some(token1)) = (ledgers.get(&pool.token0), ledgers.get(&pool.token1))
+        else {
+            out.push(Difference {
+                object: format!("pool {}", id.0),
+                field: "tokens".to_owned(),
+                rebuilt: format!(
+                    "token ids {} and {}, one without a row",
+                    pool.token0.0, pool.token1.0
+                ),
+                live: "not asked".to_owned(),
+            });
+            continue;
+        };
+        let key = PoolKey {
+            token0: *token0,
+            token1: *token1,
+            fee: pool.fee.pips(),
+        };
+        keyed.insert(id, (pool, key));
+    }
+    keyed
 }
 
 async fn config<S: Source>(
@@ -134,42 +191,78 @@ async fn tokens<S: Source>(
     Ok(())
 }
 
+/// The pools: `get_pools` listed whole, and `get_pool` asked for the key of every pool the
+/// rebuilt state or the live listing holds.
+async fn pools<S: Source>(
+    source: &S,
+    keyed: &BTreeMap<PoolId, (PoolState, PoolKey)>,
+    page: u32,
+    out: &mut Vec<Difference>,
+) -> Result<(), SourceError> {
+    let mut by_key: BTreeMap<(Principal, Principal, u32), (PoolKey, Option<Fields>)> =
+        BTreeMap::new();
+    let mut expected: BTreeMap<u32, Fields> = BTreeMap::new();
+    for (id, (pool, key)) in keyed {
+        let fields = fields::pool_rebuilt(*id, pool, key);
+        if let Some(fields) = &fields {
+            expected.insert(id.0, fields.clone());
+        }
+        by_key.insert((key.token0, key.token1, key.fee), (*key, fields));
+    }
+    let listing = pages(
+        |start_after| {
+            source.pools(GetPoolsArgs {
+                start_after,
+                limit: None,
+            })
+        },
+        |view| view.pool_id,
+        Cap::new(expected.len(), page),
+    )
+    .await?;
+    listing.report("get_pools", out);
+    for view in &listing.rows {
+        let key = view.pool;
+        by_key
+            .entry((key.token0, key.token1, key.fee))
+            .or_insert((key, None));
+    }
+    let live = listing
+        .rows
+        .iter()
+        .map(|view| (view.pool_id, fields::pool_live(view)))
+        .collect();
+    compare_rows(|id| format!("pool {id}"), expected, live, out);
+    for (key, expected) in by_key.into_values() {
+        let live = source.pool(key).await?.map(|view| fields::pool_live(&view));
+        compare_one(
+            &format!("get_pool {}", fields::pool_key(&key)),
+            expected.as_ref(),
+            live.as_ref(),
+            out,
+        );
+    }
+    Ok(())
+}
+
 async fn ticks<S: Source>(
     source: &S,
     rebuilt: &MemStore,
-    ledgers: &BTreeMap<TokenId, Principal>,
+    keyed: &BTreeMap<PoolId, (PoolState, PoolKey)>,
     page: u32,
     out: &mut Vec<Difference>,
 ) -> Result<(), SourceError> {
     let all_ticks = rebuilt.scan_ticks();
-    for (id, pool) in rebuilt.scan_pools() {
-        let (Some(token0), Some(token1)) = (ledgers.get(&pool.token0), ledgers.get(&pool.token1))
-        else {
-            out.push(Difference {
-                object: format!("pool {}", id.0),
-                field: "tokens".to_owned(),
-                rebuilt: format!(
-                    "token ids {} and {}, one without a row",
-                    pool.token0.0, pool.token1.0
-                ),
-                live: "not asked".to_owned(),
-            });
-            continue;
-        };
-        let key = PoolKey {
-            token0: *token0,
-            token1: *token1,
-            fee: pool.fee.pips(),
-        };
+    for (id, (_, key)) in keyed {
         let expected: BTreeMap<i32, Fields> = all_ticks
             .iter()
-            .filter(|(pool_id, _, _)| *pool_id == id)
+            .filter(|(pool_id, _, _)| pool_id == id)
             .map(|(_, tick, info)| (*tick, fields::tick_rebuilt(info)))
             .collect();
         let listing = pages(
             |start_after| {
                 source.ticks(GetTicksArgs {
-                    pool: key,
+                    pool: *key,
                     start_after,
                     limit: None,
                 })
@@ -178,21 +271,101 @@ async fn ticks<S: Source>(
             Cap::new(expected.len(), page),
         )
         .await?;
-        listing.report("get_ticks", out);
+        listing.report(&format!("get_ticks of pool {}", id.0), out);
         let live = listing
             .rows
             .iter()
             .map(|view| (view.tick, fields::tick_live(view)))
             .collect();
-        let label = |tick: &i32| {
-            format!(
-                "tick {tick} of pool {} ({token0} {token1} {})",
-                id.0, key.fee
-            )
-        };
+        let label =
+            |tick: &i32| format!("tick {tick} of pool {} ({})", id.0, fields::pool_key(key));
         compare_rows(label, expected, live, out);
     }
     Ok(())
+}
+
+/// The positions: `get_positions` listed for every account in `accounts`, and
+/// `get_position` asked for every open position, every number a live listing shows, and the
+/// next number, which no position may have yet.
+async fn positions<S: Source>(
+    source: &S,
+    rebuilt: &MemStore,
+    keyed: &BTreeMap<PoolId, (PoolState, PoolKey)>,
+    accounts: &BTreeSet<Account>,
+    page: u32,
+    out: &mut Vec<Difference>,
+) -> Result<(), SourceError> {
+    let expected: BTreeMap<u64, (Account, Fields)> = rebuilt
+        .scan_positions()
+        .into_iter()
+        .filter_map(|(id, position)| {
+            let (pool, key) = keyed.get(&position.pool)?;
+            let ticks = (
+                rebuilt.tick(position.pool, position.tick_lower),
+                rebuilt.tick(position.pool, position.tick_upper),
+            );
+            let fields = fields::position_rebuilt(
+                id,
+                &position,
+                pool,
+                key,
+                (ticks.0.as_ref(), ticks.1.as_ref()),
+            )?;
+            Some((id.0, (position.owner, fields)))
+        })
+        .collect();
+    let mut ids: BTreeSet<u64> = expected.keys().copied().collect();
+    ids.insert(rebuilt.counters().next_position_id.0);
+    for account in accounts {
+        let mine: BTreeMap<u64, Fields> = expected
+            .iter()
+            .filter(|(_, (owner, _))| owner == account)
+            .map(|(id, (_, fields))| (*id, fields.clone()))
+            .collect();
+        let owner = wire_account(account);
+        let listing = pages(
+            |start_after| {
+                source.positions(GetPositionsArgs {
+                    owner: owner.clone(),
+                    start_after,
+                    limit: None,
+                })
+            },
+            |view| view.position_id,
+            Cap::new(mine.len(), page),
+        )
+        .await?;
+        let name = render::core_account(account);
+        listing.report(&format!("get_positions of {name}"), out);
+        ids.extend(listing.rows.iter().map(|view| view.position_id));
+        let live = listing
+            .rows
+            .iter()
+            .map(|view| (view.position_id, fields::position_live(view)))
+            .collect();
+        compare_rows(|id| format!("position {id} of {name}"), mine, live, out);
+    }
+    for id in ids {
+        let live = source
+            .position(id)
+            .await?
+            .map(|view| fields::position_live(&view));
+        compare_one(
+            &format!("get_position {id}"),
+            expected.get(&id).map(|(_, fields)| fields),
+            live.as_ref(),
+            out,
+        );
+    }
+    Ok(())
+}
+
+/// `account` as the DEX's queries take it: no subaccount for the default one.
+fn wire_account(account: &Account) -> WireAccount {
+    WireAccount {
+        owner: account.owner,
+        subaccount: account.wire_subaccount().map(|bytes| bytes.to_vec()),
+    }
 }
 
 async fn balances<S: Source>(
@@ -321,7 +494,7 @@ async fn transfers<S: Source>(
             Cap::new(expected.len(), page),
         )
         .await?;
-        listing.report("get_transfers", out);
+        listing.report(&format!("get_transfers of {owner}"), out);
         let live = listing.rows.iter().map(|view| view.id.to_string());
         let (expected, live) = (render::list(expected), render::list(live));
         if expected != live {
@@ -370,7 +543,8 @@ struct Listing<T> {
 }
 
 impl<T> Listing<T> {
-    fn report(&self, method: &str, out: &mut Vec<Difference>) {
+    /// Names why the listing `name` stopped early, if it did.
+    fn report(&self, name: &str, out: &mut Vec<Difference>) {
         let (rebuilt, live) = match self.stop {
             None => return,
             Some(Stop::Repeated) => (
@@ -388,7 +562,7 @@ impl<T> Listing<T> {
             ),
         };
         out.push(Difference {
-            object: format!("{method} listing"),
+            object: format!("{name} listing"),
             field: "rows".to_owned(),
             rebuilt,
             live,
