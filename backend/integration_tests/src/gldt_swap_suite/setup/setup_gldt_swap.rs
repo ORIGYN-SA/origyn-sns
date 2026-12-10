@@ -1,17 +1,17 @@
 use crate::client::pocket::create_canister_with_id;
-use crate::wasms::GLDT_SWAP;
 use candid::encode_one;
 use candid::Principal;
 use pocket_ic::PocketIc;
+use types::CanisterWasm;
 
 pub fn setup_gldt_swap_canister(
     pic: &PocketIc,
     controller: Principal,
     gldt_swap_canister_id: Principal,
     args: gldt_swap_api_canister::Args,
+    gldt_swap_wasm: CanisterWasm,
 ) -> Principal {
     let gldt_swap_canister_id = create_canister_with_id(pic, controller, gldt_swap_canister_id);
-    let gldt_swap_wasm = GLDT_SWAP.clone();
     pic.add_cycles(gldt_swap_canister_id, 1_000_000_000_000_000);
 
     pic.set_controllers(

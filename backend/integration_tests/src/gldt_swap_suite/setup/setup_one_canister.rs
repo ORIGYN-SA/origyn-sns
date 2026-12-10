@@ -3,6 +3,7 @@ use crate::gldt_swap_suite::setup::setup_gldt_swap::setup_gldt_swap_canister;
 use crate::origyn_nft_test_env::origyn_nft_test_env::OrigynNftTestEnv;
 use crate::origyn_nft_test_env::origyn_nft_test_env::OrigynNftTestEnvBuilder;
 use crate::utils::random_principal;
+use crate::wasms::GLDT_SWAP;
 use bity_ic_icrc3::config::ICRC3Config;
 use bity_ic_icrc3::config::ICRC3Properties;
 use bity_ic_types::BuildVersion;
@@ -21,6 +22,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use types::CanisterWasm;
 
 pub struct TestEnv {
     pub pic: Rc<RefCell<PocketIc>>,
@@ -35,6 +37,8 @@ pub struct TestEnvBuilder {
     pub controller: Principal,
     gldt_ledger_canister_id: Principal,
     gldt_swap_canister_id: Principal,
+    /// The gldt_swap wasm to install: this build's integration wasm unless a test names another.
+    gldt_swap_wasm: Option<CanisterWasm>,
 }
 
 impl Default for TestEnvBuilder {
@@ -43,6 +47,7 @@ impl Default for TestEnvBuilder {
             controller: random_principal(),
             gldt_ledger_canister_id: Principal::from_text("6c7su-kiaaa-aaaar-qaira-cai").unwrap(),
             gldt_swap_canister_id: Principal::from_text("6f6ua-hqaaa-aaaar-qairq-cai").unwrap(),
+            gldt_swap_wasm: None,
         }
     }
 }
@@ -54,6 +59,12 @@ impl TestEnvBuilder {
 
     pub fn with_controller(mut self, principal: Principal) -> Self {
         self.controller = principal;
+        self
+    }
+
+    /// Installs `wasm` as gldt_swap, for a test that upgrades from an older release.
+    pub fn with_gldt_swap_wasm(mut self, wasm: CanisterWasm) -> Self {
+        self.gldt_swap_wasm = Some(wasm);
         self
     }
 
@@ -168,6 +179,9 @@ impl TestEnvBuilder {
             self.controller,
             self.gldt_swap_canister_id,
             gldt_swap_init_args,
+            self.gldt_swap_wasm
+                .clone()
+                .unwrap_or_else(|| GLDT_SWAP.clone()),
         );
 
         TestEnv {

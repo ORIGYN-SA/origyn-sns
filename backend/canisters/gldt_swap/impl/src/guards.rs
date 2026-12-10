@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use utils::env::Environment;
 
 // TODO: think on the limit, how much NFTs are issued now? + how much can be issued in the future?
-const MAX_CONCURRENT: usize = 100;
+pub(crate) const MAX_CONCURRENT: usize = 100;
 
 /// Guards a block from executing twice when called by the same user and from being
 /// executed [MAX_CONCURRENT] or more times in parallel.
@@ -91,6 +91,11 @@ thread_local! {
     static OUTBOUND_IN_FLIGHT: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
 }
 
+/// Whether a `bridge_to_evm` call is running: its burn may be in flight.
+pub fn bridge_calls_in_flight() -> bool {
+    BRIDGE_CALLERS.with_borrow(|callers| !callers.is_empty())
+}
+
 /// One bridge call per caller at a time, released on drop like [GuardNft].
 #[must_use]
 pub struct BridgeCallerGuard {
@@ -124,6 +129,7 @@ pub enum Job {
     Scrape(EvmChain),
     Process,
     Balancer,
+    Settle,
 }
 
 /// Keeps a job from overlapping itself. Released on drop (also when the job traps after an

@@ -1,5 +1,7 @@
 use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft};
+use crate::jobs::settle_swaps::{refund_swaps, IcSettleIo};
 use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
+use crate::model::settlement::fix_refund_timestamp;
 use crate::state::{icrc3_commit_prepared_transaction, mutate_state, read_state};
 use crate::utils::prepare_transactions;
 use bity_ic_canister_time::SECOND_IN_MS;
@@ -12,9 +14,8 @@ use gldt_swap_common::general_error::GeneralError;
 use gldt_swap_common::gldt::GLDT_SWAP_FEE_ACCOUNT;
 use gldt_swap_common::swap::{SwapIndex, SwapInfo, SwapStatus, SwapType};
 use ic_cdk::update;
-use icrc_ledger_canister_c2c_client::{icrc1_transfer, icrc2_transfer_from};
+use icrc_ledger_canister_c2c_client::icrc2_transfer_from;
 use icrc_ledger_types::icrc1::account::Account;
-use icrc_ledger_types::icrc1::transfer::TransferArg;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromArgs;
 use std::collections::{HashMap, HashSet};
 use tracing::{error, info};
@@ -57,6 +58,31 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
 
     let batched_nfts = GroupedNftsByCanister::from_nfts(args.clone());
 
+    // An NFT another swap is on, or reserved for an ended swap that is not settled, is not
+    // free: it may be owed to that swap's user. This check and the guards below run with no
+    // await between them, so no other swap can take one of these NFTs after the check. The
+    // guards are taken before the owner check below: an NFT checked first could be taken by
+    // another swap during that check's await, and its transfer here would then fail with the
+    // NFT gone to that swap's user.
+    let in_use = read_state(|s| s.data.swap_system.nfts_in_use());
+    if let Some(nft) = args.iter().find(|nft| in_use.contains(nft)) {
+        return Err(SwapTokensForNftErrors::GeneralError(
+            GeneralError::AlreadyProcessing(format!(
+                "NFT {} of {} is held for another swap",
+                nft.id, nft.canister_id
+            )),
+        ));
+    }
+
+    let _nft_guards: Vec<_> = args
+        .iter()
+        .map(|nft| {
+            GuardNft::new(nft.clone()).map_err(|e| {
+                SwapTokensForNftErrors::GeneralError(GeneralError::AlreadyProcessing(e))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
     let canister_principal = ic_cdk::api::canister_self();
     batched_nfts
         .validate_all_owned_by(canister_principal)
@@ -68,15 +94,6 @@ pub async fn swap_tokens_for_nft_impl(args: SwapTokensForNftArgs) -> SwapTokensF
                 GeneralError::UserIsNotNftOwner(err.to_string()),
             ))
         })?;
-
-    let _nft_guards: Vec<_> = args
-        .iter()
-        .map(|nft| {
-            GuardNft::new(nft.clone()).map_err(|e| {
-                SwapTokensForNftErrors::GeneralError(GeneralError::AlreadyProcessing(e))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
 
     let tokens_amount: HashMap<Principal, candid::Nat> = batched_nfts
         .calculate_token_equivalent()
@@ -121,7 +138,23 @@ async fn burn_transfer_and_reimburse(
     tokens_amount: HashMap<Principal, candid::Nat>,
     swap_fees: HashMap<Principal, candid::Nat>,
 ) -> Result<(), SwapTokensForNftErrors> {
-    let prepared_transactions = prepare_transactions(swaps)?;
+    let prepared_transactions = match prepare_transactions(swaps) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // nothing was sent: the swaps end settled, with nothing taken
+            mutate_state(|s| {
+                for swap_id in swap_ids {
+                    s.data.swap_system.update_swaps_status(
+                        swap_id,
+                        SwapStatus::BurnFailed(format!(
+                            "the swap stopped before taking any GLDT: {e:?}"
+                        )),
+                    );
+                }
+            });
+            return Err(e.into());
+        }
+    };
 
     // 2.0 Transfer fees
     // NOTE: if something fails further - the fee is not returned
@@ -187,9 +220,10 @@ async fn burn_transfer_and_reimburse(
         }
     }
 
+    // A swap whose fee was taken stays `Init` until its GLDT is burned: `Burned` says the burn
+    // happened, and a swap that ends `Burned` reserves its NFT.
     mutate_state(|s| {
         let sys = &mut s.data.swap_system;
-        sys.update_swaps_statuses(&transfer_fee_success, SwapStatus::Burned);
         for idx in &transfer_fee_failed {
             let reason = transfer_fee_fail_reasons
                 .get(idx)
@@ -205,9 +239,16 @@ async fn burn_transfer_and_reimburse(
         ));
     }
 
-    // 2.1. Transfer tokens
+    // 2.1. Burn the GLDT, only on the ledgers whose fee was taken: a swap whose fee failed
+    // ended `BurnFailed`, and GLDT burned for it would never be paid back
+    let fee_taken_ledgers: HashSet<Principal> = transfer_fee_success
+        .iter()
+        .filter_map(|index| swaps.get(index))
+        .map(|swap| swap.tokens_amount.ledger_id)
+        .collect();
     let transfer_args: Vec<_> = tokens_amount
         .iter()
+        .filter(|(ledger_id, _)| fee_taken_ledgers.contains(*ledger_id))
         .map(|(ledger_id, amount)| {
             (
                 *ledger_id,
@@ -268,6 +309,7 @@ async fn burn_transfer_and_reimburse(
 
     mutate_state(|s| {
         let sys = &mut s.data.swap_system;
+        sys.update_swaps_statuses(&burned_success, SwapStatus::Burned);
         for idx in &burned_failed {
             let reason = burn_fail_reasons
                 .get(idx)
@@ -321,10 +363,14 @@ async fn burn_transfer_and_reimburse(
     }
 
     mutate_state(|s| {
+        let now = s.env.now_nanos();
         let sys = &mut s.data.swap_system;
         sys.update_swaps_statuses(&nft_transfer_success, SwapStatus::NftTransferred);
         for (idx, reason) in &nft_transfer_failed {
             sys.update_swaps_status(idx, SwapStatus::NftTransferFailed(reason.clone()));
+            // fixed now: a trap before the refund call leaves a refund the settlement sends
+            // with this timestamp, not one it reads as sent by 2.1.2
+            fix_refund_timestamp(sys, idx, now);
         }
     });
 
@@ -368,83 +414,34 @@ async fn burn_transfer_and_reimburse(
         }
     }
 
-    // 4. Reimburse failed swaps
-    let swaps_to_reimburse = read_state(|s| s.data.swap_system.filter_swaps_to_reimburse(swap_ids));
-    // the GLDT each swap burned, as it recorded it, back on the swap's own ledger
-    let mut tokens_amount: HashMap<Principal, candid::Nat> = HashMap::new();
-    for swap in swaps_to_reimburse.values() {
-        *tokens_amount
-            .entry(swap.tokens_amount.ledger_id)
-            .or_insert_with(|| candid::Nat::from(0u8)) +=
-            candid::Nat::from(swap.tokens_amount.division);
-    }
-
-    let transfer_args: Vec<_> = tokens_amount
-        .iter()
-        .map(|(canister_id, amount)| {
-            (
-                *canister_id,
-                TransferArg {
-                    from_subaccount: None,
-                    to: Account {
-                        owner: caller,
-                        subaccount: None,
-                    },
-                    fee: None,
-                    created_at_time: None,
-                    memo: None,
-                    amount: amount.clone(),
-                },
-            )
+    // 4. Refund the swaps whose NFT was reported not sent: each on its own, with a fixed memo
+    // and a timestamp stored before the call, so a retry by the settlement is deduplicated. The
+    // swap fee is kept. An error reply can hide an NFT that moved, so the owner is asked first:
+    // a swap whose NFT reached its user is complete, not refunded.
+    let mut to_refund: Vec<SwapIndex> = read_state(|s| {
+        s.data.swap_system.filter_swaps_by(swap_ids, |status| {
+            matches!(status, SwapStatus::NftTransferFailed(_))
         })
-        .collect();
-
-    let transfers_futures = transfer_args
-        .iter()
-        .map(|(token_canister_id, transfer_arg)| icrc1_transfer(*token_canister_id, transfer_arg))
-        .collect::<Vec<_>>();
-    let transfer_results = futures::future::join_all(transfers_futures).await;
-
-    let mut successful_swap_ids = Vec::new();
-    let mut failed_swaps: HashMap<SwapIndex, String> = HashMap::new();
-    for ((ledger_id, _transfer_arg), result) in
-        transfer_args.iter().zip(transfer_results.into_iter())
-    {
-        // only the swaps being reimbursed
-        let swaps_for_ledger: Vec<&SwapInfo> = swaps_to_reimburse
-            .values()
-            .filter(|swap| swap.tokens_amount.ledger_id == *ledger_id)
-            .collect();
-        for swap in swaps_for_ledger {
-            match &result {
-                Ok(inner_result) => match inner_result {
-                    Ok(_amount) => {
-                        successful_swap_ids.push(swap.index.clone());
-                    }
-                    Err(transfer_err) => {
-                        failed_swaps.insert(
-                            swap.index.clone(),
-                            format!("Token transfer failed: {:?}", transfer_err),
-                        );
-                    }
-                },
-                Err(call_err) => {
-                    failed_swaps.insert(
-                        swap.index.clone(),
-                        format!("IC call failed: {:?}", call_err),
-                    );
-                }
-            }
+    })
+    .into_keys()
+    .collect();
+    to_refund.sort();
+    for swap_index in refund_swaps(&IcSettleIo, &to_refund).await {
+        // never trap here: it would undo what the last refund call recorded
+        let Some((transaction, prepared_transaction)) = prepared_transactions.get(&swap_index)
+        else {
+            error!("no prepared transaction for swap_index {:?}", swap_index);
+            continue;
+        };
+        if let Err(e) =
+            icrc3_commit_prepared_transaction(transaction.clone(), prepared_transaction.timestamp)
+        {
+            error!(
+                "icrc3_commit_prepared_transaction failed for swap_index {:?}: {:?}",
+                swap_index, e
+            );
         }
     }
-
-    mutate_state(|s| {
-        let swap_system = &mut s.data.swap_system;
-        swap_system.update_swaps_statuses(&successful_swap_ids, SwapStatus::Reimbursed);
-        for (idx, reason) in &failed_swaps {
-            swap_system.update_swaps_status(idx, SwapStatus::ReimburseFailed(reason.clone()));
-        }
-    });
 
     Ok(())
 }

@@ -42,6 +42,9 @@ type BridgePauseArgs = record { inbound : bool; outbound : bool };
 type BridgeSnsAction = variant {
   SignEvmAdmin : vec EvmAdminRequest;
   Resolve : vec ResolveAction;
+  // SNS resolutions of failed swaps, each recording a fact a person checked on the ledger
+  // or the NFT canister.
+  ResolveSwaps : vec ResolveSwap;
   SetIcpPaused : record { inbound : opt bool; outbound : opt bool };
 };
 type BridgeStatus = record {
@@ -60,6 +63,9 @@ type BridgeStatus = record {
   out_pending : nat;
   bridged_out : nat;
   outbound : OutboundCounts;
+  // The failed swaps not settled yet, and the supply balancer's known gaps: what still needs
+  // a person, whether or not its alert is still among `alerts`.
+  settlement : SettlementStatus;
 };
 type BridgeToEvmArgs = record {
   chain : EvmChain;
@@ -437,6 +443,22 @@ type QueueSizes = record {
   queued : nat64;
   quarantined : nat64;
 };
+type RecoverSwapError = variant {
+  // No failed swap has this index.
+  NoSwapExists;
+  // Only the swap's user or an authorized principal may retry it.
+  NotAllowed;
+  // Only an SNS resolution can settle the swap, for this reason.
+  NeedsManualCheck : text;
+  // The swap is settled: nothing is owed.
+  SwapIsNotStuck;
+  // The swap was tried less than 10 minutes ago; try again in this many milliseconds.
+  TryAgainLater : nat64;
+  // The attempt did not settle the swap, for this reason. It is retried every hour.
+  AttemptFailed : text;
+  // The swap is being settled right now.
+  InProgress;
+};
 type ResolveAction = variant {
   InboundReject : record {
     token : opt text;
@@ -461,6 +483,16 @@ type ResolveAction = variant {
     burn_id : nat64;
   };
 };
+// An SNS resolution of a failed swap: it moves the swap from `status` to `to`, as
+// [`SwapInfo::sns_resolution`] allows.
+type ResolveSwap = record {
+  // The status the swap moves to, with the reason text it records for a failure status.
+  to : SwapStatus;
+  // The swap's status when the proposal was written. The action fails if the status is
+  // another one by then; the reason text of a failure status is not compared.
+  status : SwapStatus;
+  index : nat;
+};
 type Response = variant { Success; InternalError : text };
 type Result = variant { Ok : OutboundTransfer; Err : BridgeError };
 type Result_1 = variant {
@@ -469,10 +501,28 @@ type Result_1 = variant {
 };
 type Result_2 = variant { Ok : vec nat; Err : GeneralError };
 type Result_3 = variant { Ok : ConsentInfo; Err : Icrc21Error };
-type Result_4 = variant { Ok : SwapNftForEvmOk; Err : SwapNftForEvmError };
-type Result_5 = variant { Ok : vec nat; Err : SwapNftForTokensErrors };
-type Result_6 = variant { Ok : vec nat; Err : SwapTokensForNftErrors };
-type Result_7 = variant { Ok : text; Err : text };
+type Result_4 = variant { Ok : SwapInfo; Err : RecoverSwapError };
+type Result_5 = variant { Ok : SwapNftForEvmOk; Err : SwapNftForEvmError };
+type Result_6 = variant { Ok : vec nat; Err : SwapNftForTokensErrors };
+type Result_7 = variant { Ok : vec nat; Err : SwapTokensForNftErrors };
+type Result_8 = variant { Ok : text; Err : text };
+// What `get_bridge_status` reports of the settlement of failed swaps and of the supply
+// balancer.
+type SettlementStatus = record {
+  // Failed swaps not settled yet: each reserves its NFT.
+  unsettled : nat64;
+  // The oldest of them that only an SNS resolution (`ResolveSwaps`) can settle, with why
+  // and what to look for: at most 50.
+  waiting_for_sns : vec SwapWaiting;
+  // How many wait for an SNS resolution in all.
+  waiting_for_sns_total : nat64;
+  // The supply balancer's known gap on each ledger that has one: a shortfall it saw jump by
+  // an NFT's value and never mints.
+  supply_gaps : vec SupplyGap;
+  // The oldest of them the hourly job stopped retrying, at most 50. `recover_stuck_swap`
+  // still retries them.
+  job_stopped : vec nat;
+};
 type Severity = variant { Info; Critical; Warning };
 type SignedEvmAdminAction = record {
   id : nat64;
@@ -488,6 +538,8 @@ type SignedEvmAdminAction = record {
   chain_id : nat64;
   nonce : nat64;
 };
+// The supply balancer's known gap on a ledger, in its e8s.
+type SupplyGap = record { gap : nat; ledger : principal };
 // Both sides of the supply guard: minting holds while `evm_side > icp_side`.
 type SupplyGuardStatus = record {
   // The sum of the chains' supply readings plus every unminted inbound burn.
@@ -558,6 +610,8 @@ type SwapTokensForNftErrors = variant {
   SwapCreationError;
 };
 type SwapType = variant { Forward; Reverse };
+// A failed swap that waits for an SNS resolution.
+type SwapWaiting = record { index : nat; reason : text };
 // The error return type for the
 // [ICRC-2 `transfer_from`](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-2/README.md#icrc2_transfer_from)
 // endpoint.
@@ -677,16 +731,21 @@ service : (Args_1) -> {
   icrc3_get_properties : (null) -> (ICRC3Properties) query;
   icrc3_get_tip_certificate : (null) -> (ICRC3DataCertificate) query;
   icrc3_supported_block_types : (null) -> (vec SupportedBlockType) query;
+  // Tries now to settle a failed swap of the caller's that is not settled: a forward swap gets
+  // its NFT back, a reverse swap its GLDT, less the swap fee. The settlement job tries every
+  // such swap each hour; this is the same attempt, on demand. The swap's user or an authorized
+  // principal may call it, at most once every 10 minutes per swap.
+  recover_stuck_swap : (nat) -> (Result_4);
   set_buyback_canister : (opt Account) -> (Response);
   // Swaps the caller's gold NFTs for GLDT on Ethereum or Base in one call. The NFTs move to
   // gldt_swap and back the GLDT: nothing is minted or burned on ICP. The reply carries the
   // signed claim voucher, which anyone may submit with `claimFromIcp` on the token. The caller
   // first approves gldt_swap for each NFT.
-  swap_nft_for_evm : (SwapNftForEvmArgs) -> (Result_4);
-  swap_nft_for_tokens : (vec Nft) -> (Result_5);
-  swap_tokens_for_nft : (vec Nft) -> (Result_6);
+  swap_nft_for_evm : (SwapNftForEvmArgs) -> (Result_5);
+  swap_nft_for_tokens : (vec Nft) -> (Result_6);
+  swap_tokens_for_nft : (vec Nft) -> (Result_7);
   // The SNS validator of `bridge_sns_action`: the text voters read, or why the action
   // would fail. Open to every caller, so proposers can preview the text; it only reads state.
   // An update, not a query, so SNS governance can call it.
-  validate_bridge_sns_action : (BridgeSnsAction) -> (Result_7);
+  validate_bridge_sns_action : (BridgeSnsAction) -> (Result_8);
 }

@@ -1,15 +1,21 @@
 //! Reading Ethereum and Base.
 //!
-//! - The head block comes from one unreplicated HTTPS outcall to the chain's `head_rpc_url`.
-//!   It can only change timing: a wrong head makes a later call fail or wait.
-//! - `bridgeInfo()` and the burn logs come from the EVM RPC canister, always at a fixed block
-//!   number, from the chain's two providers with `Equality`: both must return the same answer.
+//! - The head block comes from one unreplicated HTTPS outcall to the chain's `head_rpc_url`,
+//!   which one node and one endpoint answer. It is the only question about the newest block,
+//!   and the scraper uses it only to choose a block to ask about: every scrape's first call
+//!   returns the number of the block it ran in with `bridgeInfo()` ([EvmReader::block_and_info]),
+//!   and must name that block.
+//! - Every call to the EVM RPC canister names a fixed block number, never a tag such as
+//!   `latest`, and goes to the chain's two providers with `Equality`: both must return the same
+//!   answer. Its outcalls are replicated, so the nodes of its subnet must agree too; a fixed block
+//!   the providers have gives them all the same answer.
 //!
 //! `evm_rpc_types` values are mapped to the bridge's own types right here, so the rest of the
 //! bridge never sees them. Any error, timeout or disagreement is an [RpcError].
 
 use crate::bridge::evm::abi::{
-    bridge_info_calldata, decode_bridge_info, BridgeInfo, RawLog, BURNED_TO_ICP_TOPIC,
+    block_and_bridge_info_calldata, decode_block_and_bridge_info, BlockAndInfo, RawLog,
+    BURNED_TO_ICP_TOPIC,
 };
 use crate::bridge::evm::address::parse_address;
 use async_trait::async_trait;
@@ -40,13 +46,14 @@ const HEAD_REQUEST: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"eth_blockNumbe
 pub const ETH_CALL_CYCLES: u128 = 10_000_000_000;
 pub const GET_LOGS_CYCLES: u128 = 30_000_000_000;
 
-/// The expected size of one provider's `eth_call` reply (`bridgeInfo()` is 160 bytes).
+/// The expected size of one provider's `eth_call` reply (`bridgeInfo()` is 160 bytes, and 416
+/// inside Multicall3's answer).
 const ETH_CALL_RESPONSE_BYTES: u64 = 2_000;
 /// The expected size of one log in an `eth_getLogs` reply (about 900 bytes of JSON).
 const LOG_RESPONSE_BYTES: u64 = 2_000;
 
-/// `eth_getLogs` spans at most this many blocks, the largest window.
-const MAX_BLOCK_RANGE: u32 = 500;
+/// `eth_getLogs` spans at most this many blocks.
+pub const MAX_BLOCK_RANGE: u32 = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RpcError {
@@ -68,8 +75,15 @@ impl RpcError {
 pub trait EvmReader {
     /// The chain's latest block number.
     async fn head_block(&self, chain: &ChainConfig) -> Result<u64, RpcError>;
-    /// The token's `bridgeInfo()` at `block`.
-    async fn bridge_info(&self, chain: &ChainConfig, block: u64) -> Result<BridgeInfo, RpcError>;
+    /// The token's `bridgeInfo()` at `block` and the number of the block the call ran in, in one
+    /// Multicall3 call. A node that has `block` names `block`. A node that does not have it fails,
+    /// or, if it ran the call in its newest block instead, names a lower one. `BadAnswer` means
+    /// the answer is not Multicall3's.
+    async fn block_and_info(
+        &self,
+        chain: &ChainConfig,
+        block: u64,
+    ) -> Result<BlockAndInfo, RpcError>;
     /// The token's `BurnedToIcp` logs for `ids` between the two blocks, both included.
     async fn burn_logs(
         &self,
@@ -97,7 +111,11 @@ impl EvmReader for IcEvmReader {
         parse_head(&reply.body)
     }
 
-    async fn bridge_info(&self, chain: &ChainConfig, block: u64) -> Result<BridgeInfo, RpcError> {
+    async fn block_and_info(
+        &self,
+        chain: &ChainConfig,
+        block: u64,
+    ) -> Result<BlockAndInfo, RpcError> {
         let config = RpcConfig {
             response_size_estimate: Some(ETH_CALL_RESPONSE_BYTES),
             response_consensus: Some(ConsensusStrategy::Equality),
@@ -105,17 +123,21 @@ impl EvmReader for IcEvmReader {
         let args = (
             services(chain).map_err(failed)?,
             Some(config),
-            call_args(token(chain)?, block),
+            call_args(
+                MULTICALL3,
+                block_and_bridge_info_calldata(token(chain)?),
+                block,
+            ),
         );
         let reply: MultiRpcResult<Hex> = Call::unbounded_wait(self.evm_rpc, "eth_call")
             .with_args(&args)
             .with_cycles(ETH_CALL_CYCLES)
             .await
-            .map_err(|e| failed(format!("eth_call: {e}")))?
+            .map_err(|e| failed(format!("eth_call Multicall3: {e}")))?
             .candid()
-            .map_err(|e| failed(format!("eth_call reply: {e}")))?;
-        let ret = consistent(reply, "eth_call")?;
-        decode_bridge_info(ret.as_ref()).map_err(RpcError::BadAnswer)
+            .map_err(|e| failed(format!("eth_call Multicall3 reply: {e}")))?;
+        let ret = consistent(reply, "eth_call Multicall3")?;
+        decode_block_and_bridge_info(ret.as_ref()).map_err(RpcError::BadAnswer)
     }
 
     async fn burn_logs(
@@ -280,12 +302,19 @@ fn builtin<T>(
         .collect()
 }
 
-/// `bridgeInfo()` on `token` at `block`.
-fn call_args(token: [u8; 20], block: u64) -> CallArgs {
+/// Multicall3 (`0xcA11bde05977b3631167028862bE2a173976CA11`), deployed at the same address on
+/// Ethereum, Base and most EVM chains.
+pub const MULTICALL3: [u8; 20] = [
+    0xca, 0x11, 0xbd, 0xe0, 0x59, 0x77, 0xb3, 0x63, 0x11, 0x67, 0x02, 0x88, 0x62, 0xbe, 0x2a, 0x17,
+    0x39, 0x76, 0xca, 0x11,
+];
+
+/// A call of `input` on `to` at `block`.
+fn call_args(to: [u8; 20], input: Vec<u8>, block: u64) -> CallArgs {
     CallArgs {
         transaction: TransactionRequest {
-            to: Some(Hex20::from(token)),
-            input: Some(Hex::from(bridge_info_calldata())),
+            to: Some(Hex20::from(to)),
+            input: Some(Hex::from(input)),
             ..Default::default()
         },
         block: Some(BlockTag::Number(Nat256::from(block))),
@@ -594,8 +623,36 @@ mod tests {
     }
 
     #[test]
+    fn block_and_info_is_one_multicall3_call_at_a_fixed_block() {
+        assert_eq!(
+            crate::bridge::evm::address::format_address(&MULTICALL3),
+            "0xcA11bde05977b3631167028862bE2a173976CA11"
+        );
+        let input = block_and_bridge_info_calldata([0xAA; 20]);
+        let args = call_args(MULTICALL3, input.clone(), 612);
+        assert_eq!(args.block, Some(BlockTag::Number(Nat256::from(612u64))));
+        assert_eq!(args.transaction.to, Some(Hex20::from(MULTICALL3)));
+        assert_eq!(args.transaction.input, Some(Hex::from(input)));
+    }
+
+    /// The EVM RPC canister's outcalls are replicated: every node of its subnet asks, and they
+    /// must agree. Every call names fixed block numbers, never a tag such as `latest`, whose
+    /// answer moves while the nodes ask.
+    #[test]
+    fn every_evm_rpc_call_names_fixed_blocks() {
+        let fixed = |tag: &Option<BlockTag>| matches!(tag, Some(BlockTag::Number(_)));
+        assert!(fixed(&call_args(MULTICALL3, vec![], 1).block));
+        assert!(fixed(
+            &call_args([0xAA; 20], bridge_info_calldata(), 1).block
+        ));
+        let logs = get_logs_args([0xAA; 20], 1, 2, &[0]);
+        assert!(fixed(&logs.from_block));
+        assert!(fixed(&logs.to_block));
+    }
+
+    #[test]
     fn bridge_info_is_read_at_a_fixed_block() {
-        let args = call_args([0xAA; 20], 600);
+        let args = call_args([0xAA; 20], bridge_info_calldata(), 600);
         assert_eq!(args.block, Some(BlockTag::Number(Nat256::from(600u64))));
         assert_eq!(args.transaction.to, Some(Hex20::from([0xAA; 20])));
         assert_eq!(

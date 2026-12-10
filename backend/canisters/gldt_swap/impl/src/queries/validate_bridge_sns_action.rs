@@ -1,4 +1,4 @@
-use crate::bridge::sns::validate_action;
+use crate::bridge::sns::validate;
 use crate::state::read_state;
 pub use gldt_swap_api_canister::validate_bridge_sns_action::{
     Args as ValidateBridgeSnsActionArgs, Response as ValidateBridgeSnsActionResponse,
@@ -12,5 +12,5 @@ use ic_cdk::update;
 pub fn validate_bridge_sns_action(
     action: ValidateBridgeSnsActionArgs,
 ) -> ValidateBridgeSnsActionResponse {
-    read_state(|s| validate_action(&s.data.bridge, &action))
+    read_state(|s| validate(s, &action))
 }

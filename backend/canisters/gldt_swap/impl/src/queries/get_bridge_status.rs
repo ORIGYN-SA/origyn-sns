@@ -3,6 +3,7 @@ use crate::bridge::evm::num::u256_to_nat;
 use crate::bridge::inbound::{evm_side, guard_holds};
 use crate::bridge::stable::{with_inbound, with_outbound, with_queue};
 use crate::bridge::state::{BridgeState, ChainState};
+use crate::model::settlement::settlement_status;
 use crate::state::read_state;
 use candid::Nat;
 pub use gldt_swap_api_canister::get_bridge_status::Response as GetBridgeStatusResponse;
@@ -39,6 +40,7 @@ pub fn get_bridge_status() -> GetBridgeStatusResponse {
                 .map(|signer| format_address(&signer.address)),
             alerts: bridge.alerts.iter().cloned().collect(),
             alerts_total: bridge.alerts_total,
+            settlement: settlement_status(&s.data.swap_system, &s.data.supply_gaps),
         }
     })
 }

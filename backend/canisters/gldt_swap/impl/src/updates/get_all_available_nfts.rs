@@ -10,11 +10,11 @@ use crate::state::read_state;
 async fn get_available_nfts(arg: GetAvailableNftsArgs) -> GetAvailableNftsResponse {
     let swap_configs = read_state(|s| s.data.swap_configs.clone());
     let principal = arg.unwrap_or(ic_cdk::api::canister_self());
-    let nft_guards = read_state(|s| s.data.nft_guards.clone());
+    let unavailable = read_state(|s| s.unavailable_nfts());
 
     Ok(swap_configs
         .collect_nfts(principal)
         .await?
-        .filter(&nft_guards)
+        .filter(&unavailable)
         .grouped)
 }
