@@ -7183,6 +7183,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "swapic_dex_check"
+version = "0.1.0"
+dependencies = [
+ "candid",
+ "candid_parser",
+ "clap",
+ "hex",
+ "ic-agent",
+ "ic-cbor",
+ "serde",
+ "serde_json",
+ "swapic_dex_api_canister",
+ "swapic_dex_core",
+ "tokio",
+]
+
+[[package]]
 name = "swapic_dex_core"
 version = "0.1.0"
 dependencies = [

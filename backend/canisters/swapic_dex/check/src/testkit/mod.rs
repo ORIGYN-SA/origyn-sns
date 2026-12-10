@@ -1,0 +1,941 @@
+//! An in-memory DEX for the unit tests: an event log written the way the canister writes it
+//! (through an overlay, chained, then applied), and a `Source` that answers the DEX's
+//! queries from the state the log built, the way the canister's views do. Tests plant one
+//! fault at a time through the source's knobs.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use candid::{Int, Nat, Principal};
+use swapic_dex_api_canister as api;
+use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
+use swapic_dex_api_canister::get_ticks::GetTicksArgs;
+use swapic_dex_api_canister::get_tokens::GetTokensArgs;
+use swapic_dex_api_canister::get_transfers::GetTransfersArgs;
+use swapic_dex_api_canister::{ConfigView, GetEventBytesResult, TickView, TokenView, TransferView};
+use swapic_dex_core::events::{
+    self, DepositReceipt, Event, EventKind, PauseBy, Source as PaidFrom,
+};
+use swapic_dex_core::invariants;
+use swapic_dex_core::journal::{
+    ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferKind, TransferRecord,
+    TransferState, WithdrawalAmounts,
+};
+use swapic_dex_core::math::constants::Q96;
+use swapic_dex_core::ops::{self, Commit, CreatePoolArgs, LiquidityAmounts, OpenPositionArgs};
+use swapic_dex_core::store::{apply, MemStore, Overlay, Store, StoreScan};
+use swapic_dex_core::types::{
+    Account, BuildVersion, Config, EventId, Fee, FeeTier, LedgerKind, Limits, PauseState, PoolId,
+    PoolKey, TickSpacing, TokenId, TokenInfo, TokenPauseBy, TransferId,
+};
+
+use crate::hash::Hash256;
+use crate::source::{CanisterInfo, Source, SourceError};
+
+/// The time of the first event, in nanoseconds.
+pub const START: u64 = 1_700_000_000_000_000_000;
+/// One second in nanoseconds: the events are one second apart.
+const SECOND: u64 = 1_000_000_000;
+/// The fee tier of the test pools.
+pub const POOL_FEE: u32 = 3_000;
+
+pub fn dex_id() -> Principal {
+    Principal::from_slice(&[0xDE, 1])
+}
+
+pub fn governance() -> Principal {
+    Principal::from_slice(&[0x60, 1])
+}
+
+pub fn guardian() -> Principal {
+    Principal::from_slice(&[0x47, 1])
+}
+
+pub fn user(n: u8) -> Principal {
+    Principal::from_slice(&[0x55, n])
+}
+
+pub fn ledger(n: u8) -> Principal {
+    Principal::from_slice(&[0x1E, n])
+}
+
+/// The account of user `n`: the default subaccount, or subaccount `[sub; 32]`.
+pub fn account(n: u8, sub: Option<u8>) -> Account {
+    Account::new(user(n), sub.map(|byte| [byte; 32]))
+}
+
+/// The DEX's own account on every ledger.
+pub fn dex_account() -> api::Account {
+    api::Account {
+        owner: dex_id(),
+        subaccount: None,
+    }
+}
+
+pub fn hash(byte: u8) -> Hash256 {
+    Hash256([byte; 32])
+}
+
+/// The module hash the fake DEX runs.
+pub fn dex_hash() -> Hash256 {
+    hash(0xDE)
+}
+
+/// The test install: one fee tier, small pages so every listing takes several.
+pub fn config() -> Config {
+    Config {
+        layout_version: 1,
+        version: BuildVersion {
+            major: 1,
+            minor: 2,
+            patch: 3,
+        },
+        commit_hash: "abc123".to_owned(),
+        test_mode: false,
+        sns_governance: governance(),
+        guardians: vec![guardian()],
+        paused: PauseState::default(),
+        protocol_fee_divisor: 0,
+        fee_tiers: vec![FeeTier {
+            fee: Fee::new(POOL_FEE).unwrap(),
+            tick_spacing: TickSpacing::new(60).unwrap(),
+        }],
+        limits: Limits {
+            max_swap_steps: 4_000,
+            max_quote_routes: 10,
+            max_quote_steps: 8_000,
+            max_page_size: 2,
+            max_events_per_page: 3,
+            max_in_flight_per_caller: 32,
+            max_in_flight_total: 2_000,
+            max_open_transfers_per_token: 1_000,
+            ledger_call_timeout_seconds: 120,
+            settle_interval_seconds: 60,
+            settle_batch: 20,
+        },
+    }
+}
+
+/// The limits of `config()` as candid text.
+pub const TEST_LIMITS: &str = "opt record {
+    max_swap_steps = 4000 : nat32; max_quote_routes = 10 : nat32; max_quote_steps = 8000 : nat32;
+    max_page_size = 2 : nat32; max_events_per_page = 3 : nat32;
+    max_in_flight_per_caller = 32 : nat32; max_in_flight_total = 2000 : nat32;
+    max_open_transfers_per_token = 1000 : nat32; ledger_call_timeout_seconds = 120 : nat32;
+    settle_interval_seconds = 60 : nat32; settle_batch = 20 : nat32 }";
+
+/// The install argument of `config()` as a proposal gives it, with `limits` as candid text.
+pub fn init_text(limits: &str) -> String {
+    format!(
+        r#"(variant {{ Init = record {{
+            test_mode = false;
+            version = record {{ major = 1 : nat32; minor = 2 : nat32; patch = 3 : nat32 }};
+            commit_hash = "abc123";
+            sns_governance = principal "{governance}";
+            guardians = vec {{ principal "{guardian}" }};
+            fee_tiers = vec {{ record {{ fee = 3000 : nat32; tick_spacing = 60 : int32 }} }};
+            limits = {limits};
+        }} }})"#,
+        governance = governance(),
+        guardian = guardian(),
+    )
+}
+
+/// A DEX's live state and its stored log.
+pub struct FakeDex {
+    pub live: MemStore,
+    pub blocks: Vec<Vec<u8>>,
+    pub tip: [u8; 32],
+}
+
+impl FakeDex {
+    /// The DEX right after its install: one `Installed` event.
+    pub fn installed() -> Self {
+        let mut dex = Self {
+            live: MemStore::default(),
+            blocks: Vec::new(),
+            tip: events::GENESIS_PARENT,
+        };
+        let config = config();
+        dex.commit(governance(), |ov, _| {
+            ov.set_config(config.clone());
+            EventKind::Installed { config }
+        });
+        dex
+    }
+
+    /// Approvals, deposits, a settled withdrawal, a pool with a position, a guardian pause
+    /// and its lifting: every query has rows to compare.
+    pub fn session() -> Self {
+        let mut dex = Self::installed();
+        let a = dex.approve(1, LedgerKind::Dfinity);
+        let b = dex.approve(2, LedgerKind::Other);
+        dex.deposit(a, account(1, None), 1_000_000);
+        dex.deposit(b, account(1, None), 1_000_000);
+        dex.deposit(a, account(1, Some(7)), 5_000);
+        dex.deposit(b, account(2, None), 3_000);
+        let withdrawal = dex.withdraw(a, account(1, Some(7)), 2_000, 10);
+        dex.settle(withdrawal);
+        let pool = dex.create_pool(a, b);
+        dex.open_position(account(1, None), pool, 100_000, 100_000);
+        dex.pause_swaps(true);
+        dex.pause_swaps(false);
+        dex
+    }
+
+    /// The number the next event gets.
+    pub fn next_event(&self) -> EventId {
+        EventId(u64::try_from(self.blocks.len()).unwrap())
+    }
+
+    /// One commit: `write` changes the overlay and returns the event's payload; the event is
+    /// stored and chained, then its changes are applied.
+    pub fn commit(
+        &mut self,
+        caller: Principal,
+        write: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> EventKind,
+    ) {
+        let event = self.next_event();
+        let now = START + event.0 * SECOND;
+        let mut overlay = Overlay::new(&self.live);
+        let kind = write(&mut overlay, Commit { now, event });
+        let event = Event {
+            time: now,
+            caller,
+            kind,
+            changes: overlay.into_changes(),
+            parent_hash: self.tip,
+        };
+        self.store(&event);
+    }
+
+    /// Stores `event` as the next block and applies its changes.
+    pub fn store(&mut self, event: &Event) {
+        let bytes = events::encode(event).unwrap();
+        apply(&mut self.live, &event.changes).unwrap();
+        self.tip = events::hash(&bytes);
+        self.blocks.push(bytes);
+    }
+
+    /// Approves ledger `n` with its module hash `[n; 32]` and controller `user(0xC0 + n)`.
+    pub fn approve(&mut self, n: u8, ledger_kind: LedgerKind) -> TokenId {
+        let id = TokenId(self.live.counters().next_token_id.0);
+        let approved_event = self.next_event();
+        let info = TokenInfo {
+            ledger: ledger(n),
+            symbol: format!("TOK{n}"),
+            decimals: 8,
+            fee: 10,
+            minting_account: Some(account(0xF0, None)),
+            approved_event,
+            paused: false,
+            ledger_kind,
+            ledger_module_hash: Some([n; 32]),
+            ledger_controllers: vec![user(0xC0 + n)],
+            paused_by: None,
+        };
+        self.commit(governance(), |ov, _| {
+            let token = ov.alloc_token_id().unwrap();
+            ov.set_token(token, info.clone());
+            EventKind::TokenApproved {
+                token,
+                ledger: info.ledger,
+                symbol: info.symbol,
+                decimals: info.decimals,
+                fee: info.fee,
+                minting_account: info.minting_account,
+                ledger_kind: info.ledger_kind,
+                ledger_controllers: info.ledger_controllers,
+                ledger_module_hash: info.ledger_module_hash,
+            }
+        });
+        id
+    }
+
+    /// A landed `deposit` call of `amount` into `from`'s DEX balance.
+    pub fn deposit(&mut self, token: TokenId, from: Account, amount: u128) {
+        let block_index = u128::from(self.next_event().0);
+        self.commit(from.owner, |ov, _| {
+            let receipt = DepositReceipt {
+                token,
+                from,
+                amount,
+                memo: [0; 16],
+                block_index,
+            };
+            ops::deposit(ov, &receipt).unwrap()
+        });
+    }
+
+    /// A `Deposited` event whose changes credit one unit more than its payload says: the
+    /// re-run of it diverges.
+    pub fn deposit_one_unit_too_many(&mut self, token: TokenId, from: Account, amount: u128) {
+        self.commit(from.owner, |ov, _| {
+            ov.add_balance(&from, token, amount + 1).unwrap();
+            EventKind::Deposited {
+                token,
+                from,
+                amount,
+                memo: [0; 16],
+                block_index: 0,
+            }
+        });
+    }
+
+    /// A withdrawal of `amount` to `from`'s own wallet, with `fee` on top, sent and waiting
+    /// for the ledger's answer.
+    pub fn withdraw(
+        &mut self,
+        token: TokenId,
+        from: Account,
+        amount: u128,
+        fee: u128,
+    ) -> TransferId {
+        let transfer = TransferId(self.live.counters().next_transfer_id.0);
+        self.commit(from.owner, |ov, commit| {
+            let id = ov.alloc_transfer_id().unwrap();
+            ov.sub_balance(&from, token, amount + fee).unwrap();
+            let start = RecordStart {
+                purpose: Purpose::Withdraw,
+                event: commit.event,
+                now: commit.now,
+            };
+            let amounts = WithdrawalAmounts { amount, fee };
+            let record =
+                TransferRecord::withdrawal(id, token, from, Owner::Account(from), amounts, start)
+                    .unwrap();
+            ov.set_transfer(id, Some(record));
+            EventKind::WithdrawStarted {
+                transfer: id,
+                token,
+                from,
+                to: from,
+                amount,
+                fee,
+            }
+        });
+        transfer
+    }
+
+    /// A deposit of `amount` from `from`'s wallet whose ledger answer was lost.
+    pub fn deposit_lost(&mut self, token: TokenId, from: Account, amount: u128) -> TransferId {
+        let transfer = TransferId(self.live.counters().next_transfer_id.0);
+        self.commit(from.owner, |ov, commit| {
+            let id = ov.alloc_transfer_id().unwrap();
+            let start = RecordStart {
+                purpose: Purpose::Deposit,
+                event: commit.event,
+                now: commit.now,
+            };
+            let mut record = TransferRecord::deposit(id, token, from, amount, start).unwrap();
+            record.state = TransferState::Unknown { since: commit.now };
+            record.any_unknown = true;
+            record.last_error = Some(ErrorText::new("SysUnknown"));
+            let memo = record.memo;
+            ov.set_transfer(id, Some(record));
+            EventKind::DepositStarted {
+                transfer: id,
+                token,
+                from,
+                amount,
+                purpose: Purpose::Deposit,
+                memo,
+                created_at_time: commit.now,
+                reply: LedgerReply::Unknown {
+                    message: ErrorText::new("SysUnknown"),
+                },
+            }
+        });
+        transfer
+    }
+
+    /// The ledger executed the withdrawal `transfer`: its record closes.
+    pub fn settle(&mut self, transfer: TransferId) {
+        self.commit(dex_id(), |ov, _| {
+            ov.set_transfer(transfer, None);
+            EventKind::TransferSettled {
+                transfer,
+                block_index: 99,
+                duplicate: false,
+            }
+        });
+    }
+
+    /// The record `transfer` turns Stuck.
+    pub fn stick(&mut self, transfer: TransferId) {
+        self.commit(dex_id(), |ov, commit| {
+            let mut record = ov.transfer(transfer).unwrap();
+            record.state = TransferState::Stuck { since: commit.now };
+            ov.set_transfer(transfer, Some(record));
+            EventKind::TransferStuck { transfer }
+        });
+    }
+
+    /// A pool of two approved tokens at price 1, on the test fee tier.
+    pub fn create_pool(&mut self, a: TokenId, b: TokenId) -> PoolId {
+        let pool = PoolId(self.live.counters().next_pool_id.0);
+        let ledger_a = self.live.token(a).unwrap().ledger;
+        let ledger_b = self.live.token(b).unwrap().ledger;
+        let (token0, token1) = if ledger_a < ledger_b {
+            (ledger_a, ledger_b)
+        } else {
+            (ledger_b, ledger_a)
+        };
+        self.commit(user(1), |ov, commit| {
+            let args = CreatePoolArgs {
+                token0,
+                token1,
+                fee: POOL_FEE,
+                sqrt_price_x96: Q96,
+            };
+            ops::create_pool(ov, &args, commit).unwrap().kind()
+        });
+        pool
+    }
+
+    /// A new position of `owner` from -60 to 60, paid from its DEX balance.
+    pub fn open_position(&mut self, owner: Account, pool: PoolId, amount0: u128, amount1: u128) {
+        self.commit(owner.owner, |ov, commit| {
+            let args = OpenPositionArgs {
+                owner,
+                source: PaidFrom::DexBalance,
+                pool,
+                tick_lower: -60,
+                tick_upper: 60,
+                amounts: LiquidityAmounts {
+                    amount0_desired: amount0,
+                    amount1_desired: amount1,
+                    amount0_min: 0,
+                    amount1_min: 0,
+                },
+                deadline: None,
+                deposits: [None, None],
+            };
+            let added = ops::open_position(ov, &args, commit).unwrap();
+            EventKind::LiquidityAdded(Box::new(added))
+        });
+    }
+
+    /// A guardian pauses swaps, or the SNS lifts the pause.
+    pub fn pause_swaps(&mut self, paused: bool) {
+        let (caller, by) = if paused {
+            (guardian(), PauseBy::Guardian)
+        } else {
+            (governance(), PauseBy::Sns)
+        };
+        self.commit(caller, |ov, _| {
+            let mut config = ov.config();
+            config.paused.swaps = paused;
+            ov.set_config(config.clone());
+            EventKind::PauseChanged {
+                by,
+                paused: config.paused,
+            }
+        });
+    }
+
+    /// `by` pauses `token`.
+    pub fn pause_token(&mut self, token: TokenId, by: TokenPauseBy) {
+        self.commit(guardian(), |ov, _| {
+            let mut info = ov.token(token).unwrap();
+            info.paused = true;
+            info.paused_by = Some(by);
+            ov.set_token(token, info);
+            EventKind::TokenPauseChanged {
+                token,
+                paused: true,
+                by,
+            }
+        });
+    }
+
+    /// The DEX's books of `token`: what it owes, in transit withdrawals included.
+    pub fn books(&self, token: TokenId) -> u128 {
+        invariants::holdings(&self.live)
+            .unwrap()
+            .get(&token)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// Changes a view of one query before the source answers it.
+type Edit<T> = Option<Box<dyn Fn(&mut T)>>;
+
+/// Changes a page of `get_transfers`, knowing what it was asked.
+type TransfersEdit = Option<Box<dyn Fn(&GetTransfersArgs, &mut Vec<TransferView>)>>;
+
+/// Faults planted in the answers.
+#[derive(Default)]
+pub struct Edits {
+    pub event_page: Edit<GetEventBytesResult>,
+    pub config: Edit<ConfigView>,
+    pub tokens: Edit<Vec<TokenView>>,
+    pub ticks: Edit<Vec<TickView>>,
+    pub balances: Edit<Vec<BalanceView>>,
+    pub transfer: Edit<Option<TransferView>>,
+    pub transfers: TransfersEdit,
+}
+
+/// The fake network: the DEX's queries answered from `dex`, ledgers that hold exactly the
+/// books unless told otherwise, and an empty SNS-W.
+pub struct FakeSource {
+    pub dex: RefCell<FakeDex>,
+    pub edits: RefCell<Edits>,
+    /// Replaces the data the certificate certifies.
+    pub certified: RefCell<Option<Vec<u8>>>,
+    /// Ledger balances of the DEX's account, by ledger; a ledger not named holds the books.
+    pub ledger_balances: RefCell<BTreeMap<Principal, Nat>>,
+    /// State tree answers, by canister; an approved ledger not named answers its approved
+    /// values, and the DEX answers `dex_hash()`.
+    pub canisters: RefCell<BTreeMap<Principal, CanisterInfo>>,
+    pub sns_ledgers: RefCell<Result<Vec<Principal>, SourceError>>,
+    pub sns_wasms: RefCell<BTreeMap<Hash256, i32>>,
+    pub sns_wasm_error: RefCell<Option<SourceError>>,
+    /// The method that fails, with a call error.
+    pub failing: Cell<Option<&'static str>>,
+    /// The log length checks that see a new event first: each one stores a deposit.
+    pub grow: Cell<u32>,
+    /// Every call, by method name.
+    pub calls: RefCell<Vec<&'static str>>,
+}
+
+impl FakeSource {
+    pub fn new(dex: FakeDex) -> Self {
+        Self {
+            dex: RefCell::new(dex),
+            edits: RefCell::new(Edits::default()),
+            certified: RefCell::new(None),
+            ledger_balances: RefCell::new(BTreeMap::new()),
+            canisters: RefCell::new(BTreeMap::new()),
+            sns_ledgers: RefCell::new(Ok(Vec::new())),
+            sns_wasms: RefCell::new(BTreeMap::new()),
+            sns_wasm_error: RefCell::new(None),
+            failing: Cell::new(None),
+            grow: Cell::new(0),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn session() -> Self {
+        Self::new(FakeDex::session())
+    }
+
+    pub fn called(&self, method: &'static str) -> bool {
+        self.calls.borrow().contains(&method)
+    }
+
+    fn enter(&self, method: &'static str, canister: Principal) -> Result<(), SourceError> {
+        self.calls.borrow_mut().push(method);
+        if self.failing.get() == Some(method) {
+            return Err(SourceError::Call {
+                canister,
+                method: method.to_owned(),
+                message: "the fake network refused".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn page_limit(&self, limit: Option<u32>) -> usize {
+        let max = self.dex.borrow().live.config().limits.max_page_size;
+        usize::try_from(limit.unwrap_or(100).min(max)).unwrap()
+    }
+}
+
+fn nat_u256(value: impl ToString) -> Nat {
+    Nat::from_str(&value.to_string()).unwrap()
+}
+
+pub fn wire_account(account: &Account) -> api::Account {
+    api::Account {
+        owner: account.owner,
+        subaccount: account.wire_subaccount().map(|bytes| bytes.to_vec()),
+    }
+}
+
+fn token_view(store: &MemStore, id: TokenId, info: TokenInfo) -> TokenView {
+    TokenView {
+        ledger: info.ledger,
+        symbol: info.symbol,
+        decimals: info.decimals,
+        fee: Nat::from(info.fee),
+        minting_account: info.minting_account.as_ref().map(wire_account),
+        protocol_fees: Nat::from(store.protocol_fees(id)),
+        approved_event: info.approved_event.0,
+        paused: info.paused,
+        paused_by: info.paused_by.map(|by| match by {
+            TokenPauseBy::Sns => api::TokenPauseBy::Sns,
+            TokenPauseBy::Guardian => api::TokenPauseBy::Guardian,
+            TokenPauseBy::Dex { transfer } => api::TokenPauseBy::Dex {
+                transfer: transfer.0,
+            },
+        }),
+        ledger_kind: match info.ledger_kind {
+            LedgerKind::Dfinity => api::LedgerKind::Dfinity,
+            LedgerKind::Other => api::LedgerKind::Other,
+        },
+        ledger_module_hash: info.ledger_module_hash.map(|hash| hash.to_vec()),
+        ledger_controllers: info.ledger_controllers,
+    }
+}
+
+fn transfer_view(store: &MemStore, record: &TransferRecord) -> TransferView {
+    TransferView {
+        id: record.id.0,
+        token: store.token(record.token).unwrap().ledger,
+        kind: match &record.kind {
+            TransferKind::Deposit { from } => api::TransferKind::Deposit {
+                from: wire_account(from),
+            },
+            TransferKind::Withdrawal { to } => api::TransferKind::Withdrawal {
+                to: wire_account(to),
+            },
+        },
+        owner: match &record.owner {
+            Owner::Account(account) => api::TransferOwner::Account(wire_account(account)),
+            Owner::Protocol => api::TransferOwner::Protocol,
+        },
+        amount: Nat::from(record.amount),
+        fee: record.fee.map(Nat::from),
+        memo: record.memo.to_vec(),
+        created_at_time: record.created_at_time,
+        purpose: match record.purpose {
+            Purpose::Deposit => api::TransferPurpose::Deposit,
+            Purpose::Withdraw => api::TransferPurpose::Withdraw,
+            Purpose::Swap => api::TransferPurpose::Swap,
+            Purpose::AddLiquidity => api::TransferPurpose::AddLiquidity,
+            Purpose::RemoveLiquidity => api::TransferPurpose::RemoveLiquidity,
+            Purpose::CollectFees => api::TransferPurpose::CollectFees,
+            Purpose::Refund => api::TransferPurpose::Refund,
+            Purpose::ProtocolFees => api::TransferPurpose::ProtocolFees,
+        },
+        event_id: record.event.0,
+        status: match record.state {
+            TransferState::InFlight { since } => api::OpenTransferStatus::InFlight { since },
+            TransferState::Unknown { since } => api::OpenTransferStatus::Pending { since },
+            TransferState::Stuck { since } => api::OpenTransferStatus::Stuck { since },
+        },
+        attempts: record.attempts,
+        last_error: record
+            .last_error
+            .as_ref()
+            .map(|text| text.as_str().to_owned()),
+    }
+}
+
+fn config_view(dex: &FakeDex) -> ConfigView {
+    let config = dex.live.config();
+    let counters = dex.live.counters();
+    let limits = config.limits;
+    let mut view = ConfigView {
+        version: Default::default(),
+        commit_hash: config.commit_hash,
+        sns_governance: config.sns_governance,
+        guardians: config.guardians,
+        paused: api::PauseState {
+            swaps: config.paused.swaps,
+            add_liquidity: config.paused.add_liquidity,
+            remove_liquidity: config.paused.remove_liquidity,
+            deposits: config.paused.deposits,
+            withdrawals: config.paused.withdrawals,
+        },
+        protocol_fee_divisor: config.protocol_fee_divisor,
+        fee_tiers: config
+            .fee_tiers
+            .iter()
+            .map(|tier| api::FeeTier {
+                fee: tier.fee.pips(),
+                tick_spacing: tier.tick_spacing.get(),
+            })
+            .collect(),
+        limits: api::Limits {
+            max_swap_steps: limits.max_swap_steps,
+            max_quote_routes: limits.max_quote_routes,
+            max_quote_steps: limits.max_quote_steps,
+            max_page_size: limits.max_page_size,
+            max_events_per_page: limits.max_events_per_page,
+            max_in_flight_per_caller: limits.max_in_flight_per_caller,
+            max_in_flight_total: limits.max_in_flight_total,
+            max_open_transfers_per_token: limits.max_open_transfers_per_token,
+            ledger_call_timeout_seconds: limits.ledger_call_timeout_seconds,
+            settle_interval_seconds: limits.settle_interval_seconds,
+            settle_batch: limits.settle_batch,
+        },
+        token_count: counters.next_token_id.0,
+        pool_count: counters.next_pool_id.0,
+        event_count: u64::try_from(dex.blocks.len()).unwrap(),
+        open_transfers: u64::try_from(dex.live.scan_transfers().len()).unwrap(),
+    };
+    view.version.major = config.version.major;
+    view.version.minor = config.version.minor;
+    view.version.patch = config.version.patch;
+    view
+}
+
+impl Source for FakeSource {
+    fn dex(&self) -> Principal {
+        dex_id()
+    }
+
+    async fn event_page(
+        &self,
+        start: u64,
+        length: u32,
+    ) -> Result<GetEventBytesResult, SourceError> {
+        self.enter("get_event_bytes", dex_id())?;
+        if length == 0 && self.grow.get() > 0 {
+            self.grow.set(self.grow.get() - 1);
+            self.dex
+                .borrow_mut()
+                .deposit(TokenId(0), account(9, None), 1);
+        }
+        let dex = self.dex.borrow();
+        let max = dex.live.config().limits.max_events_per_page;
+        let first = usize::try_from(start).unwrap().min(dex.blocks.len());
+        let blocks: Vec<Vec<u8>> = dex.blocks[first..]
+            .iter()
+            .take(usize::try_from(length.min(max)).unwrap())
+            .cloned()
+            .collect();
+        let mut page = GetEventBytesResult {
+            start,
+            blocks,
+            log_length: u64::try_from(dex.blocks.len()).unwrap(),
+            tip_hash: dex.tip.to_vec(),
+            certificate: Some(dex.tip.to_vec()),
+        };
+        if let Some(edit) = &self.edits.borrow().event_page {
+            edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    fn certified_data(&self, certificate: &[u8]) -> Result<Vec<u8>, SourceError> {
+        self.enter("certified_data", dex_id())?;
+        Ok(self
+            .certified
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| certificate.to_vec()))
+    }
+
+    async fn config(&self) -> Result<ConfigView, SourceError> {
+        self.enter("get_config", dex_id())?;
+        let mut view = config_view(&self.dex.borrow());
+        if let Some(edit) = &self.edits.borrow().config {
+            edit(&mut view);
+        }
+        Ok(view)
+    }
+
+    async fn tokens(&self, args: GetTokensArgs) -> Result<Vec<TokenView>, SourceError> {
+        self.enter("get_tokens", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let mut page: Vec<TokenView> = dex
+            .live
+            .scan_token_index()
+            .into_iter()
+            .filter(|(ledger, _)| args.start_after.is_none_or(|after| *ledger > after))
+            .take(limit)
+            .map(|(_, id)| token_view(&dex.live, id, dex.live.token(id).unwrap()))
+            .collect();
+        if let Some(edit) = &self.edits.borrow().tokens {
+            edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    async fn ticks(&self, args: GetTicksArgs) -> Result<Vec<TickView>, SourceError> {
+        self.enter("get_ticks", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let key = (
+            store.token_by_ledger(&args.pool.token0),
+            store.token_by_ledger(&args.pool.token1),
+            Fee::new(args.pool.fee),
+        );
+        let pool = match key {
+            (Some(token0), Some(token1), Ok(fee)) => store.pool_by_key(&PoolKey {
+                token0,
+                token1,
+                fee,
+            }),
+            _ => None,
+        };
+        let mut page: Vec<TickView> = store
+            .scan_ticks()
+            .into_iter()
+            .filter(|(id, tick, _)| {
+                Some(*id) == pool && args.start_after.is_none_or(|after| *tick > after)
+            })
+            .take(limit)
+            .map(|(_, tick, info)| TickView {
+                tick,
+                liquidity_gross: Nat::from(info.liquidity_gross),
+                liquidity_net: Int::from(info.liquidity_net),
+                fee_growth_outside0_x128: nat_u256(info.fee_growth_outside0_x128),
+                fee_growth_outside1_x128: nat_u256(info.fee_growth_outside1_x128),
+            })
+            .collect();
+        if let Some(edit) = &self.edits.borrow().ticks {
+            edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    async fn balances(&self, args: GetBalancesArgs) -> Result<Vec<BalanceView>, SourceError> {
+        self.enter("get_balances", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let store = &dex.live;
+        let after = args.start_after.as_ref().map(|cursor| {
+            let account = Account::from_wire(args.owner, cursor.subaccount.as_deref()).unwrap();
+            (account, store.token_by_ledger(&cursor.token).unwrap())
+        });
+        let mut page: Vec<BalanceView> = store
+            .scan_balances()
+            .into_iter()
+            .filter(|(account, token, _)| {
+                account.owner == args.owner
+                    && after.is_none_or(|(after, after_token)| {
+                        (*account, *token) > (after, after_token)
+                    })
+            })
+            .take(limit)
+            .map(|(account, token, amount)| BalanceView {
+                account: wire_account(&account),
+                token: store.token(token).unwrap().ledger,
+                amount: Nat::from(amount),
+            })
+            .collect();
+        if let Some(edit) = &self.edits.borrow().balances {
+            edit(&mut page);
+        }
+        Ok(page)
+    }
+
+    async fn transfer(&self, id: u64) -> Result<Option<TransferView>, SourceError> {
+        self.enter("get_transfer", dex_id())?;
+        let dex = self.dex.borrow();
+        let mut view = dex
+            .live
+            .transfer(TransferId(id))
+            .map(|record| transfer_view(&dex.live, &record));
+        if let Some(edit) = &self.edits.borrow().transfer {
+            edit(&mut view);
+        }
+        Ok(view)
+    }
+
+    async fn transfers(&self, args: GetTransfersArgs) -> Result<Vec<TransferView>, SourceError> {
+        self.enter("get_transfers", dex_id())?;
+        let limit = self.page_limit(args.limit);
+        let dex = self.dex.borrow();
+        let mut page: Vec<TransferView> = dex
+            .live
+            .scan_transfers()
+            .into_iter()
+            .filter(|(id, record)| {
+                let owned = match (&args.owner, &record.owner) {
+                    (None, _) => true,
+                    (Some(owner), Owner::Account(account)) => account.owner == *owner,
+                    (Some(_), Owner::Protocol) => false,
+                };
+                owned && args.start_after.is_none_or(|after| id.0 > after)
+            })
+            .take(limit)
+            .map(|(_, record)| transfer_view(&dex.live, &record))
+            .collect();
+        if let Some(edit) = &self.edits.borrow().transfers {
+            edit(&args, &mut page);
+        }
+        Ok(page)
+    }
+
+    async fn ledger_balance(
+        &self,
+        ledger: Principal,
+        account: api::Account,
+    ) -> Result<Nat, SourceError> {
+        self.enter("icrc1_balance_of", ledger)?;
+        assert_eq!(
+            account,
+            dex_account(),
+            "only the DEX's own account is asked"
+        );
+        if let Some(balance) = self.ledger_balances.borrow().get(&ledger) {
+            return Ok(balance.clone());
+        }
+        let dex = self.dex.borrow();
+        let token = dex.live.token_by_ledger(&ledger).unwrap();
+        Ok(Nat::from(dex.books(token)))
+    }
+
+    async fn canister_info(&self, canister: Principal) -> Result<CanisterInfo, SourceError> {
+        self.enter("read_state", canister)?;
+        if let Some(info) = self.canisters.borrow().get(&canister) {
+            return Ok(info.clone());
+        }
+        if canister == dex_id() {
+            return Ok(CanisterInfo {
+                module_hash: Some(dex_hash()),
+                controllers: vec![governance()],
+            });
+        }
+        let dex = self.dex.borrow();
+        let token = dex
+            .live
+            .token_by_ledger(&canister)
+            .ok_or(SourceError::StateTree {
+                canister,
+                message: "no such canister".to_owned(),
+            })?;
+        let info = dex.live.token(token).unwrap();
+        Ok(CanisterInfo {
+            module_hash: info.ledger_module_hash.map(Hash256),
+            controllers: info.ledger_controllers,
+        })
+    }
+
+    async fn sns_ledgers(&self) -> Result<Vec<Principal>, SourceError> {
+        self.enter("list_deployed_snses", Principal::anonymous())?;
+        self.sns_ledgers.borrow().clone()
+    }
+
+    async fn sns_wasm_type(&self, hash: Hash256) -> Result<Option<i32>, SourceError> {
+        self.enter("get_wasm", Principal::anonymous())?;
+        if let Some(error) = self.sns_wasm_error.borrow().clone() {
+            return Err(error);
+        }
+        Ok(self.sns_wasms.borrow().get(&hash).copied())
+    }
+}
+
+/// A new empty folder for one test, removed with everything in it when dropped.
+pub struct TempDir {
+    pub path: std::path::PathBuf,
+}
+
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "swapic_dex_check_test_{}_{name}",
+            std::process::id()
+        ));
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}

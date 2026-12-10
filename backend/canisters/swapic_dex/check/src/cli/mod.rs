@@ -1,0 +1,375 @@
+//! The command line: arguments, the command they ask for, and what the tool prints.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use candid::Principal;
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+
+use crate::agent::{AgentSource, Network, NetworkError, MAINNET_URL};
+use crate::command::{CommandError, EXIT_ERROR, EXIT_FAILED, EXIT_OK};
+use crate::hash::{Hash256, HashError};
+use crate::init_arg::{self, InitArgError};
+use crate::ledgers::{self, Ack};
+use crate::reviewed::{self, Os, ReviewedError};
+use crate::solvency;
+use crate::source::Source;
+use crate::verify::{self, VerifyOptions};
+
+#[cfg(test)]
+mod tests;
+
+const ABOUT: &str = "Checks a live Swapic DEX against its own certified event log.";
+
+const LONG_ABOUT: &str = "Checks a live Swapic DEX against its own certified event log.
+
+It reads mainnet by default, through https://icp-api.io, and checks every answer with the
+IC's signature and mainnet's root key.
+
+Exit status: 0 when every check passes, 1 when a check fails, 2 for a usage or network
+error.";
+
+#[derive(Debug, Parser)]
+#[command(name = "swapic_dex_check", version, about = ABOUT, long_about = LONG_ABOUT)]
+pub struct Cli {
+    /// The DEX canister id
+    #[arg(long, global = true, value_name = "CANISTER_ID")]
+    pub dex: Option<String>,
+
+    /// The IC API to read from
+    #[arg(long, global = true, value_name = "URL", default_value = MAINNET_URL)]
+    pub url: String,
+
+    /// Ask the network for its root key instead of using mainnet's. Only for a local or test
+    /// network: refused for mainnet URLs
+    #[arg(long, global = true)]
+    pub fetch_root_key: bool,
+
+    /// Print the result as JSON instead of lines
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Download the whole event log, check it against the tip hash the IC certifies, rebuild
+    /// the state from it, run every user operation again, and compare the rebuilt state with
+    /// every live query
+    Verify {
+        /// A file with the install argument as candid text,
+        /// (variant { Init = record { ... } }): the installed config must equal it
+        #[arg(long, value_name = "FILE")]
+        expect_init: Option<PathBuf>,
+
+        /// The module hash the DEX must run, as 64 hex digits
+        #[arg(long, value_name = "HEX")]
+        expect_module_hash: Option<String>,
+    },
+
+    /// Compare each approved token's balance on its ledger with the DEX's books. A shortfall
+    /// fails; a surplus is shown for information only
+    Solvency,
+
+    /// Check that each approved ledger still runs the code and has the controllers it was
+    /// approved with, or that a person reviewed
+    Ledgers {
+        /// The file of reviewed ledger values [default: reviewed-ledgers.json in the
+        /// swapic_dex_check folder of your config directory]
+        #[arg(long, value_name = "FILE")]
+        reviewed: Option<PathBuf>,
+
+        /// Record LEDGER's code HASH and its current controllers as reviewed, then check
+        #[arg(long, num_args = 2, value_names = ["LEDGER", "HASH"])]
+        ack: Option<Vec<String>>,
+    },
+}
+
+/// The command to run, with its arguments read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Task {
+    Verify(VerifyOptions),
+    Solvency,
+    Ledgers { reviewed: PathBuf, ack: Option<Ack> },
+}
+
+/// Everything a run needs, read from the arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub network: Network,
+    pub dex: Principal,
+    pub json: bool,
+    pub task: Task,
+}
+
+/// An argument the tool cannot use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageError {
+    MissingDex,
+    Principal {
+        flag: &'static str,
+        text: String,
+    },
+    Hash {
+        flag: &'static str,
+        error: HashError,
+    },
+    ReadFile {
+        path: PathBuf,
+        message: String,
+    },
+    InitArg(InitArgError),
+    Network(NetworkError),
+    /// No `--reviewed` file, and no config directory to put it in.
+    NoConfigDir,
+}
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingDex => f.write_str("--dex <CANISTER_ID> is required"),
+            Self::Principal { flag, text } => write!(f, "{flag}: {text:?} is not a principal"),
+            Self::Hash { flag, error } => write!(f, "{flag}: {error}"),
+            Self::ReadFile { path, message } => {
+                write!(f, "cannot read {}: {message}", path.display())
+            }
+            Self::InitArg(error) => write!(f, "--expect-init: {error}"),
+            Self::Network(error) => error.fmt(f),
+            Self::NoConfigDir => f.write_str(
+                "no config directory is known (HOME is not set): name the file with --reviewed <FILE>",
+            ),
+        }
+    }
+}
+
+fn principal(flag: &'static str, text: &str) -> Result<Principal, UsageError> {
+    Principal::from_text(text).map_err(|_| UsageError::Principal {
+        flag,
+        text: text.to_owned(),
+    })
+}
+
+fn hash(flag: &'static str, text: &str) -> Result<Hash256, UsageError> {
+    text.parse()
+        .map_err(|error| UsageError::Hash { flag, error })
+}
+
+impl Settings {
+    /// Reads the arguments; `var` gives environment variables, for the default path of the
+    /// reviewed file.
+    pub fn from_cli(cli: Cli, var: impl Fn(&str) -> Option<OsString>) -> Result<Self, UsageError> {
+        let network = Network {
+            url: cli.url,
+            fetch_root_key: cli.fetch_root_key,
+        };
+        network.check().map_err(UsageError::Network)?;
+        let dex = principal("--dex", &cli.dex.ok_or(UsageError::MissingDex)?)?;
+        let task = match cli.command {
+            Command::Verify {
+                expect_init,
+                expect_module_hash,
+            } => Task::Verify(VerifyOptions {
+                expect_init: expect_init.map(|path| read_init(&path)).transpose()?,
+                expect_module_hash: expect_module_hash
+                    .map(|text| hash("--expect-module-hash", &text))
+                    .transpose()?,
+            }),
+            Command::Solvency => Task::Solvency,
+            Command::Ledgers { reviewed, ack } => Task::Ledgers {
+                reviewed: match reviewed {
+                    Some(path) => path,
+                    None => {
+                        reviewed::default_path(Os::current(), var).ok_or(UsageError::NoConfigDir)?
+                    }
+                },
+                ack: match ack.as_deref() {
+                    Some([ledger, text]) => Some(Ack {
+                        ledger: principal("--ack", ledger)?,
+                        hash: hash("--ack", text)?,
+                    }),
+                    _ => None,
+                },
+            },
+        };
+        Ok(Self {
+            network,
+            dex,
+            json: cli.json,
+            task,
+        })
+    }
+}
+
+fn read_init(path: &Path) -> Result<swapic_dex_api_canister::InitArgs, UsageError> {
+    let text = std::fs::read_to_string(path).map_err(|error| UsageError::ReadFile {
+        path: path.to_owned(),
+        message: error.to_string(),
+    })?;
+    init_arg::parse(&text).map_err(UsageError::InitArg)
+}
+
+/// What a run prints, and its exit code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub code: u8,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Serialize)]
+struct JsonResult<'a, T> {
+    command: &'static str,
+    passed: bool,
+    result: &'a T,
+}
+
+#[derive(Serialize)]
+struct JsonError<'a> {
+    error: &'a str,
+}
+
+impl Output {
+    fn error(json: bool, code: u8, message: &str) -> Self {
+        let stdout = if json {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&JsonError { error: message }).unwrap_or_default()
+            )
+        } else {
+            String::new()
+        };
+        Self {
+            code,
+            stdout,
+            stderr: format!("error: {message}\n"),
+        }
+    }
+
+    fn outcome<T: Serialize>(
+        json: bool,
+        command: &'static str,
+        passed: bool,
+        lines: Vec<String>,
+        result: &T,
+    ) -> Self {
+        let stdout = if json {
+            let result = JsonResult {
+                command,
+                passed,
+                result,
+            };
+            serde_json::to_string_pretty(&result).unwrap_or_default()
+        } else {
+            lines.join("\n")
+        };
+        Self {
+            code: if passed { EXIT_OK } else { EXIT_FAILED },
+            stdout: format!("{stdout}\n"),
+            stderr: String::new(),
+        }
+    }
+
+    fn from_clap(error: &clap::Error) -> Self {
+        let text = error.render().to_string();
+        let code = if error.exit_code() == 0 {
+            EXIT_OK
+        } else {
+            EXIT_ERROR
+        };
+        let (stdout, stderr) = if error.use_stderr() {
+            (String::new(), text)
+        } else {
+            (text, String::new())
+        };
+        Self {
+            code,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+/// Runs the tool with `args` (the program name first) on the network they name.
+pub async fn run<I, T>(args: I) -> Output
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => return Output::from_clap(&error),
+    };
+    let json = cli.json;
+    let settings = match Settings::from_cli(cli, |name| std::env::var_os(name)) {
+        Ok(settings) => settings,
+        Err(error) => return Output::error(json, EXIT_ERROR, &error.to_string()),
+    };
+    match AgentSource::connect(&settings.network, settings.dex).await {
+        Ok(source) => execute(&source, settings).await,
+        Err(error) => Output::error(json, EXIT_ERROR, &error.to_string()),
+    }
+}
+
+/// `run` on a new async runtime, for `main`.
+pub fn run_blocking(args: impl IntoIterator<Item = OsString>) -> Output {
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(run(args)),
+        Err(error) => Output::error(false, EXIT_ERROR, &format!("cannot start: {error}")),
+    }
+}
+
+/// Runs the task of `settings` on `source`.
+pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
+    let json = settings.json;
+    match settings.task {
+        Task::Verify(options) => match verify::verify(source, &options).await {
+            Ok(outcome) => {
+                Output::outcome(json, "verify", outcome.passed(), outcome.lines(), &outcome)
+            }
+            Err(error) => command_error(json, &error),
+        },
+        Task::Solvency => match solvency::solvency(source).await {
+            Ok(outcome) => Output::outcome(
+                json,
+                "solvency",
+                outcome.passed(),
+                outcome.lines(),
+                &outcome,
+            ),
+            Err(error) => command_error(json, &error),
+        },
+        Task::Ledgers { reviewed, ack } => run_ledgers(source, json, &reviewed, ack).await,
+    }
+}
+
+fn command_error(json: bool, error: &CommandError) -> Output {
+    Output::error(json, error.exit_code(), &error.to_string())
+}
+
+fn reviewed_error(json: bool, error: &ReviewedError) -> Output {
+    Output::error(json, EXIT_ERROR, &error.to_string())
+}
+
+async fn run_ledgers<S: Source>(source: &S, json: bool, path: &Path, ack: Option<Ack>) -> Output {
+    let mut reviewed = match reviewed::load(path) {
+        Ok(reviewed) => reviewed,
+        Err(error) => return reviewed_error(json, &error),
+    };
+    let outcome = match ledgers::ledgers(source, &mut reviewed, ack).await {
+        Ok(outcome) => outcome,
+        Err(error) => return command_error(json, &error),
+    };
+    if outcome.acked.is_some() {
+        if let Err(error) = reviewed::save(path, &reviewed) {
+            return reviewed_error(json, &error);
+        }
+    }
+    Output::outcome(json, "ledgers", outcome.passed(), outcome.lines(), &outcome)
+}
