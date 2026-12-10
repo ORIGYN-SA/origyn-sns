@@ -695,7 +695,9 @@ fn finding_d3_replicated_quote_cost_bounded() {
         });
         assert!(whole > 0 && whole < routes.len(), "{whole} routes");
         assert!(
-            replies[..whole].iter().all(|reply| *reply == too_many_steps)
+            replies[..whole]
+                .iter()
+                .all(|reply| *reply == too_many_steps)
                 && replies[whole..].iter().all(|reply| *reply == used_up),
             "{replies:?}"
         );
