@@ -647,24 +647,24 @@ U0643	v4-periphery	test/PositionDescriptor.t.sol	352		test_tokenURI_revertsWithI
 U0644	v4-periphery	test/SafeCallback.t.sol	19		test_poolManagerAddress	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0645	v4-periphery	test/SafeCallback.t.sol	23		test_unlock	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0646	v4-periphery	test/SafeCallback.t.sol	28		test_unlockRevert	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
-U0647	v4-periphery	test/StateViewTest.t.sol	43		test_getSlot0	impl	TODO
-U0648	v4-periphery	test/StateViewTest.t.sol	63		test_getTickLiquidity	impl	TODO
-U0649	v4-periphery	test/StateViewTest.t.sol	76		test_fuzz_getTickLiquidity	impl	TODO
-U0650	v4-periphery	test/StateViewTest.t.sol	99		test_fuzz_getTickLiquidity_two_positions	impl	TODO
-U0651	v4-periphery	test/StateViewTest.t.sol	162		test_getFeeGrowthGlobals0	impl	TODO
-U0652	v4-periphery	test/StateViewTest.t.sol	183		test_getFeeGrowthGlobals1	impl	TODO
-U0653	v4-periphery	test/StateViewTest.t.sol	203		test_getLiquidity	impl	TODO
-U0654	v4-periphery	test/StateViewTest.t.sol	212		test_fuzz_getLiquidity	impl	TODO
-U0655	v4-periphery	test/StateViewTest.t.sol	226		test_getTickBitmap	impl	TODO
-U0656	v4-periphery	test/StateViewTest.t.sol	246		test_fuzz_getTickBitmap	impl	TODO
-U0657	v4-periphery	test/StateViewTest.t.sol	264		test_getPositionInfo	impl	TODO
-U0658	v4-periphery	test/StateViewTest.t.sol	290		test_fuzz_getPositionInfo	impl	TODO
-U0659	v4-periphery	test/StateViewTest.t.sol	329		test_getTickFeeGrowthOutside	impl	TODO
-U0660	v4-periphery	test/StateViewTest.t.sol	356		test_getTickInfo	impl	TODO
-U0661	v4-periphery	test/StateViewTest.t.sol	386		test_getFeeGrowthInside	impl	TODO
-U0662	v4-periphery	test/StateViewTest.t.sol	415		test_fuzz_getFeeGrowthInside	impl	TODO
-U0663	v4-periphery	test/StateViewTest.t.sol	447		test_getPositionLiquidity	impl	TODO
-U0664	v4-periphery	test/StateViewTest.t.sol	460		test_fuzz_getPositionLiquidity	impl	TODO
+U0647	v4-periphery	test/StateViewTest.t.sol	43		test_getSlot0	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_slot0
+U0648	v4-periphery	test/StateViewTest.t.sol	63		test_getTickLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_get_tick_liquidity
+U0649	v4-periphery	test/StateViewTest.t.sol	76		test_fuzz_getTickLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_fuzz_get_tick_liquidity
+U0650	v4-periphery	test/StateViewTest.t.sol	99		test_fuzz_getTickLiquidity_two_positions	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_fuzz_get_tick_liquidity_two_positions
+U0651	v4-periphery	test/StateViewTest.t.sol	162		test_getFeeGrowthGlobals0	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_fee_growth_globals0
+U0652	v4-periphery	test/StateViewTest.t.sol	183		test_getFeeGrowthGlobals1	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_fee_growth_globals1
+U0653	v4-periphery	test/StateViewTest.t.sol	203		test_getLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_liquidity
+U0654	v4-periphery	test/StateViewTest.t.sol	212		test_fuzz_getLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_fuzz_get_liquidity
+U0655	v4-periphery	test/StateViewTest.t.sol	226		test_getTickBitmap	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_get_tick_bitmap
+U0656	v4-periphery	test/StateViewTest.t.sol	246		test_fuzz_getTickBitmap	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_fuzz_get_tick_bitmap
+U0657	v4-periphery	test/StateViewTest.t.sol	264		test_getPositionInfo	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_position_info
+U0658	v4-periphery	test/StateViewTest.t.sol	290		test_fuzz_getPositionInfo	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_fuzz_get_position_info
+U0659	v4-periphery	test/StateViewTest.t.sol	329		test_getTickFeeGrowthOutside	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_get_tick_fee_growth_outside
+U0660	v4-periphery	test/StateViewTest.t.sol	356		test_getTickInfo	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::test_get_tick_info
+U0661	v4-periphery	test/StateViewTest.t.sol	386		test_getFeeGrowthInside	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_fee_growth_inside
+U0662	v4-periphery	test/StateViewTest.t.sol	415		test_fuzz_getFeeGrowthInside	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_fuzz_get_fee_growth_inside
+U0663	v4-periphery	test/StateViewTest.t.sol	447		test_getPositionLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_get_position_liquidity
+U0664	v4-periphery	test/StateViewTest.t.sol	460		test_fuzz_getPositionLiquidity	impl	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::test_fuzz_get_position_liquidity
 U0665	v4-periphery	test/UniswapV4DeployerCompetition.t.sol	39		test_defaultSalt_deploy_succeeds	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0666	v4-periphery	test/UniswapV4DeployerCompetition.t.sol	52		test_updateBestAddress_succeeds	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0667	v4-periphery	test/UniswapV4DeployerCompetition.t.sol	81		test_updateBestAddress_reverts_CompetitionOver	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
@@ -2465,10 +2465,10 @@ U2461	v3-periphery	test/SwapRouter.spec.ts	805		WETH9 -> 0	route	na:native ETH i
 U2462	v3-periphery	test/SwapRouter.spec.ts	834		0 -> WETH9	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2463	v3-periphery	test/SwapRouter.spec.ts	860		#sweepTokenWithFee	route	na:the router never holds tokens; outputs land in a DEX balance or a wallet
 U2464	v3-periphery	test/SwapRouter.spec.ts	887		#unwrapWETH9WithFee	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
-U2465	v3-periphery	test/TickLens.spec.ts	118		works for min/max	impl	TODO
-U2466	v3-periphery	test/TickLens.spec.ts	138		works for min/max and -2/-1/0/1	impl	TODO
-U2467	v3-periphery	test/TickLens.spec.ts	194		gas for single populated tick	impl	TODO
-U2468	v3-periphery	test/TickLens.spec.ts	203		fully populated ticks	impl	TODO
+U2465	v3-periphery	test/TickLens.spec.ts	118		works for min/max	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::works_for_min_max
+U2466	v3-periphery	test/TickLens.spec.ts	138		works for min/max and -2/-1/0/1	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::works_for_min_max_and_minus_2_minus_1_0_1
+U2467	v3-periphery	test/TickLens.spec.ts	194		gas for single populated tick	impl	na:EVM gas: the test only snapshots the gas of the call
+U2468	v3-periphery	test/TickLens.spec.ts	203		fully populated ticks	impl	rust:backend/canisters/swapic_dex/impl/src/views/tests.rs::fully_populated_ticks
 U2469	v3-periphery	test/V3Migrator.spec.ts	123		fails if v3 pool is not initialized	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2470	v3-periphery	test/V3Migrator.spec.ts	144		works once v3 pool is initialized	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2471	v3-periphery	test/V3Migrator.spec.ts	178		works for partial	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
@@ -2578,8 +2578,8 @@ U2574	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	27	snapshot	Sw
 U2575	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	29	snapshot	SwapRouter gas tests #exactOutputSingle 0 -> WETH9 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2576	v3-periphery	test/__snapshots__/SwapRouter.gas.spec.ts.snap	31	snapshot	SwapRouter gas tests #exactOutputSingle WETH9 -> 0 1	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U2577	v3-periphery	test/__snapshots__/SwapRouter.spec.ts.snap	3	snapshot	SwapRouter bytecode size 1	route	na:EVM bytecode size and init code hash; a canister has neither
-U2578	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	3	snapshot	TickLens #getPopulatedTicksInWord fully populated ticks 1	impl	TODO
-U2579	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	5	snapshot	TickLens #getPopulatedTicksInWord gas for single populated tick 1	impl	TODO
+U2578	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	3	snapshot	TickLens #getPopulatedTicksInWord fully populated ticks 1	impl	na:EVM gas: a gas snapshot value
+U2579	v3-periphery	test/__snapshots__/TickLens.spec.ts.snap	5	snapshot	TickLens #getPopulatedTicksInWord gas for single populated tick 1	impl	na:EVM gas: a gas snapshot value
 U2580	v3-periphery	test/__snapshots__/V3Migrator.spec.ts.snap	3	snapshot	V3Migrator #migrate gas 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2581	v3-core	contracts/test/BitMathEchidnaTest.sol	7	echidna	mostSignificantBitInvariant	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::echidna_most_significant_bit_invariant
 U2582	v3-core	contracts/test/BitMathEchidnaTest.sol	13	echidna	leastSignificantBitInvariant	math	rust:backend/canisters/swapic_dex/core/src/math/bit_math/tests.rs::echidna_least_significant_bit_invariant

@@ -1,11 +1,13 @@
 use alloy_primitives::U256;
 use candid::{Nat, Principal};
 use ic_stable_structures::VectorMemory;
+use proptest::prelude::*;
 use swapic_dex_api_canister as api;
 use swapic_dex_api_canister::add_liquidity::AddLiquidityArgs;
 use swapic_dex_api_canister::collect_fees::{CollectFeesArgs, CollectFeesOk};
 use swapic_dex_api_canister::open_position::OpenPositionArgs;
 use swapic_dex_api_canister::remove_liquidity::{RemoveLiquidityArgs, RemoveLiquidityOk};
+use swapic_dex_core::math::tick_math::{max_usable_tick, min_usable_tick};
 use swapic_dex_core::store::StoreMut;
 use swapic_dex_core::types::{Account, PoolId, PositionId, PositionState};
 
@@ -17,6 +19,8 @@ use crate::testing::{
     add_pool, add_token, init_args, installed_state, ledger, reads_of, state_on, user, TestEnv,
     TestState,
 };
+use crate::views::config_view;
+use crate::views::tests::{fuzzy_liquidity, StateViewPool, ETHER, SPACING};
 
 fn nat(value: u128) -> Nat {
     Nat::from(value)
@@ -405,4 +409,251 @@ fn position_value_total_is_its_principal_plus_its_fees() {
         view.amount1 + view.tokens_owed1,
         removed.amount1 + removed.fees1
     );
+}
+
+// Uniswap v4-periphery's StateViewTest: its pool and position reads, through get_pool,
+// get_pools, get_position and get_positions. Its tick reads and the pool it builds are in
+// views/tests.rs.
+
+/// A number of the views as a U256.
+fn u256(value: &Nat) -> U256 {
+    U256::from_be_slice(&value.0.to_bytes_be())
+}
+
+/// StateViewTest's fee growth of a swap that stays in one range: the 0.3% fee of `amount`
+/// per unit of `liquidity`, in Q128.
+fn fee_growth_of(amount: u128, liquidity: u128) -> Nat {
+    let fee = U256::from(amount) * U256::from(3u8) / U256::from(1_000u16);
+    nat_from_u256((fee << 128) / U256::from(liquidity))
+}
+
+/// StateView's `getFeeGrowthInside`, computed live from what get_pool and get_ticks show: the
+/// pool's growth less the growth below the range and above it, as Uniswap computes it.
+fn fee_growth_inside(pool: &StateViewPool, (lower, upper): (i32, i32)) -> (U256, U256) {
+    let view = pool.view();
+    let (lower_tick, upper_tick) = (pool.tick(lower), pool.tick(upper));
+    let inside = |global: &Nat, lower_outside: &Nat, upper_outside: &Nat| {
+        let global = u256(global);
+        let below = if view.tick >= lower {
+            u256(lower_outside)
+        } else {
+            global.wrapping_sub(u256(lower_outside))
+        };
+        let above = if view.tick < upper {
+            u256(upper_outside)
+        } else {
+            global.wrapping_sub(u256(upper_outside))
+        };
+        global.wrapping_sub(below).wrapping_sub(above)
+    };
+    (
+        inside(
+            &view.fee_growth_global0_x128,
+            &lower_tick.fee_growth_outside0_x128,
+            &upper_tick.fee_growth_outside0_x128,
+        ),
+        inside(
+            &view.fee_growth_global1_x128,
+            &lower_tick.fee_growth_outside1_x128,
+            &upper_tick.fee_growth_outside1_x128,
+        ),
+    )
+}
+
+/// The fee growth inside its range a position last booked, as get_position shows it.
+fn last_fee_growth(view: &PositionView) -> (U256, U256) {
+    (
+        u256(&view.fee_growth_inside0_last_x128),
+        u256(&view.fee_growth_inside1_last_x128),
+    )
+}
+
+#[test]
+fn test_get_slot0() {
+    let (pool, _, _) = StateViewPool::crossed();
+    let view = pool.view();
+    // Uniswap's numbers, which it checked against the pool manager's own getter.
+    assert_eq!(view.tick, -139);
+    assert_eq!(
+        view.sqrt_price_x96,
+        nat(78_680_104_762_184_586_858_280_382_455)
+    );
+    // The LP fee is the pool's fee tier. The protocol fee is one divisor for every pool,
+    // which get_config shows.
+    assert_eq!(view.pool.fee, 3_000);
+    assert_eq!(config_view(&pool.state).protocol_fee_divisor, 0);
+    // get_pools shows the same view.
+    let args = GetPoolsArgs {
+        start_after: None,
+        limit: None,
+    };
+    assert_eq!(pools_page(&pool.state, &args), [view]);
+}
+
+#[test]
+fn test_get_fee_growth_globals0() {
+    let mut pool = StateViewPool::new();
+    let liquidity = 10_000 * ETHER;
+    pool.open((-60, 60), liquidity);
+    let view = pool.view();
+    assert_eq!(view.fee_growth_global0_x128, nat(0));
+    assert_eq!(view.fee_growth_global1_x128, nat(0));
+    // A sale of token0 pays its fee in token0.
+    let amount = 10 * ETHER;
+    pool.swap(true, amount);
+    let view = pool.view();
+    assert_eq!(
+        view.fee_growth_global0_x128,
+        fee_growth_of(amount, liquidity)
+    );
+    assert_eq!(view.fee_growth_global1_x128, nat(0));
+}
+
+#[test]
+fn test_get_fee_growth_globals1() {
+    let mut pool = StateViewPool::new();
+    let liquidity = 10_000 * ETHER;
+    pool.open((-60, 60), liquidity);
+    let view = pool.view();
+    assert_eq!(view.fee_growth_global0_x128, nat(0));
+    assert_eq!(view.fee_growth_global1_x128, nat(0));
+    // A sale of token1 pays its fee in token1.
+    let amount = 10 * ETHER;
+    pool.swap(false, amount);
+    let view = pool.view();
+    assert_eq!(view.fee_growth_global0_x128, nat(0));
+    assert_eq!(
+        view.fee_growth_global1_x128,
+        fee_growth_of(amount, liquidity)
+    );
+}
+
+#[test]
+fn test_get_liquidity() {
+    let mut pool = StateViewPool::new();
+    pool.open((-60, 60), 10 * ETHER);
+    pool.open((-120, 120), 10 * ETHER);
+    assert_eq!(pool.view().liquidity, nat(20 * ETHER));
+}
+
+#[test]
+fn test_get_position_info() {
+    let mut pool = StateViewPool::new();
+    let id = pool.open((-60, 60), 10_000 * ETHER);
+    // A sale of token0 that stays in the range earns the position fees in token0.
+    pool.swap(true, 10 * ETHER);
+    assert_ne!(pool.view().tick, -139);
+    pool.poke(id);
+    let view = pool.position(id);
+    assert_eq!(view.liquidity, nat(10_000 * ETHER));
+    assert_ne!(view.fee_growth_inside0_last_x128, nat(0));
+    assert_eq!(view.fee_growth_inside1_last_x128, nat(0));
+}
+
+#[test]
+fn test_get_fee_growth_inside() {
+    let (mut pool, narrow, _) = StateViewPool::crossed();
+    assert_eq!(pool.view().tick, -139);
+    let inside = fee_growth_inside(&pool, (-60, 60));
+    let before = pool.position(narrow);
+    pool.poke(narrow);
+    let after = pool.position(narrow);
+    assert_ne!(inside.0, U256::ZERO);
+    assert_eq!(last_fee_growth(&after), inside);
+    // get_position showed the fees the poke books before it booked them.
+    assert_ne!(before.tokens_owed0, nat(0));
+    assert_eq!(
+        (before.tokens_owed0, before.tokens_owed1),
+        (after.tokens_owed0, after.tokens_owed1)
+    );
+}
+
+#[test]
+fn test_get_position_liquidity() {
+    let mut pool = StateViewPool::new();
+    let id = pool.open((-60, 60), 10_000 * ETHER);
+    assert_eq!(pool.position(id).liquidity, nat(10_000 * ETHER));
+}
+
+proptest! {
+    // A fresh canister costs most of a case, so the cases are few.
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    #[test]
+    fn test_fuzz_get_liquidity((range, liquidity) in fuzzy_liquidity(1)) {
+        let mut pool = StateViewPool::new();
+        pool.open(range, liquidity);
+        let view = pool.view();
+        // Liquidity out of range is not active.
+        let active = if view.tick < range.0 || view.tick >= range.1 { 0 } else { liquidity };
+        prop_assert_eq!(view.liquidity, nat(active));
+    }
+
+    #[test]
+    fn test_fuzz_get_position_info(
+        (range, liquidity) in fuzzy_liquidity(1),
+        amount in 1..=i128::MAX.unsigned_abs(),
+        zero_for_one in any::<bool>(),
+    ) {
+        let mut pool = StateViewPool::new();
+        let (id, paid0, paid1) = pool.open_paid(range, liquidity);
+        // A range that holds one token earns fees only from sales of the other.
+        let zero_for_one = if paid0 == 0 {
+            true
+        } else if paid1 == 0 {
+            false
+        } else {
+            zero_for_one
+        };
+        pool.swap(zero_for_one, amount);
+        pool.poke(id);
+        let view = pool.position(id);
+        prop_assert_eq!(&view.liquidity, &nat(liquidity));
+        let (sold, bought) = if zero_for_one {
+            (&view.fee_growth_inside0_last_x128, &view.fee_growth_inside1_last_x128)
+        } else {
+            (&view.fee_growth_inside1_last_x128, &view.fee_growth_inside0_last_x128)
+        };
+        prop_assert_ne!(sold, &nat(0));
+        prop_assert_eq!(bought, &nat(0));
+    }
+
+    // The fuzzed position may share the full range's ticks, so both take Uniswap's tight
+    // bound: half of a tick's maximum.
+    #[test]
+    fn test_fuzz_get_fee_growth_inside(
+        (range, liquidity) in fuzzy_liquidity(2),
+        zero_for_one in any::<bool>(),
+    ) {
+        let mut pool = StateViewPool::new();
+        let full = (min_usable_tick(SPACING).unwrap(), max_usable_tick(SPACING).unwrap());
+        pool.open(full, 10_000 * ETHER);
+        let id = pool.open(range, liquidity);
+        pool.swap(zero_for_one, 100 * ETHER);
+        let inside = fee_growth_inside(&pool, range);
+        pool.poke(id);
+        prop_assert_eq!(last_fee_growth(&pool.position(id)), inside);
+    }
+
+    #[test]
+    fn test_fuzz_get_position_liquidity(
+        (a, liquidity_a) in fuzzy_liquidity(1),
+        (b, liquidity_b) in fuzzy_liquidity(1),
+    ) {
+        // Uniswap's test takes two positions that share no tick.
+        prop_assume!(a.0 != b.0 && a.0 != b.1 && b.0 != a.1 && a.1 != b.1);
+        let mut pool = StateViewPool::new();
+        let id_a = pool.open(a, liquidity_a);
+        let id_b = pool.open(b, liquidity_b);
+        prop_assert_eq!(pool.position(id_a).liquidity, nat(liquidity_a));
+        prop_assert_eq!(pool.position(id_b).liquidity, nat(liquidity_b));
+        // get_positions lists both, in opening order.
+        let args = GetPositionsArgs {
+            owner: account_to_wire(&StateViewPool::owner()),
+            start_after: None,
+            limit: None,
+        };
+        let listed = positions_page(&pool.state, &args);
+        prop_assert_eq!(listed, vec![pool.position(id_a), pool.position(id_b)]);
+    }
 }
