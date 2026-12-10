@@ -25,13 +25,15 @@ pub const MAX_COMMIT_HASH_BYTES: usize = 64;
 /// The page size of a listing that names no limit.
 pub const DEFAULT_PAGE_LIMIT: u32 = 100;
 
-/// The limits a fresh install gets when its argument names none. The step limits are
-/// provisional until the worst swap and quote are measured.
+/// The limits a fresh install gets when its argument names none. The step limits come from
+/// the measured worst cases (integration test `cost.rs`): the worst four-hop swap from a
+/// wallet to a wallet costs about 317 K instructions a step, so 5,000 steps keep it near
+/// 1.6 B; a quote costs about 88 K a step, so quote_many's 10,000 shared steps stay near 0.9 B.
 pub fn default_limits() -> Limits {
     Limits {
-        max_swap_steps: 4_000,
+        max_swap_steps: 5_000,
         max_quote_routes: 10,
-        max_quote_steps: 8_000,
+        max_quote_steps: 10_000,
         max_page_size: 500,
         max_events_per_page: 1_000,
         max_in_flight_per_caller: 32,
@@ -63,7 +65,7 @@ pub struct LimitError {
 pub fn limit_ranges(limits: &Limits) -> [(LimitRange, u32); 11] {
     let range = |name, min, max| LimitRange { name, min, max };
     [
-        (range("max_swap_steps", 1, 16_000), limits.max_swap_steps),
+        (range("max_swap_steps", 1, 10_000), limits.max_swap_steps),
         (range("max_quote_routes", 1, 20), limits.max_quote_routes),
         (range("max_quote_steps", 1, 16_000), limits.max_quote_steps),
         (range("max_page_size", 1, 1_000), limits.max_page_size),

@@ -236,16 +236,16 @@ fn snapshot_refresh_token_fee() {
 fn snapshot_set_limits_names_only_the_limits_it_sets() {
     let old = default_limits();
     let new = Limits {
-        max_swap_steps: 5_000,
+        max_swap_steps: 6_000,
         settle_batch: 30,
         ..old
     };
     let mut set = [None; 11];
-    set[0] = Some(5_000);
+    set[0] = Some(6_000);
     set[10] = Some(30);
     assert_eq!(
         set_limits(&old, &new, &set),
-        "Limits: max_swap_steps 4000 → 5000; settle_batch 20 → 30."
+        "Limits: max_swap_steps 5000 → 6000; settle_batch 20 → 30."
     );
 }
 

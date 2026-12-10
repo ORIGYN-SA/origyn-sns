@@ -2,6 +2,7 @@
 //! - the whole event log, downloaded with `get_event_bytes`, is one hash chain from the first
 //!   event to the tip hash, and the IC certificate of the reply, signed for this PocketIC
 //!   instance, holds that tip hash as the DEX's certified data;
+//! - re-running every engine event of the log with this code gives what the log recorded;
 //! - the state rebuilt from the events is the canister's state (`debug_state_dump`), row for row;
 //! - that state keeps every invariant of `swapic_dex_core::invariants`;
 //! - every approved token is solvent: see `check_solvency`.
@@ -48,10 +49,13 @@ pub fn check(env: &DexEnv) {
         "the certificate does not certify the tip hash"
     );
 
-    let events = log
+    let events: Vec<events::Event> = log
         .blocks
         .iter()
-        .map(|bytes| events::decode(bytes).expect("a stored event does not decode"));
+        .map(|bytes| events::decode(bytes).expect("a stored event does not decode"))
+        .collect();
+    let rerun = replay::rerun(&events).expect("the events do not re-run");
+    assert_eq!(rerun.divergences, vec![], "a re-run differs from the log");
     let rebuilt = replay::rebuild(events).expect("the events do not rebuild a state");
     let state = Snapshot::decode(&env.state_dump()).expect("the state dump does not decode");
     let diff = replay::diff(&rebuilt, &state);

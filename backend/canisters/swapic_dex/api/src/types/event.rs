@@ -133,6 +133,14 @@ pub struct Minimums {
     pub amount1: Nat,
 }
 
+/// The most of each token an add was allowed to take: Uniswap's `amount0Desired` and
+/// `amount1Desired`.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DesiredAmounts {
+    pub amount0: Nat,
+    pub amount1: Nat,
+}
+
 /// One hop of a swap as it ran.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct HopRecord {
@@ -188,6 +196,8 @@ pub struct LiquidityAddedRecord {
     pub returned: Vec<DeliveryRecord>,
     /// The wallet deposits that paid, credited by this event; none for a DEX balance source.
     pub deposits: Vec<DepositReceiptRecord>,
+    /// With `minimums`, the request the liquidity was computed from.
+    pub desired: DesiredAmounts,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]

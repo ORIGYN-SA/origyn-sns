@@ -8,6 +8,7 @@ pub mod custody;
 pub mod fake_ledger;
 pub mod governance;
 pub mod ledgers;
+pub mod trading;
 
 use std::cell::RefCell;
 use std::rc::Rc;

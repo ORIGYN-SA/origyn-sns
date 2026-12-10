@@ -738,7 +738,7 @@ fn every_problem_reads_as_text() {
         (Problem::NoLimitSet, "SetLimits sets no limit".to_owned()),
         (
             Problem::Limit(LimitError { range, value: 0 }),
-            "max_swap_steps must be 1 to 16000, not 0".to_owned(),
+            "max_swap_steps must be 1 to 10000, not 0".to_owned(),
         ),
         (
             Problem::Guardians(GuardianListError::TooMany { count: 4 }),

@@ -601,16 +601,16 @@ U0597	v4-core	test/utils/SwapHelper.t.sol	111		test_swapNativeInput_helper_nonna
 U0598	v4-core	test/utils/SwapHelper.t.sol	117		test_swapNativeInput_helper_nonnative_zeroForOne_exactOutput	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0599	v4-core	test/utils/SwapHelper.t.sol	123		test_swapNativeInput_helper_nonnative_oneForZero_exactInput	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
 U0600	v4-core	test/utils/SwapHelper.t.sol	129		test_swapNativeInput_helper_nonnative_oneForZero_exactOutput	na	na:v4 EVM plumbing (ERC-6909, currency settle/sync, transient deltas, lock, extsload, slot packing, keccak pool id); the IC design uses plain DEX balances, a ledger journal and numeric ids
-U0601	v4-periphery	test/BaseActionsRouter.t.sol	20		test_swap_suceeds	route	TODO
-U0602	v4-periphery	test/BaseActionsRouter.t.sol	35		test_increaseLiquidity_suceeds	route	TODO
-U0603	v4-periphery	test/BaseActionsRouter.t.sol	48		test_decreaseLiquidity_suceeds	route	TODO
-U0604	v4-periphery	test/BaseActionsRouter.t.sol	61		test_donate_suceeds	route	TODO
-U0605	v4-periphery	test/BaseActionsRouter.t.sol	74		test_clear_suceeds	route	TODO
-U0606	v4-periphery	test/BaseActionsRouter.t.sol	87		test_settle_suceeds	route	TODO
-U0607	v4-periphery	test/BaseActionsRouter.t.sol	100		test_take_suceeds	route	TODO
-U0608	v4-periphery	test/BaseActionsRouter.t.sol	113		test_mint_suceeds	route	TODO
-U0609	v4-periphery	test/BaseActionsRouter.t.sol	126		test_burn_suceeds	route	TODO
-U0610	v4-periphery	test/BaseActionsRouter.t.sol	139		test_fuzz_mapRecipient	route	TODO
+U0601	v4-periphery	test/BaseActionsRouter.t.sol	20		test_swap_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0602	v4-periphery	test/BaseActionsRouter.t.sol	35		test_increaseLiquidity_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0603	v4-periphery	test/BaseActionsRouter.t.sol	48		test_decreaseLiquidity_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0604	v4-periphery	test/BaseActionsRouter.t.sol	61		test_donate_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0605	v4-periphery	test/BaseActionsRouter.t.sol	74		test_clear_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0606	v4-periphery	test/BaseActionsRouter.t.sol	87		test_settle_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0607	v4-periphery	test/BaseActionsRouter.t.sol	100		test_take_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0608	v4-periphery	test/BaseActionsRouter.t.sol	113		test_mint_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0609	v4-periphery	test/BaseActionsRouter.t.sol	126		test_burn_suceeds	route	na:EVM call plumbing: v4's action dispatcher runs a batch of encoded actions in one call; each Swapic operation is its own typed call
+U0610	v4-periphery	test/BaseActionsRouter.t.sol	139		test_fuzz_mapRecipient	route	rust:backend/canisters/swapic_dex/impl/src/flows/checks/tests.rs::the_destination_defaults_to_the_paying_account
 U0611	v4-periphery	test/DeltaResolver.t.sol	20		test_settle_native_succeeds	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0612	v4-periphery	test/DeltaResolver.t.sol	29		test_settle_token_succeeds	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0613	v4-periphery	test/EIP712.t.sol	13		test_domainSeparator	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
@@ -685,32 +685,32 @@ U0681	v4-periphery	test/UnorderedNonce.t.sol	95		test_fuzz_UsingNonceTwiceFails	
 U0682	v4-periphery	test/UnorderedNonce.t.sol	101		test_fuzz_UseTwoRandomNonces	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0683	v4-periphery	test/UnorderedNonce.t.sol	111		test_fuzz_revokeNonce	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0684	v4-periphery	test/UnorderedNonce.t.sol	117		test_fuzz_revokeNonce_twoNonces	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
-U0685	v4-periphery	test/V4Quoter.t.sol	92		testQuoter_quoteExactInputSingle_ZeroForOne_MultiplePositions	route	TODO
-U0686	v4-periphery	test/V4Quoter.t.sol	111		testQuoter_quoteExactInputSingle_OneForZero_MultiplePositions	route	TODO
-U0687	v4-periphery	test/V4Quoter.t.sol	130		testQuoter_quoteExactInput_0to2_2TicksLoaded	route	TODO
-U0688	v4-periphery	test/V4Quoter.t.sol	142		testQuoter_quoteExactInput_0to2_2TicksLoaded_initializedAfter	route	TODO
-U0689	v4-periphery	test/V4Quoter.t.sol	157		testQuoter_quoteExactInput_0to2_1TickLoaded	route	TODO
-U0690	v4-periphery	test/V4Quoter.t.sol	174		testQuoter_quoteExactInput_0to2_0TickLoaded_startingNotInitialized	route	TODO
-U0691	v4-periphery	test/V4Quoter.t.sol	186		testQuoter_quoteExactInput_0to2_0TickLoaded_startingInitialized	route	TODO
-U0692	v4-periphery	test/V4Quoter.t.sol	199		testQuoter_quoteExactInput_2to0_2TicksLoaded	route	TODO
-U0693	v4-periphery	test/V4Quoter.t.sol	211		testQuoter_quoteExactInput_2to0_2TicksLoaded_initializedAfter	route	TODO
-U0694	v4-periphery	test/V4Quoter.t.sol	228		testQuoter_quoteExactInput_2to0_0TickLoaded_startingInitialized	route	TODO
-U0695	v4-periphery	test/V4Quoter.t.sol	245		testQuoter_quoteExactInput_2to0_0TickLoaded_startingNotInitialized	route	TODO
-U0696	v4-periphery	test/V4Quoter.t.sol	257		testQuoter_quoteExactInput_2to1	route	TODO
-U0697	v4-periphery	test/V4Quoter.t.sol	268		testQuoter_quoteExactInput_0to2to1	route	TODO
-U0698	v4-periphery	test/V4Quoter.t.sol	283		testQuoter_quoteExactOutputSingle_0to1	route	TODO
-U0699	v4-periphery	test/V4Quoter.t.sol	300		testQuoter_quoteExactOutputSingle_1to0	route	TODO
-U0700	v4-periphery	test/V4Quoter.t.sol	317		testQuoter_quoteExactOutput_0to2_2TicksLoaded	route	TODO
-U0701	v4-periphery	test/V4Quoter.t.sol	330		testQuoter_quoteExactOutput_0to2_1TickLoaded_initializedAfter	route	TODO
-U0702	v4-periphery	test/V4Quoter.t.sol	344		testQuoter_quoteExactOutput_0to2_1TickLoaded	route	TODO
-U0703	v4-periphery	test/V4Quoter.t.sol	358		testQuoter_quoteExactOutput_0to2_0TickLoaded_startingInitialized	route	TODO
-U0704	v4-periphery	test/V4Quoter.t.sol	374		testQuoter_quoteExactOutput_0to2_0TickLoaded_startingNotInitialized	route	TODO
-U0705	v4-periphery	test/V4Quoter.t.sol	387		testQuoter_quoteExactOutput_2to0_2TicksLoaded	route	TODO
-U0706	v4-periphery	test/V4Quoter.t.sol	399		testQuoter_quoteExactOutput_2to0_2TicksLoaded_initializedAfter	route	TODO
-U0707	v4-periphery	test/V4Quoter.t.sol	412		testQuoter_quoteExactOutput_2to0_1TickLoaded	route	TODO
-U0708	v4-periphery	test/V4Quoter.t.sol	424		testQuoter_quoteExactOutput_2to1	route	TODO
-U0709	v4-periphery	test/V4Quoter.t.sol	437		testQuoter_quoteExactOutput_0to2to1	route	TODO
-U0710	v4-periphery	test/V4Quoter.t.sol	453		test_fuzz_quoter_msgSender	route	TODO
+U0685	v4-periphery	test/V4Quoter.t.sol	92		testQuoter_quoteExactInputSingle_ZeroForOne_MultiplePositions	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_0_to_2
+U0686	v4-periphery	test/V4Quoter.t.sol	111		testQuoter_quoteExactInputSingle_OneForZero_MultiplePositions	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_single_2_to_0
+U0687	v4-periphery	test/V4Quoter.t.sol	130		testQuoter_quoteExactInput_0to2_2TicksLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick
+U0688	v4-periphery	test/V4Quoter.t.sol	142		testQuoter_quoteExactInput_0to2_2TicksLoaded_initializedAfter	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_2_tick_where_after_is_initialized
+U0689	v4-periphery	test/V4Quoter.t.sol	157		testQuoter_quoteExactInput_0to2_1TickLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_1_tick
+U0690	v4-periphery	test/V4Quoter.t.sol	174		testQuoter_quoteExactInput_0to2_0TickLoaded_startingNotInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_not_initialized
+U0691	v4-periphery	test/V4Quoter.t.sol	186		testQuoter_quoteExactInput_0to2_0TickLoaded_startingInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_initialized
+U0692	v4-periphery	test/V4Quoter.t.sol	199		testQuoter_quoteExactInput_2to0_2TicksLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2
+U0693	v4-periphery	test/V4Quoter.t.sol	211		testQuoter_quoteExactInput_2to0_2TicksLoaded_initializedAfter	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_2_where_tick_after_is_initialized
+U0694	v4-periphery	test/V4Quoter.t.sol	228		testQuoter_quoteExactInput_2to0_0TickLoaded_startingInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_initialized
+U0695	v4-periphery	test/V4Quoter.t.sol	245		testQuoter_quoteExactInput_2to0_0TickLoaded_startingNotInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_0_cross_0_tick_starting_tick_not_initialized
+U0696	v4-periphery	test/V4Quoter.t.sol	257		testQuoter_quoteExactInput_2to1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_2_to_1
+U0697	v4-periphery	test/V4Quoter.t.sol	268		testQuoter_quoteExactInput_0to2to1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_to_1
+U0698	v4-periphery	test/V4Quoter.t.sol	283		testQuoter_quoteExactOutputSingle_0to1	route	rust:backend/canisters/swapic_dex/impl/src/flows/quote/tests.rs::quoter_quote_exact_output_single_0_to_1
+U0699	v4-periphery	test/V4Quoter.t.sol	300		testQuoter_quoteExactOutputSingle_1to0	route	rust:backend/canisters/swapic_dex/impl/src/flows/quote/tests.rs::quoter_quote_exact_output_single_1_to_0
+U0700	v4-periphery	test/V4Quoter.t.sol	317		testQuoter_quoteExactOutput_0to2_2TicksLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_tick
+U0701	v4-periphery	test/V4Quoter.t.sol	330		testQuoter_quoteExactOutput_0to2_1TickLoaded_initializedAfter	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_2_where_tick_after_is_initialized
+U0702	v4-periphery	test/V4Quoter.t.sol	344		testQuoter_quoteExactOutput_0to2_1TickLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_1_tick
+U0703	v4-periphery	test/V4Quoter.t.sol	358		testQuoter_quoteExactOutput_0to2_0TickLoaded_startingInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_initialized
+U0704	v4-periphery	test/V4Quoter.t.sol	374		testQuoter_quoteExactOutput_0to2_0TickLoaded_startingNotInitialized	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_cross_0_tick_starting_tick_not_initialized
+U0705	v4-periphery	test/V4Quoter.t.sol	387		testQuoter_quoteExactOutput_2to0_2TicksLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_ticks
+U0706	v4-periphery	test/V4Quoter.t.sol	399		testQuoter_quoteExactOutput_2to0_2TicksLoaded_initializedAfter	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_2_where_tick_after_is_initialized
+U0707	v4-periphery	test/V4Quoter.t.sol	412		testQuoter_quoteExactOutput_2to0_1TickLoaded	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_0_cross_1_tick
+U0708	v4-periphery	test/V4Quoter.t.sol	424		testQuoter_quoteExactOutput_2to1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_2_to_1
+U0709	v4-periphery	test/V4Quoter.t.sol	437		testQuoter_quoteExactOutput_0to2to1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_output_0_to_2_to_1
+U0710	v4-periphery	test/V4Quoter.t.sol	453		test_fuzz_quoter_msgSender	route	na:hooks: the test checks the msg.sender a hook sees during a quote; Swapic has no hooks
 U0711	v4-periphery	test/erc721Permit/ERC721Permit.permit.t.sol	31		test_fuzz_approve	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0712	v4-periphery	test/erc721Permit/ERC721Permit.permit.t.sol	40		test_fuzz_approvedOperator_reapproves	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U0713	v4-periphery	test/erc721Permit/ERC721Permit.permit.t.sol	54		test_fuzz_approve_unauthorizedRevert	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
@@ -833,30 +833,30 @@ U0829	v4-periphery	test/position-managers/Execute.t.sol	266		test_execute_crossS
 U0830	v4-periphery	test/position-managers/Execute.t.sol	268		test_execute_crossShift	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0831	v4-periphery	test/position-managers/Execute.t.sol	270		test_execute_crossShard	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0832	v4-periphery	test/position-managers/Execute.t.sol	272		test_execute_crossFeed	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
-U0833	v4-periphery	test/position-managers/FeeCollection.t.sol	57		test_fuzz_getFeesOwed_donate	ops	TODO
-U0834	v4-periphery	test/position-managers/FeeCollection.t.sol	73		test_fuzz_collect_erc20	ops	TODO
-U0835	v4-periphery	test/position-managers/FeeCollection.t.sol	103		test_fuzz_collect_sameRange_erc20	ops	TODO
-U0836	v4-periphery	test/position-managers/FeeCollection.t.sol	165		test_collect_donate	ops	TODO
-U0837	v4-periphery	test/position-managers/FeeCollection.t.sol	191		test_collect_donate_sameRange	ops	TODO
-U0838	v4-periphery	test/position-managers/FeeCollection.t.sol	271		test_decreaseLiquidity_sameRange_exact	ops	TODO
-U0839	v4-periphery	test/position-managers/FeeCollection.t.sol	348		test_collect_6909	ops	TODO
-U0840	v4-periphery	test/position-managers/FeeCollection.t.sol	349		test_collect_sameRange_6909	ops	TODO
-U0841	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	75		test_increaseLiquidity_withCollection_takePair	ops	TODO
-U0842	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	139		test_increaseLiquidity_withExactFees_take	ops	TODO
-U0843	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	196		test_increaseLiquidity_withExactFees_clear	ops	TODO
-U0844	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	256		test_increaseLiquidity_withExactFees_take_donate	ops	TODO
-U0845	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	303		test_increaseLiquidity_withExactFees_clear_donate	ops	TODO
-U0846	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	358		test_increaseLiquidity_sameRange_withExcessFees	ops	TODO
-U0847	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	455		test_increaseLiquidity_withInsufficientFees	ops	TODO
-U0848	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	527		test_increaseLiquidity_slippage_revertAmount0	ops	TODO
-U0849	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	545		test_increaseLiquidity_slippage_revertAmount1	ops	TODO
-U0850	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	563		test_increaseLiquidity_slippage_exactDoesNotRevert	ops	TODO
-U0851	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	588		test_increaseLiquidity_slippage_revert_swap	ops	TODO
-U0852	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	613		test_mint_settleWithBalance_andSweepToOtherAddress	ops	TODO
-U0853	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	664		test_mint_settleWithBalance_andSweepToMsgSender	ops	TODO
-U0854	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	709		test_increaseLiquidity_settleWithBalance	ops	TODO
-U0855	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	764		test_increaseLiquidity_clearExceedsThenTake	ops	TODO
-U0856	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	810		test_increaseLiquidity_clearNegative_revert	ops	TODO
+U0833	v4-periphery	test/position-managers/FeeCollection.t.sol	57		test_fuzz_getFeesOwed_donate	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::collect_erc20
+U0834	v4-periphery	test/position-managers/FeeCollection.t.sol	73		test_fuzz_collect_erc20	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::collect_erc20
+U0835	v4-periphery	test/position-managers/FeeCollection.t.sol	103		test_fuzz_collect_sameRange_erc20	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::collect_same_range_erc20
+U0836	v4-periphery	test/position-managers/FeeCollection.t.sol	165		test_collect_donate	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::collect_erc20
+U0837	v4-periphery	test/position-managers/FeeCollection.t.sol	191		test_collect_donate_sameRange	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::collect_same_range_erc20
+U0838	v4-periphery	test/position-managers/FeeCollection.t.sol	271		test_decreaseLiquidity_sameRange_exact	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_same_range_exact
+U0839	v4-periphery	test/position-managers/FeeCollection.t.sol	348		test_collect_6909	ops	na:ERC-6909: an empty v4 test kept for 6909 claims, which do not exist in Swapic DEX
+U0840	v4-periphery	test/position-managers/FeeCollection.t.sol	349		test_collect_sameRange_6909	ops	na:ERC-6909: an empty v4 test kept for 6909 claims, which do not exist in Swapic DEX
+U0841	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	75		test_increaseLiquidity_withCollection_takePair	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_collection_take_pair
+U0842	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	139		test_increaseLiquidity_withExactFees_take	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_exact_fees_take
+U0843	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	196		test_increaseLiquidity_withExactFees_clear	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_exact_fees_take
+U0844	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	256		test_increaseLiquidity_withExactFees_take_donate	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_exact_fees_take
+U0845	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	303		test_increaseLiquidity_withExactFees_clear_donate	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_exact_fees_take
+U0846	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	358		test_increaseLiquidity_sameRange_withExcessFees	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_same_range_with_excess_fees
+U0847	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	455		test_increaseLiquidity_withInsufficientFees	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_insufficient_fees
+U0848	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	527		test_increaseLiquidity_slippage_revertAmount0	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_slippage_revert_amount0
+U0849	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	545		test_increaseLiquidity_slippage_revertAmount1	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_slippage_revert_amount1
+U0850	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	563		test_increaseLiquidity_slippage_exactDoesNotRevert	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_slippage_exact_does_not_revert
+U0851	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	588		test_increaseLiquidity_slippage_revert_swap	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_slippage_revert_swap
+U0852	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	613		test_mint_settleWithBalance_andSweepToOtherAddress	ops	na:EVM call plumbing: v4's SWEEP sends what the router holds to any address; Swapic gives an add's unused amounts back to the caller's own source
+U0853	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	664		test_mint_settleWithBalance_andSweepToMsgSender	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::an_open_position_from_the_wallet_deposits_both_and_returns_the_unused
+U0854	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	709		test_increaseLiquidity_settleWithBalance	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_from_deltas
+U0855	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	764		test_increaseLiquidity_clearExceedsThenTake	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_liquidity_with_collection_take_pair
+U0856	v4-periphery	test/position-managers/IncreaseLiquidity.t.sol	810		test_increaseLiquidity_clearNegative_revert	ops	na:EVM call plumbing: v4's CLEAR_OR_TAKE forfeits a delta up to a limit; every Swapic call pays each amount to its owner
 U0857	v4-periphery	test/position-managers/NativeToken.t.sol	65		test_fuzz_mint_native	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0858	v4-periphery	test/position-managers/NativeToken.t.sol	98		test_fuzz_mint_native_excess_withClose	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0859	v4-periphery	test/position-managers/NativeToken.t.sol	153		test_fuzz_mint_native_excess_withSettlePair	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
@@ -929,27 +929,27 @@ U0925	v4-periphery	test/position-managers/PositionManager.gas.t.sol	825		test_ga
 U0926	v4-periphery	test/position-managers/PositionManager.gas.t.sol	855		test_gas_mint_settleWithBalance_sweep	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0927	v4-periphery	test/position-managers/PositionManager.gas.t.sol	888		test_gas_decrease_take_take	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0928	v4-periphery	test/position-managers/PositionManager.gas.t.sol	903		test_gas_subscribe_unsubscribe	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
-U0929	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	102		test_hook_mint	ops	TODO
-U0930	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	128		test_hook_increaseLiquidity	ops	TODO
-U0931	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	148		test_hook_decreaseLiquidity	ops	TODO
-U0932	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	168		test_hook_collect	ops	TODO
-U0933	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	199		test_hook_burn	ops	TODO
-U0934	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	242		test_hook_increaseLiquidity_revert	ops	TODO
-U0935	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	265		test_hook_decreaseLiquidity_revert	ops	TODO
-U0936	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	288		test_hook_collect_revert	ops	TODO
-U0937	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	315		test_hook_burn_revert	ops	TODO
-U0938	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	338		test_hook_increaseLiquidity_reenter_revert	ops	TODO
-U0939	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	362		test_wrap_mint_usingContractBalance	ops	TODO
-U0940	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	423		test_wrap_mint_openDelta	ops	TODO
-U0941	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	485		test_wrap_mint_usingExactAmount	ops	TODO
-U0942	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	545		test_wrap_mint_revertsInsufficientBalance	ops	TODO
-U0943	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	558		test_unwrap_usingContractBalance	ops	TODO
-U0944	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	612		test_unwrap_openDelta_reinvest	ops	TODO
-U0945	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	698		test_unwrap_revertsInsufficientBalance	ops	TODO
-U0946	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	711		test_mintFromDeltas_fot	ops	TODO
-U0947	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	761		test_increaseFromDeltas	ops	TODO
-U0948	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	794		test_increaseFromDeltas_fot	ops	TODO
-U0949	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	847		test_fuzz_mintFromDeltas_burn_fot	ops	TODO
+U0929	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	102		test_hook_mint	ops	na:hooks and dynamic fees are non-goals
+U0930	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	128		test_hook_increaseLiquidity	ops	na:hooks and dynamic fees are non-goals
+U0931	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	148		test_hook_decreaseLiquidity	ops	na:hooks and dynamic fees are non-goals
+U0932	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	168		test_hook_collect	ops	na:hooks and dynamic fees are non-goals
+U0933	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	199		test_hook_burn	ops	na:hooks and dynamic fees are non-goals
+U0934	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	242		test_hook_increaseLiquidity_revert	ops	na:hooks and dynamic fees are non-goals
+U0935	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	265		test_hook_decreaseLiquidity_revert	ops	na:hooks and dynamic fees are non-goals
+U0936	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	288		test_hook_collect_revert	ops	na:hooks and dynamic fees are non-goals
+U0937	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	315		test_hook_burn_revert	ops	na:hooks and dynamic fees are non-goals
+U0938	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	338		test_hook_increaseLiquidity_reenter_revert	ops	na:hooks and dynamic fees are non-goals
+U0939	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	362		test_wrap_mint_usingContractBalance	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0940	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	423		test_wrap_mint_openDelta	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0941	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	485		test_wrap_mint_usingExactAmount	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0942	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	545		test_wrap_mint_revertsInsufficientBalance	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0943	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	558		test_unwrap_usingContractBalance	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0944	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	612		test_unwrap_openDelta_reinvest	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0945	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	698		test_unwrap_revertsInsufficientBalance	ops	na:native ETH and its WETH wrapping are EVM plumbing; every Swapic token is an ICRC ledger
+U0946	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	711		test_mintFromDeltas_fot	ops	na:fee-on-transfer tokens do not exist among ICRC ledgers: the payer pays the ledger fee on top and the amount lands in full
+U0947	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	761		test_increaseFromDeltas	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::increase_from_deltas
+U0948	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	794		test_increaseFromDeltas_fot	ops	na:fee-on-transfer tokens do not exist among ICRC ledgers: the payer pays the ledger fee on top and the amount lands in full
+U0949	v4-periphery	test/position-managers/PositionManager.modifyLiquidities.t.sol	847		test_fuzz_mintFromDeltas_burn_fot	ops	na:fee-on-transfer tokens do not exist among ICRC ledgers: the payer pays the ledger fee on top and the amount lands in full
 U0950	v4-periphery	test/position-managers/PositionManager.multicall.t.sol	91		test_multicall_initializePool_mint	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0951	v4-periphery	test/position-managers/PositionManager.multicall.t.sol	131		test_multicall_initializePool_twice_andMint_succeeds	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0952	v4-periphery	test/position-managers/PositionManager.multicall.t.sol	172		test_multicall_initializePool_mint_native	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
@@ -988,113 +988,113 @@ U0984	v4-periphery	test/position-managers/PositionManager.notifier.t.sol	592		te
 U0985	v4-periphery	test/position-managers/PositionManager.notifier.t.sol	618		test_unsubscribe_reverts_PoolManagerMustBeLocked	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0986	v4-periphery	test/position-managers/PositionManager.notifier.t.sol	643		test_subscribe_reverts_PoolManagerMustBeLocked	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
 U0987	v4-periphery	test/position-managers/PositionManager.notifier.t.sol	666		test_transferFrom_reverts_PoolManagerMustBeLocked	na	na:PositionManager EVM features (gas snapshots, notifier subscriptions, multicall, native ETH, action encoding, permits)
-U0988	v4-periphery	test/position-managers/PositionManager.t.sol	62		test_modifyLiquidities_reverts_deadlinePassed	ops	TODO
-U0989	v4-periphery	test/position-managers/PositionManager.t.sol	72		test_modifyLiquidities_reverts_mismatchedLengths	ops	TODO
-U0990	v4-periphery	test/position-managers/PositionManager.t.sol	83		test_modifyLiquidities_reverts_reentrancy	ops	TODO
-U0991	v4-periphery	test/position-managers/PositionManager.t.sol	105		test_fuzz_mint_withLiquidityDelta	ops	TODO
-U0992	v4-periphery	test/position-managers/PositionManager.t.sol	132		test_mint_exactTokenRatios	ops	TODO
-U0993	v4-periphery	test/position-managers/PositionManager.t.sol	166		test_mint_toRecipient	ops	TODO
-U0994	v4-periphery	test/position-managers/PositionManager.t.sol	201		test_fuzz_mint_recipient	ops	TODO
-U0995	v4-periphery	test/position-managers/PositionManager.t.sol	228		test_fuzz_mint_clear_revert	ops	TODO
-U0996	v4-periphery	test/position-managers/PositionManager.t.sol	264		test_mint_slippage_revertAmount0	ops	TODO
-U0997	v4-periphery	test/position-managers/PositionManager.t.sol	281		test_mint_slippage_revertAmount1	ops	TODO
-U0998	v4-periphery	test/position-managers/PositionManager.t.sol	297		test_mint_slippage_exactDoesNotRevert	ops	TODO
-U0999	v4-periphery	test/position-managers/PositionManager.t.sol	318		test_mint_slippage_revert_swap	ops	TODO
-U1000	v4-periphery	test/position-managers/PositionManager.t.sol	344		test_fuzz_burn_emptyPosition	ops	TODO
-U1001	v4-periphery	test/position-managers/PositionManager.t.sol	388		test_fuzz_burn_nonEmptyPosition	ops	TODO
-U1002	v4-periphery	test/position-managers/PositionManager.t.sol	439		test_burn_slippage_revertAmount0	ops	TODO
-U1003	v4-periphery	test/position-managers/PositionManager.t.sol	453		test_burn_slippage_revertAmount1	ops	TODO
-U1004	v4-periphery	test/position-managers/PositionManager.t.sol	469		test_burn_slippage_exactDoesNotRevert	ops	TODO
-U1005	v4-periphery	test/position-managers/PositionManager.t.sol	486		test_burn_slippage_revert_swap	ops	TODO
-U1006	v4-periphery	test/position-managers/PositionManager.t.sol	504		test_fuzz_decreaseLiquidity	ops	TODO
-U1007	v4-periphery	test/position-managers/PositionManager.t.sol	525		test_fuzz_decreaseLiquidity_clear	ops	TODO
-U1008	v4-periphery	test/position-managers/PositionManager.t.sol	556		test_fuzz_decreaseLiquidity_clearExceedsThenTake	ops	TODO
-U1009	v4-periphery	test/position-managers/PositionManager.t.sol	599		test_decreaseLiquidity_collectFees	ops	TODO
-U1010	v4-periphery	test/position-managers/PositionManager.t.sol	635		test_decreaseLiquidity_slippage_revertAmount0	ops	TODO
-U1011	v4-periphery	test/position-managers/PositionManager.t.sol	650		test_decreaseLiquidity_slippage_revertAmount1	ops	TODO
-U1012	v4-periphery	test/position-managers/PositionManager.t.sol	665		test_decreaseLiquidity_slippage_exactDoesNotRevert	ops	TODO
-U1013	v4-periphery	test/position-managers/PositionManager.t.sol	683		test_decreaseLiquidity_slippage_revert_swap	ops	TODO
-U1014	v4-periphery	test/position-managers/PositionManager.t.sol	702		test_fuzz_decreaseLiquidity_assertCollectedBalance	ops	TODO
-U1015	v4-periphery	test/position-managers/PositionManager.t.sol	734		test_mintTransferBurn	ops	TODO
-U1016	v4-periphery	test/position-managers/PositionManager.t.sol	762		test_mintTransferCollect	ops	TODO
-U1017	v4-periphery	test/position-managers/PositionManager.t.sol	791		test_mintTransferIncrease	ops	TODO
-U1018	v4-periphery	test/position-managers/PositionManager.t.sol	826		test_mintTransferDecrease	ops	TODO
-U1019	v4-periphery	test/position-managers/PositionManager.t.sol	870		test_initialize	ops	TODO
-U1020	v4-periphery	test/position-managers/PositionManager.t.sol	882		test_fuzz_initialize	ops	TODO
-U1021	v4-periphery	test/position-managers/PositionManager.t.sol	899		test_decrease_take	ops	TODO
-U1022	v4-periphery	test/position-managers/PositionManager.t.sol	926		test_decrease_increaseCurrency1_take_settle	ops	TODO
-U1023	v4-periphery	test/position-managers/PositionManager.t.sol	977		test_mint_slippageRevert	ops	TODO
-U1024	v4-periphery	test/router/Payments.gas.t.sol	18		test_gas_swap_settleFromCaller_takeAllToSpecifiedAddress	route	TODO
-U1025	v4-periphery	test/router/Payments.gas.t.sol	32		test_gas_swap_settleFromCaller_takeAllToMsgSender	route	TODO
-U1026	v4-periphery	test/router/Payments.gas.t.sol	46		test_gas_swap_settleWithBalance_takeAllToSpecifiedAddress	route	TODO
-U1027	v4-periphery	test/router/Payments.gas.t.sol	63		test_gas_swap_settleWithBalance_takeAllToMsgSender	route	TODO
-U1028	v4-periphery	test/router/Payments.t.sol	21		test_exactIn_settleAll_revertsSlippage	route	TODO
-U1029	v4-periphery	test/router/Payments.t.sol	35		test_exactIn_takeAll_revertsSlippage	route	TODO
-U1030	v4-periphery	test/router/Payments.t.sol	52		test_exactOut_settleAll_revertsSlippage	route	TODO
-U1031	v4-periphery	test/router/Payments.t.sol	70		test_exactOut_takeAll_revertsSlippage	route	TODO
-U1032	v4-periphery	test/router/Payments.t.sol	86		test_exactOut_takeAll_settleAll_succeedsExactAmount	route	TODO
-U1033	v4-periphery	test/router/Payments.t.sol	101		test_settleFromRouter_takeAll	route	TODO
-U1034	v4-periphery	test/router/Payments.t.sol	135		test_settle_takePortion_takeAll	route	TODO
-U1035	v4-periphery	test/router/Payments.t.sol	173		test_settle_takePortion_reverts	route	TODO
-U1036	v4-periphery	test/router/V4Router.gas.t.sol	18		test_gas_bytecodeSize	route	TODO
-U1037	v4-periphery	test/router/V4Router.gas.t.sol	22		test_router_initcodeHash	route	TODO
-U1038	v4-periphery	test/router/V4Router.gas.t.sol	33		test_gas_swapExactInputSingle_zeroForOne	route	TODO
-U1039	v4-periphery	test/router/V4Router.gas.t.sol	46		test_gas_swapExactIn_1Hop_zeroForOne	route	TODO
-U1040	v4-periphery	test/router/V4Router.gas.t.sol	60		test_gas_swapExactIn_1Hop_oneForZero	route	TODO
-U1041	v4-periphery	test/router/V4Router.gas.t.sol	74		test_gas_swapExactIn_2Hops	route	TODO
-U1042	v4-periphery	test/router/V4Router.gas.t.sol	89		test_gas_swapExactIn_3Hops	route	TODO
-U1043	v4-periphery	test/router/V4Router.gas.t.sol	109		test_gas_nativeIn_swapExactInputSingle	route	TODO
-U1044	v4-periphery	test/router/V4Router.gas.t.sol	122		test_gas_nativeOut_swapExactInputSingle	route	TODO
-U1045	v4-periphery	test/router/V4Router.gas.t.sol	135		test_gas_nativeIn_swapExactIn_1Hop	route	TODO
-U1046	v4-periphery	test/router/V4Router.gas.t.sol	149		test_gas_nativeOut_swapExactIn_1Hop	route	TODO
-U1047	v4-periphery	test/router/V4Router.gas.t.sol	163		test_gas_nativeIn_swapExactIn_2Hops	route	TODO
-U1048	v4-periphery	test/router/V4Router.gas.t.sol	178		test_gas_nativeIn_swapExactIn_3Hops	route	TODO
-U1049	v4-periphery	test/router/V4Router.gas.t.sol	198		test_gas_swapExactOutputSingle_zeroForOne	route	TODO
-U1050	v4-periphery	test/router/V4Router.gas.t.sol	211		test_gas_swapExactOut_1Hop_zeroForOne	route	TODO
-U1051	v4-periphery	test/router/V4Router.gas.t.sol	225		test_gas_swapExactOut_1Hop_oneForZero	route	TODO
-U1052	v4-periphery	test/router/V4Router.gas.t.sol	239		test_gas_swapExactOut_2Hops	route	TODO
-U1053	v4-periphery	test/router/V4Router.gas.t.sol	254		test_gas_swapExactOut_3Hops	route	TODO
-U1054	v4-periphery	test/router/V4Router.gas.t.sol	274		test_gas_nativeIn_swapExactOutputSingle_sweepExcessETH	route	TODO
-U1055	v4-periphery	test/router/V4Router.gas.t.sol	287		test_gas_nativeOut_swapExactOutputSingle	route	TODO
-U1056	v4-periphery	test/router/V4Router.gas.t.sol	300		test_gas_nativeIn_swapExactOut_1Hop_sweepExcessETH	route	TODO
-U1057	v4-periphery	test/router/V4Router.gas.t.sol	314		test_gas_nativeOut_swapExactOut_1Hop	route	TODO
-U1058	v4-periphery	test/router/V4Router.gas.t.sol	328		test_gas_nativeIn_swapExactOut_2Hops_sweepExcessETH	route	TODO
-U1059	v4-periphery	test/router/V4Router.gas.t.sol	343		test_gas_nativeIn_swapExactOut_3Hops_sweepExcessETH	route	TODO
-U1060	v4-periphery	test/router/V4Router.gas.t.sol	359		test_gas_nativeOut_swapExactOut_3Hops	route	TODO
-U1061	v4-periphery	test/router/V4Router.t.sol	23		test_swapExactInputSingle_revertsForAmountOut	route	TODO
-U1062	v4-periphery	test/router/V4Router.t.sol	40		test_swapExactInputSingle_zeroForOne_takeToMsgSender	route	TODO
-U1063	v4-periphery	test/router/V4Router.t.sol	58		test_swapExactInputSingle_zeroForOne_takeToRecipient	route	TODO
-U1064	v4-periphery	test/router/V4Router.t.sol	86		test_swapExactInputSingle_zeroForOne_takeAllToRouter	route	TODO
-U1065	v4-periphery	test/router/V4Router.t.sol	114		test_swapExactInputSingle_zeroForOne_takeToRouter	route	TODO
-U1066	v4-periphery	test/router/V4Router.t.sol	147		test_swapExactInputSingle_oneForZero	route	TODO
-U1067	v4-periphery	test/router/V4Router.t.sol	165		test_swapExactInput_revertsForAmountOut	route	TODO
-U1068	v4-periphery	test/router/V4Router.t.sol	183		test_swapExactIn_1Hop_zeroForOne	route	TODO
-U1069	v4-periphery	test/router/V4Router.t.sol	202		test_swapExactIn_1Hop_oneForZero	route	TODO
-U1070	v4-periphery	test/router/V4Router.t.sol	222		test_swapExactIn_2Hops	route	TODO
-U1071	v4-periphery	test/router/V4Router.t.sol	248		test_swapExactIn_3Hops	route	TODO
-U1072	v4-periphery	test/router/V4Router.t.sol	273		test_swap_settleRouterBalance_swapOpenDelta	route	TODO
-U1073	v4-periphery	test/router/V4Router.t.sol	308		test_nativeIn_swapExactInputSingle	route	TODO
-U1074	v4-periphery	test/router/V4Router.t.sol	327		test_nativeOut_swapExactInputSingle	route	TODO
-U1075	v4-periphery	test/router/V4Router.t.sol	347		test_nativeIn_swapExactIn_1Hop	route	TODO
-U1076	v4-periphery	test/router/V4Router.t.sol	366		test_nativeOut_swapExactIn_1Hop	route	TODO
-U1077	v4-periphery	test/router/V4Router.t.sol	386		test_nativeIn_swapExactIn_2Hops	route	TODO
-U1078	v4-periphery	test/router/V4Router.t.sol	414		test_nativeOut_swapExactIn_2Hops	route	TODO
-U1079	v4-periphery	test/router/V4Router.t.sol	441		test_swap_nativeIn_settleRouterBalance_swapOpenDelta	route	TODO
-U1080	v4-periphery	test/router/V4Router.t.sol	476		test_swapExactOutputSingle_revertsForAmountIn	route	TODO
-U1081	v4-periphery	test/router/V4Router.t.sol	492		test_swapExactOutputSingle_zeroForOne	route	TODO
-U1082	v4-periphery	test/router/V4Router.t.sol	511		test_swapExactOutputSingle_oneForZero	route	TODO
-U1083	v4-periphery	test/router/V4Router.t.sol	530		test_swapExactOutputSingle_swapOpenDelta	route	TODO
-U1084	v4-periphery	test/router/V4Router.t.sol	559		test_swapExactOut_revertsForAmountIn	route	TODO
-U1085	v4-periphery	test/router/V4Router.t.sol	577		test_swapExactOut_1Hop_zeroForOne	route	TODO
-U1086	v4-periphery	test/router/V4Router.t.sol	597		test_swapExactOut_1Hop_oneForZero	route	TODO
-U1087	v4-periphery	test/router/V4Router.t.sol	617		test_swapExactOut_2Hops	route	TODO
-U1088	v4-periphery	test/router/V4Router.t.sol	642		test_swapExactOut_3Hops	route	TODO
-U1089	v4-periphery	test/router/V4Router.t.sol	666		test_swapExactOut_swapOpenDelta	route	TODO
-U1090	v4-periphery	test/router/V4Router.t.sol	700		test_nativeIn_swapExactOutputSingle_sweepExcessETH	route	TODO
-U1091	v4-periphery	test/router/V4Router.t.sol	720		test_nativeOut_swapExactOutputSingle	route	TODO
-U1092	v4-periphery	test/router/V4Router.t.sol	740		test_nativeIn_swapExactOut_1Hop_sweepExcessETH	route	TODO
-U1093	v4-periphery	test/router/V4Router.t.sol	762		test_nativeOut_swapExactOut_1Hop	route	TODO
-U1094	v4-periphery	test/router/V4Router.t.sol	782		test_nativeIn_swapExactOut_2Hops_sweepExcessETH	route	TODO
+U0988	v4-periphery	test/position-managers/PositionManager.t.sol	62		test_modifyLiquidities_reverts_deadlinePassed	ops	rust:backend/canisters/swapic_dex/impl/src/flows/checks/tests.rs::an_open_position_is_checked_in_order
+U0989	v4-periphery	test/position-managers/PositionManager.t.sol	72		test_modifyLiquidities_reverts_mismatchedLengths	ops	na:EVM call plumbing: v4 checks that a batch has as many parameters as actions; each Swapic call takes typed candid arguments
+U0990	v4-periphery	test/position-managers/PositionManager.t.sol	83		test_modifyLiquidities_reverts_reentrancy	ops	rust:backend/integration_tests/src/swapic_dex_suite/tests/bad_ledger.rs::row_18_a_ledger_that_calls_back_during_add_liquidity_cannot_spend_twice
+U0991	v4-periphery	test/position-managers/PositionManager.t.sol	105		test_fuzz_mint_withLiquidityDelta	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::fuzz_mint_with_liquidity_delta
+U0992	v4-periphery	test/position-managers/PositionManager.t.sol	132		test_mint_exactTokenRatios	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_exact_token_ratios
+U0993	v4-periphery	test/position-managers/PositionManager.t.sol	166		test_mint_toRecipient	ops	na:NFTs: v4 mints the position token to a recipient; a Swapic position belongs to the caller who opens it and has no token to send
+U0994	v4-periphery	test/position-managers/PositionManager.t.sol	201		test_fuzz_mint_recipient	ops	na:NFTs: v4 mints the position token to a recipient; a Swapic position belongs to the caller who opens it and has no token to send
+U0995	v4-periphery	test/position-managers/PositionManager.t.sol	228		test_fuzz_mint_clear_revert	ops	na:EVM call plumbing: v4's CLEAR_OR_TAKE forfeits a delta up to a limit; every Swapic call pays each amount to its owner
+U0996	v4-periphery	test/position-managers/PositionManager.t.sol	264		test_mint_slippage_revertAmount0	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_slippage_revert_amount0
+U0997	v4-periphery	test/position-managers/PositionManager.t.sol	281		test_mint_slippage_revertAmount1	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_slippage_revert_amount1
+U0998	v4-periphery	test/position-managers/PositionManager.t.sol	297		test_mint_slippage_exactDoesNotRevert	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_slippage_exact_does_not_revert
+U0999	v4-periphery	test/position-managers/PositionManager.t.sol	318		test_mint_slippage_revert_swap	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_slippage_revert_swap
+U1000	v4-periphery	test/position-managers/PositionManager.t.sol	344		test_fuzz_burn_emptyPosition	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::fuzz_burn_non_empty_position,backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::removing_all_closes_the_position_and_its_number_is_never_used_again
+U1001	v4-periphery	test/position-managers/PositionManager.t.sol	388		test_fuzz_burn_nonEmptyPosition	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::fuzz_burn_non_empty_position
+U1002	v4-periphery	test/position-managers/PositionManager.t.sol	439		test_burn_slippage_revertAmount0	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::burn_slippage_revert_amount0
+U1003	v4-periphery	test/position-managers/PositionManager.t.sol	453		test_burn_slippage_revertAmount1	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::burn_slippage_revert_amount1
+U1004	v4-periphery	test/position-managers/PositionManager.t.sol	469		test_burn_slippage_exactDoesNotRevert	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::burn_slippage_exact_does_not_revert
+U1005	v4-periphery	test/position-managers/PositionManager.t.sol	486		test_burn_slippage_revert_swap	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::burn_slippage_revert_swap
+U1006	v4-periphery	test/position-managers/PositionManager.t.sol	504		test_fuzz_decreaseLiquidity	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::removing_part_of_a_position_credits_both_tokens
+U1007	v4-periphery	test/position-managers/PositionManager.t.sol	525		test_fuzz_decreaseLiquidity_clear	ops	na:EVM call plumbing: v4's CLEAR_OR_TAKE forfeits a delta up to a limit; every Swapic call pays each amount to its owner
+U1008	v4-periphery	test/position-managers/PositionManager.t.sol	556		test_fuzz_decreaseLiquidity_clearExceedsThenTake	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::removing_part_of_a_position_credits_both_tokens
+U1009	v4-periphery	test/position-managers/PositionManager.t.sol	599		test_decreaseLiquidity_collectFees	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_collect_fees
+U1010	v4-periphery	test/position-managers/PositionManager.t.sol	635		test_decreaseLiquidity_slippage_revertAmount0	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_slippage_revert_amount0
+U1011	v4-periphery	test/position-managers/PositionManager.t.sol	650		test_decreaseLiquidity_slippage_revertAmount1	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_slippage_revert_amount1
+U1012	v4-periphery	test/position-managers/PositionManager.t.sol	665		test_decreaseLiquidity_slippage_exactDoesNotRevert	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_slippage_exact_does_not_revert
+U1013	v4-periphery	test/position-managers/PositionManager.t.sol	683		test_decreaseLiquidity_slippage_revert_swap	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_slippage_revert_swap
+U1014	v4-periphery	test/position-managers/PositionManager.t.sol	702		test_fuzz_decreaseLiquidity_assertCollectedBalance	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_liquidity_collect_fees
+U1015	v4-periphery	test/position-managers/PositionManager.t.sol	734		test_mintTransferBurn	ops	na:NFTs: v4 transfers the position token to a new owner; a Swapic position stays with the account that opened it
+U1016	v4-periphery	test/position-managers/PositionManager.t.sol	762		test_mintTransferCollect	ops	na:NFTs: v4 transfers the position token to a new owner; a Swapic position stays with the account that opened it
+U1017	v4-periphery	test/position-managers/PositionManager.t.sol	791		test_mintTransferIncrease	ops	na:NFTs: v4 transfers the position token to a new owner; a Swapic position stays with the account that opened it
+U1018	v4-periphery	test/position-managers/PositionManager.t.sol	826		test_mintTransferDecrease	ops	na:NFTs: v4 transfers the position token to a new owner; a Swapic position stays with the account that opened it
+U1019	v4-periphery	test/position-managers/PositionManager.t.sol	870		test_initialize	ops	rust:backend/canisters/swapic_dex/impl/src/flows/pools/tests.rs::hardening_31_a_new_pool_records_its_creator
+U1020	v4-periphery	test/position-managers/PositionManager.t.sol	882		test_fuzz_initialize	ops	rust:backend/canisters/swapic_dex/impl/src/flows/pools/tests.rs::fuzz_initialize
+U1021	v4-periphery	test/position-managers/PositionManager.t.sol	899		test_decrease_take	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::removing_all_closes_the_position_and_its_number_is_never_used_again
+U1022	v4-periphery	test/position-managers/PositionManager.t.sol	926		test_decrease_increaseCurrency1_take_settle	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::decrease_increase_currency1_take_settle
+U1023	v4-periphery	test/position-managers/PositionManager.t.sol	977		test_mint_slippageRevert	ops	rust:backend/canisters/swapic_dex/impl/src/flows/liquidity/tests.rs::mint_slippage_revert_swap
+U1024	v4-periphery	test/router/Payments.gas.t.sol	18		test_gas_swap_settleFromCaller_takeAllToSpecifiedAddress	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_recipient
+U1025	v4-periphery	test/router/Payments.gas.t.sol	32		test_gas_swap_settleFromCaller_takeAllToMsgSender	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_msg_sender
+U1026	v4-periphery	test/router/Payments.gas.t.sol	46		test_gas_swap_settleWithBalance_takeAllToSpecifiedAddress	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_recipient
+U1027	v4-periphery	test/router/Payments.gas.t.sol	63		test_gas_swap_settleWithBalance_takeAllToMsgSender	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::settle_from_router_take_all
+U1028	v4-periphery	test/router/Payments.t.sol	21		test_exactIn_settleAll_revertsSlippage	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::exact_in_settle_all_reverts_slippage
+U1029	v4-periphery	test/router/Payments.t.sol	35		test_exactIn_takeAll_revertsSlippage	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_reverts_for_amount_out
+U1030	v4-periphery	test/router/Payments.t.sol	52		test_exactOut_settleAll_revertsSlippage	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_reverts_for_amount_in
+U1031	v4-periphery	test/router/Payments.t.sol	70		test_exactOut_takeAll_revertsSlippage	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one,backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::an_exact_output_to_a_wallet_produces_the_amount_plus_the_fee
+U1032	v4-periphery	test/router/Payments.t.sol	86		test_exactOut_takeAll_settleAll_succeedsExactAmount	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one
+U1033	v4-periphery	test/router/Payments.t.sol	101		test_settleFromRouter_takeAll	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::settle_from_router_take_all
+U1034	v4-periphery	test/router/Payments.t.sol	135		test_settle_takePortion_takeAll	route	na:EVM call plumbing: v4's TAKE_PORTION splits an output by bips between recipients for interface fees; a Swapic swap pays its whole output to one destination
+U1035	v4-periphery	test/router/Payments.t.sol	173		test_settle_takePortion_reverts	route	na:EVM call plumbing: v4's TAKE_PORTION splits an output by bips between recipients for interface fees; a Swapic swap pays its whole output to one destination
+U1036	v4-periphery	test/router/V4Router.gas.t.sol	18		test_gas_bytecodeSize	route	na:EVM bytecode size and init code hash; a canister has neither
+U1037	v4-periphery	test/router/V4Router.gas.t.sol	22		test_router_initcodeHash	route	na:EVM bytecode size and init code hash; a canister has neither
+U1038	v4-periphery	test/router/V4Router.gas.t.sol	33		test_gas_swapExactInputSingle_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_msg_sender
+U1039	v4-periphery	test/router/V4Router.gas.t.sol	46		test_gas_swapExactIn_1Hop_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_msg_sender
+U1040	v4-periphery	test/router/V4Router.gas.t.sol	60		test_gas_swapExactIn_1Hop_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_one_for_zero
+U1041	v4-periphery	test/router/V4Router.gas.t.sol	74		test_gas_swapExactIn_2Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_in_2_hops
+U1042	v4-periphery	test/router/V4Router.gas.t.sol	89		test_gas_swapExactIn_3Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_in_3_hops
+U1043	v4-periphery	test/router/V4Router.gas.t.sol	109		test_gas_nativeIn_swapExactInputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1044	v4-periphery	test/router/V4Router.gas.t.sol	122		test_gas_nativeOut_swapExactInputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1045	v4-periphery	test/router/V4Router.gas.t.sol	135		test_gas_nativeIn_swapExactIn_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1046	v4-periphery	test/router/V4Router.gas.t.sol	149		test_gas_nativeOut_swapExactIn_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1047	v4-periphery	test/router/V4Router.gas.t.sol	163		test_gas_nativeIn_swapExactIn_2Hops	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1048	v4-periphery	test/router/V4Router.gas.t.sol	178		test_gas_nativeIn_swapExactIn_3Hops	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1049	v4-periphery	test/router/V4Router.gas.t.sol	198		test_gas_swapExactOutputSingle_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one
+U1050	v4-periphery	test/router/V4Router.gas.t.sol	211		test_gas_swapExactOut_1Hop_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one
+U1051	v4-periphery	test/router/V4Router.gas.t.sol	225		test_gas_swapExactOut_1Hop_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_one_for_zero
+U1052	v4-periphery	test/router/V4Router.gas.t.sol	239		test_gas_swapExactOut_2Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_out_2_hops
+U1053	v4-periphery	test/router/V4Router.gas.t.sol	254		test_gas_swapExactOut_3Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_out_3_hops
+U1054	v4-periphery	test/router/V4Router.gas.t.sol	274		test_gas_nativeIn_swapExactOutputSingle_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1055	v4-periphery	test/router/V4Router.gas.t.sol	287		test_gas_nativeOut_swapExactOutputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1056	v4-periphery	test/router/V4Router.gas.t.sol	300		test_gas_nativeIn_swapExactOut_1Hop_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1057	v4-periphery	test/router/V4Router.gas.t.sol	314		test_gas_nativeOut_swapExactOut_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1058	v4-periphery	test/router/V4Router.gas.t.sol	328		test_gas_nativeIn_swapExactOut_2Hops_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1059	v4-periphery	test/router/V4Router.gas.t.sol	343		test_gas_nativeIn_swapExactOut_3Hops_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1060	v4-periphery	test/router/V4Router.gas.t.sol	359		test_gas_nativeOut_swapExactOut_3Hops	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1061	v4-periphery	test/router/V4Router.t.sol	23		test_swapExactInputSingle_revertsForAmountOut	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_reverts_for_amount_out
+U1062	v4-periphery	test/router/V4Router.t.sol	40		test_swapExactInputSingle_zeroForOne_takeToMsgSender	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_msg_sender
+U1063	v4-periphery	test/router/V4Router.t.sol	58		test_swapExactInputSingle_zeroForOne_takeToRecipient	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_recipient
+U1064	v4-periphery	test/router/V4Router.t.sol	86		test_swapExactInputSingle_zeroForOne_takeAllToRouter	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_all_to_router
+U1065	v4-periphery	test/router/V4Router.t.sol	114		test_swapExactInputSingle_zeroForOne_takeToRouter	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_all_to_router
+U1066	v4-periphery	test/router/V4Router.t.sol	147		test_swapExactInputSingle_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_one_for_zero
+U1067	v4-periphery	test/router/V4Router.t.sol	165		test_swapExactInput_revertsForAmountOut	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_reverts_for_amount_out
+U1068	v4-periphery	test/router/V4Router.t.sol	183		test_swapExactIn_1Hop_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_zero_for_one_take_to_msg_sender
+U1069	v4-periphery	test/router/V4Router.t.sol	202		test_swapExactIn_1Hop_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_input_single_one_for_zero
+U1070	v4-periphery	test/router/V4Router.t.sol	222		test_swapExactIn_2Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_in_2_hops
+U1071	v4-periphery	test/router/V4Router.t.sol	248		test_swapExactIn_3Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_in_3_hops
+U1072	v4-periphery	test/router/V4Router.t.sol	273		test_swap_settleRouterBalance_swapOpenDelta	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::settle_from_router_take_all
+U1073	v4-periphery	test/router/V4Router.t.sol	308		test_nativeIn_swapExactInputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1074	v4-periphery	test/router/V4Router.t.sol	327		test_nativeOut_swapExactInputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1075	v4-periphery	test/router/V4Router.t.sol	347		test_nativeIn_swapExactIn_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1076	v4-periphery	test/router/V4Router.t.sol	366		test_nativeOut_swapExactIn_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1077	v4-periphery	test/router/V4Router.t.sol	386		test_nativeIn_swapExactIn_2Hops	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1078	v4-periphery	test/router/V4Router.t.sol	414		test_nativeOut_swapExactIn_2Hops	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1079	v4-periphery	test/router/V4Router.t.sol	441		test_swap_nativeIn_settleRouterBalance_swapOpenDelta	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1080	v4-periphery	test/router/V4Router.t.sol	476		test_swapExactOutputSingle_revertsForAmountIn	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_reverts_for_amount_in
+U1081	v4-periphery	test/router/V4Router.t.sol	492		test_swapExactOutputSingle_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one
+U1082	v4-periphery	test/router/V4Router.t.sol	511		test_swapExactOutputSingle_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_one_for_zero
+U1083	v4-periphery	test/router/V4Router.t.sol	530		test_swapExactOutputSingle_swapOpenDelta	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_swap_open_delta
+U1084	v4-periphery	test/router/V4Router.t.sol	559		test_swapExactOut_revertsForAmountIn	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_reverts_for_amount_in
+U1085	v4-periphery	test/router/V4Router.t.sol	577		test_swapExactOut_1Hop_zeroForOne	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_zero_for_one
+U1086	v4-periphery	test/router/V4Router.t.sol	597		test_swapExactOut_1Hop_oneForZero	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_one_for_zero
+U1087	v4-periphery	test/router/V4Router.t.sol	617		test_swapExactOut_2Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_out_2_hops
+U1088	v4-periphery	test/router/V4Router.t.sol	642		test_swapExactOut_3Hops	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_out_3_hops
+U1089	v4-periphery	test/router/V4Router.t.sol	666		test_swapExactOut_swapOpenDelta	route	rust:backend/canisters/swapic_dex/impl/src/flows/swap/tests.rs::swap_exact_output_single_swap_open_delta
+U1090	v4-periphery	test/router/V4Router.t.sol	700		test_nativeIn_swapExactOutputSingle_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1091	v4-periphery	test/router/V4Router.t.sol	720		test_nativeOut_swapExactOutputSingle	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1092	v4-periphery	test/router/V4Router.t.sol	740		test_nativeIn_swapExactOut_1Hop_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1093	v4-periphery	test/router/V4Router.t.sol	762		test_nativeOut_swapExactOut_1Hop	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
+U1094	v4-periphery	test/router/V4Router.t.sol	782		test_nativeIn_swapExactOut_2Hops_sweepExcessETH	route	na:native ETH is EVM plumbing; every Swapic token is an ICRC ledger
 U1095	v4-periphery	test/script/DeployPoolManager.t.sol	15		test_run_poolManager	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U1096	v4-periphery	test/script/DeployPoolMofifyLiquidityTest.t.sol	21		test_run_modifyLiquidityRouter	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
 U1097	v4-periphery	test/script/DeployPoolSwapTest.t.sol	21		test_run_testSwapRouter	na	na:v4 periphery EVM plumbing (calldata, NFT permits and metadata, nonces, deployment, vanity addresses, hooks, packing, callbacks)
@@ -2328,11 +2328,11 @@ U2324	v3-periphery	test/OracleLibrary.spec.ts	473		multiple observations with di
 U2325	v3-periphery	test/OracleLibrary.spec.ts	482		correct rounding for .5 negative tick	na	na:oracle observations are a non-goal (no on-chain price oracle)
 U2326	v3-periphery	test/PairFlash.spec.ts	100	flash	test correct transfer events	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2327	v3-periphery	test/PairFlash.spec.ts	152		gas	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2328	v3-periphery	test/Path.spec.ts	36		js encoding works as expected	route	TODO
-U2329	v3-periphery	test/Path.spec.ts	49		js decoding works as expected	route	TODO
-U2330	v3-periphery	test/Path.spec.ts	59		works on first pool	route	TODO
-U2331	v3-periphery	test/Path.spec.ts	72		skips 1 item	route	TODO
-U2332	v3-periphery	test/Path.spec.ts	85		gas cost	route	TODO
+U2328	v3-periphery	test/Path.spec.ts	36		js encoding works as expected	route	na:EVM call plumbing: v3 packs a path into bytes (20-byte addresses, 3-byte fees); a Swapic path is a candid list of PathKey records
+U2329	v3-periphery	test/Path.spec.ts	49		js decoding works as expected	route	na:EVM call plumbing: v3 packs a path into bytes (20-byte addresses, 3-byte fees); a Swapic path is a candid list of PathKey records
+U2330	v3-periphery	test/Path.spec.ts	59		works on first pool	route	rust:backend/canisters/swapic_dex/core/src/route/tests.rs::routes_of_1_to_4_hops_in_both_modes
+U2331	v3-periphery	test/Path.spec.ts	72		skips 1 item	route	rust:backend/canisters/swapic_dex/core/src/route/tests.rs::routes_of_1_to_4_hops_in_both_modes
+U2332	v3-periphery	test/Path.spec.ts	85		gas cost	route	na:EVM gas: the test only snapshots the gas of the call
 U2333	v3-periphery	test/PeripheryImmutableState.spec.ts	41		bytecode size	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2334	v3-periphery	test/PeripheryImmutableState.spec.ts	46	#WETH9	points to WETH9	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2335	v3-periphery	test/PeripheryImmutableState.spec.ts	52	#factory	points to v3 core factory	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
@@ -2359,21 +2359,21 @@ U2355	v3-periphery	test/PoolTicksCounter.spec.ts	209		counts ticks to right of s
 U2356	v3-periphery	test/PoolTicksCounter.spec.ts	220		counts ticks when before and after are initialized on same page	route	rust:backend/canisters/swapic_dex/core/src/pool/tests.rs::tick_after_is_smaller_counts_ticks_when_before_and_after_are_initialized_on_same_page
 U2357	v3-periphery	test/PoolTicksCounter.spec.ts	242		counts ticks when before and after are initialized on multiple page	route	rust:backend/canisters/swapic_dex/core/src/pool/tests.rs::tick_after_is_smaller_counts_ticks_when_before_and_after_are_initialized_on_multiple_page
 U2358	v3-periphery	test/PoolTicksCounter.spec.ts	265		counts ticks with lots of pages	route	rust:backend/canisters/swapic_dex/core/src/pool/tests.rs::tick_after_is_smaller_counts_ticks_with_lots_of_pages
-U2359	v3-periphery	test/PositionValue.spec.ts	126		returns the correct amount	ops	TODO
-U2360	v3-periphery	test/PositionValue.spec.ts	135		gas	ops	TODO
-U2361	v3-periphery	test/PositionValue.spec.ts	148		returns the correct values when price is in the middle of the range	ops	TODO
-U2362	v3-periphery	test/PositionValue.spec.ts	168		returns the correct values when range is below current price	ops	TODO
-U2363	v3-periphery	test/PositionValue.spec.ts	188		returns the correct values when range is below current price	ops	TODO
-U2364	v3-periphery	test/PositionValue.spec.ts	208		returns the correct values when range is skewed above price	ops	TODO
-U2365	v3-periphery	test/PositionValue.spec.ts	228		returns the correct values when range is skewed below price	ops	TODO
-U2366	v3-periphery	test/PositionValue.spec.ts	248		gas	ops	TODO
-U2367	v3-periphery	test/PositionValue.spec.ts	328		return the correct amount of fees	ops	TODO
-U2368	v3-periphery	test/PositionValue.spec.ts	341		returns the correct amount of fees if tokensOwed fields are greater than 0	ops	TODO
-U2369	v3-periphery	test/PositionValue.spec.ts	374		gas	ops	TODO
-U2370	v3-periphery	test/PositionValue.spec.ts	417		returns the correct amount of fees	ops	TODO
-U2371	v3-periphery	test/PositionValue.spec.ts	430		gas	ops	TODO
-U2372	v3-periphery	test/PositionValue.spec.ts	473		returns the correct amount of fees	ops	TODO
-U2373	v3-periphery	test/PositionValue.spec.ts	485		gas	ops	TODO
+U2359	v3-periphery	test/PositionValue.spec.ts	126		returns the correct amount	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_total_is_its_principal_plus_its_fees
+U2360	v3-periphery	test/PositionValue.spec.ts	135		gas	ops	na:EVM gas: the test only snapshots the gas of the call
+U2361	v3-periphery	test/PositionValue.spec.ts	148		returns the correct values when price is in the middle of the range	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_principal_in_the_middle_of_the_range
+U2362	v3-periphery	test/PositionValue.spec.ts	168		returns the correct values when range is below current price	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_principal_of_a_range_below_the_current_price
+U2363	v3-periphery	test/PositionValue.spec.ts	188		returns the correct values when range is below current price	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_principal_of_a_range_above_the_current_price
+U2364	v3-periphery	test/PositionValue.spec.ts	208		returns the correct values when range is skewed above price	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_principal_of_a_range_skewed_above_the_price
+U2365	v3-periphery	test/PositionValue.spec.ts	228		returns the correct values when range is skewed below price	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_principal_of_a_range_skewed_below_the_price
+U2366	v3-periphery	test/PositionValue.spec.ts	248		gas	ops	na:EVM gas: the test only snapshots the gas of the call
+U2367	v3-periphery	test/PositionValue.spec.ts	328		return the correct amount of fees	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_fees_with_the_price_within_the_range
+U2368	v3-periphery	test/PositionValue.spec.ts	341		returns the correct amount of fees if tokensOwed fields are greater than 0	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_fees_when_tokens_owed_are_above_zero
+U2369	v3-periphery	test/PositionValue.spec.ts	374		gas	ops	na:EVM gas: the test only snapshots the gas of the call
+U2370	v3-periphery	test/PositionValue.spec.ts	417		returns the correct amount of fees	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_fees_with_the_price_below_the_range
+U2371	v3-periphery	test/PositionValue.spec.ts	430		gas	ops	na:EVM gas: the test only snapshots the gas of the call
+U2372	v3-periphery	test/PositionValue.spec.ts	473		returns the correct amount of fees	ops	rust:backend/canisters/swapic_dex/impl/src/views/positions/tests.rs::position_value_fees_with_the_price_above_the_range
+U2373	v3-periphery	test/PositionValue.spec.ts	485		gas	ops	na:EVM gas: the test only snapshots the gas of the call
 U2374	v3-periphery	test/Quoter.spec.ts	66	#quoteExactInput	0 -> 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_0_to_1
 U2375	v3-periphery	test/Quoter.spec.ts	75		1 -> 0	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_1_to_0
 U2376	v3-periphery	test/Quoter.spec.ts	84		0 -> 1 -> 2	route	rust:backend/canisters/swapic_dex/core/tests/pool_ops.rs::quote_exact_input_0_to_1_to_2
@@ -2528,15 +2528,15 @@ U2524	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	39
 U2525	v3-periphery	test/__snapshots__/NonfungiblePositionManager.spec.ts.snap	41	snapshot	NonfungiblePositionManager multicall exit gas 1	ops	na:no multicall; every operation is one canister call
 U2526	v3-periphery	test/__snapshots__/OracleLibrary.spec.ts.snap	3	snapshot	OracleLibrary #getQuoteAtTick gas test 1	na	na:oracle observations are a non-goal (no on-chain price oracle)
 U2527	v3-periphery	test/__snapshots__/PairFlash.spec.ts.snap	3	snapshot	PairFlash test flash gas 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2528	v3-periphery	test/__snapshots__/Path.spec.ts.snap	3	snapshot	Path gas cost 1	route	TODO
+U2528	v3-periphery	test/__snapshots__/Path.spec.ts.snap	3	snapshot	Path gas cost 1	route	na:EVM gas: a gas snapshot value
 U2529	v3-periphery	test/__snapshots__/PeripheryImmutableState.spec.ts.snap	3	snapshot	PeripheryImmutableState bytecode size 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2530	v3-periphery	test/__snapshots__/PoolAddress.spec.ts.snap	3	snapshot	PoolAddress #computeAddress gas cost 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
 U2531	v3-periphery	test/__snapshots__/PoolAddress.spec.ts.snap	5	snapshot	PoolAddress #computeAddress matches example from core repo 1	na	na:EVM periphery plumbing (permit, multicall, CREATE2 addresses, callbacks, v2 migration, flash); none exists on the IC
-U2532	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	3	snapshot	PositionValue #fees when price is above the position range gas 1	ops	TODO
-U2533	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	5	snapshot	PositionValue #fees when price is below the position range gas 1	ops	TODO
-U2534	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	7	snapshot	PositionValue #fees when price is within the position range gas 1	ops	TODO
-U2535	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	9	snapshot	PositionValue #principal gas 1	ops	TODO
-U2536	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	11	snapshot	PositionValue #total gas 1	ops	TODO
+U2532	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	3	snapshot	PositionValue #fees when price is above the position range gas 1	ops	na:EVM gas: a gas snapshot value
+U2533	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	5	snapshot	PositionValue #fees when price is below the position range gas 1	ops	na:EVM gas: a gas snapshot value
+U2534	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	7	snapshot	PositionValue #fees when price is within the position range gas 1	ops	na:EVM gas: a gas snapshot value
+U2535	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	9	snapshot	PositionValue #principal gas 1	ops	na:EVM gas: a gas snapshot value
+U2536	v3-periphery	test/__snapshots__/PositionValue.spec.ts.snap	11	snapshot	PositionValue #total gas 1	ops	na:EVM gas: a gas snapshot value
 U2537	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	3	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 -> 1 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_to_1
 U2538	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	5	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_initialized
 U2539	v3-periphery	test/__snapshots__/QuoterV2.spec.ts.snap	7	snapshot	QuoterV2 quotes #quoteExactInput 0 -> 2 cross 0 tick, starting tick not initialized 1	route	rust:backend/canisters/swapic_dex/core/tests/pool_quoter_v2.rs::quote_exact_input_0_to_2_cross_0_tick_starting_tick_not_initialized
