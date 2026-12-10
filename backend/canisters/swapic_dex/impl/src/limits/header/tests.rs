@@ -145,7 +145,7 @@ fn the_answer_matches_candids_own_types() {
     ];
     let cases = [
         (encode_one(&swap).unwrap(), expected::<SwapArgs>()),
-        (encode_one(&pool).unwrap(), expected::<PoolKey>()),
+        (encode_one(pool).unwrap(), expected::<PoolKey>()),
         (encode_one(&pause).unwrap(), expected::<Vec<PauseTarget>>()),
         (
             encode_one(gateway_request()).unwrap(),

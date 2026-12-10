@@ -1879,7 +1879,7 @@ fn the_first_line_of_every_text_is_a_plain_title() {
         );
         assert!(!title.is_empty() && !title.starts_with(' ') && !title.ends_with(' '));
         assert!(!title.contains("  "), "{name}: {title}");
-        let shown = first.trim_start_matches(|character| character == '#' || character == ' ');
+        let shown = first.trim_start_matches(['#', ' ']);
         assert_eq!(shown, fields_bytes(user(1), method, arg).intent, "{name}");
     }
 }
