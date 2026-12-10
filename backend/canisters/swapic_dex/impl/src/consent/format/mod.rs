@@ -118,7 +118,7 @@ fn power_of_ten(exponent: u8) -> Nat {
 /// `numerator / denominator` to six significant digits rounded down; the denominator is
 /// positive.
 fn significant(mut numerator: Nat, mut denominator: Nat) -> String {
-    if numerator == Nat::from(0u8) {
+    if numerator == 0u8 {
         return "0".to_string();
     }
     let low = Nat::from(100_000u32);

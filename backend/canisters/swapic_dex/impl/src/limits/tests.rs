@@ -141,15 +141,18 @@ fn large_browser_request() -> BrowserRequest {
     }
 }
 
+/// Encodes a sample's argument with a second argument after it, made from the input.
+type Then<T> = Box<dyn Fn(T) -> Vec<u8>>;
+
 /// A valid argument as bytes, with its method, what decoding it costs, the same argument
 /// with a second one after it, and the guard's decode of its endpoint.
 struct Sample {
     method: &'static str,
     bytes: Vec<u8>,
     cost: usize,
-    then_nat: Box<dyn Fn(&Nat) -> Vec<u8>>,
-    then_nested: Box<dyn Fn(usize) -> Vec<u8>>,
-    then_null_vec: Box<dyn Fn(usize) -> Vec<u8>>,
+    then_nat: Then<Nat>,
+    then_nested: Then<usize>,
+    then_null_vec: Then<usize>,
     decode: fn(&[u8]) -> Result<(), ArgRefusal>,
 }
 
@@ -562,7 +565,7 @@ fn finding_15_decode_quota_rejects_huge_nat() {
     for class in CLASSES {
         let limits = class.limits();
         for sample in largest_valid_arguments(class) {
-            let huge = (sample.then_nat)(&nat_of_len(limits.max_bytes));
+            let huge = (sample.then_nat)(nat_of_len(limits.max_bytes));
             assert_eq!(
                 (sample.decode)(&huge),
                 Err(ArgRefusal::TooLong {
@@ -573,7 +576,7 @@ fn finding_15_decode_quota_rejects_huge_nat() {
                 sample.method
             );
             let fits = limits.max_bytes - sample.bytes.len() - 20;
-            let skipped = (sample.then_nat)(&nat_of_len(fits));
+            let skipped = (sample.then_nat)(nat_of_len(fits));
             assert!(skipped.len() <= limits.max_bytes, "{}", sample.method);
             assert_over_quota((sample.decode)(&skipped), sample.method);
         }
