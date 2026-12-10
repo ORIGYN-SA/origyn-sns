@@ -1,5 +1,5 @@
 //! The install argument the DEX must have been installed with, read from candid text, and
-//! checked against the installed config.
+//! checked against the config of the install event that opens the log.
 
 use std::fmt;
 
@@ -39,7 +39,7 @@ pub struct InitMismatch {
     pub installed: String,
 }
 
-/// The installed config against the install argument.
+/// The config of the install event against the install argument.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InitCheck {
     pub mismatches: Vec<InitMismatch>,
@@ -75,7 +75,7 @@ fn parse_with(did: &str, text: &str) -> Result<InitArgs, InitArgError> {
     }
 }
 
-/// Compares the installed config with the install argument.
+/// Compares the config of the install event with the install argument.
 pub fn check(args: &InitArgs, config: &Config) -> InitCheck {
     let mut argument: Fields = vec![
         ("test_mode", args.test_mode.to_string()),
@@ -148,6 +148,18 @@ pub fn check(args: &InitArgs, config: &Config) -> InitCheck {
 }
 
 impl InitCheck {
+    /// The check of a log whose first event is not an install.
+    pub fn no_install_event() -> Self {
+        Self {
+            mismatches: vec![InitMismatch {
+                field: "event 0".to_owned(),
+                argument: "the install".to_owned(),
+                installed: "not an install event".to_owned(),
+            }],
+            default_limits: None,
+        }
+    }
+
     pub fn passed(&self) -> bool {
         self.mismatches.is_empty()
     }
@@ -164,7 +176,9 @@ impl InitCheck {
             })
             .collect();
         if lines.is_empty() {
-            lines.push("init argument: the installed config matches it".to_owned());
+            lines.push(
+                "init argument: the config of the install event (event 0) matches it".to_owned(),
+            );
         }
         if let Some(limits) = &self.default_limits {
             lines.push(format!(

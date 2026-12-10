@@ -21,7 +21,7 @@ use swapic_dex_core::types::TokenId;
 use crate::command::{dex_account, token_name, CommandError, ATTEMPTS};
 use crate::hash::Hash256;
 use crate::log;
-use crate::source::Source;
+use crate::source::{RootKey, Source};
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +58,7 @@ pub struct TokenSolvency {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SolvencyOutcome {
+    pub root_key: RootKey,
     pub events: u64,
     pub tip: Hash256,
     pub tokens: Vec<TokenSolvency>,
@@ -70,13 +71,16 @@ struct Open {
     deposits: u128,
 }
 
-/// Runs `solvency`. The books come from the log and the balances from the ledgers; when the
-/// DEX writes events between the two, it starts again from the new log, at most `ATTEMPTS`
-/// times.
-pub async fn solvency<S: Source>(source: &S) -> Result<SolvencyOutcome, CommandError> {
+/// Runs `solvency` on a log of at most `max_events` events. The books come from the log and
+/// the balances from the ledgers, as certified update calls; when the DEX writes events
+/// between the two, it starts again from the new log, at most `ATTEMPTS` times.
+pub async fn solvency<S: Source>(
+    source: &S,
+    max_events: u64,
+) -> Result<SolvencyOutcome, CommandError> {
     let mut known = Vec::new();
     for _ in 0..ATTEMPTS {
-        let log = log::download(source, known).await?;
+        let log = log::download(source, known, max_events).await?;
         let rebuilt = replay::rebuild(log.events.iter().cloned())?;
         let books = invariants::holdings(&rebuilt).map_err(CommandError::Holdings)?;
         let open = open_transfers(&rebuilt)?;
@@ -107,6 +111,7 @@ pub async fn solvency<S: Source>(source: &S) -> Result<SolvencyOutcome, CommandE
             continue;
         }
         return Ok(SolvencyOutcome {
+            root_key: source.root_key(),
             events,
             tip: log.tip,
             tokens,
@@ -225,8 +230,8 @@ impl SolvencyOutcome {
 
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
-            "event log: {} events, tip {}, certified by the IC and chained from the first event",
-            self.events, self.tip
+            "event log: {} events, tip {}, {} and chained from the first event",
+            self.events, self.tip, self.root_key
         )];
         lines.extend(self.tokens.iter().map(TokenSolvency::line));
         lines.push(match self.shortfalls() {

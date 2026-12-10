@@ -2,20 +2,38 @@ use swapic_dex_core::store::ApplyError;
 use swapic_dex_core::types::{EventId, TokenId};
 
 use super::*;
+use crate::hash::Hash256;
 
 fn ledger() -> Principal {
     Principal::from_slice(&[0x1E, 1])
 }
 
 fn source_error() -> SourceError {
-    SourceError::Certificate {
-        message: "bad".to_owned(),
+    SourceError::Untrusted {
+        answer: "the reply".to_owned(),
+        reason: "bad".to_owned(),
     }
+}
+
+fn values(hash: u8, controller: u8) -> LedgerValues {
+    LedgerValues::new(
+        Some(Hash256([hash; 32])),
+        vec![Principal::from_slice(&[0xC0, controller])],
+    )
 }
 
 fn every_error() -> Vec<CommandError> {
     vec![
         CommandError::Source(source_error()),
+        CommandError::Source(SourceError::Call {
+            canister: ledger(),
+            method: "icrc1_balance_of".to_owned(),
+            message: "refused".to_owned(),
+        }),
+        CommandError::Source(SourceError::StateTree {
+            canister: ledger(),
+            message: "refused".to_owned(),
+        }),
         CommandError::Log(LogFailure::NoCertificate),
         CommandError::Replay(ReplayError::Apply {
             event: EventId(4),
@@ -30,12 +48,12 @@ fn every_error() -> Vec<CommandError> {
         CommandError::NotApproved { ledger: ledger() },
         CommandError::AckMismatch {
             ledger: ledger(),
-            given: Hash256([1; 32]),
-            running: Some(Hash256([2; 32])),
+            named: Box::new(values(1, 1)),
+            running: Some(Box::new(values(2, 2))),
         },
         CommandError::AckMismatch {
             ledger: ledger(),
-            given: Hash256([1; 32]),
+            named: Box::new(values(1, 1)),
             running: None,
         },
     ]
@@ -44,19 +62,19 @@ fn every_error() -> Vec<CommandError> {
 #[test]
 fn a_failed_check_exits_1_and_a_read_or_usage_error_exits_2() {
     let codes: Vec<u8> = every_error().iter().map(CommandError::exit_code).collect();
-    assert_eq!(codes, vec![2, 1, 1, 1, 2, 1, 2, 2, 2]);
+    assert_eq!(codes, vec![1, 2, 2, 1, 1, 1, 2, 1, 2, 2, 2]);
 }
 
 #[test]
 fn every_error_reads_as_one_plain_sentence() {
     let texts: Vec<String> = every_error().iter().map(ToString::to_string).collect();
     let ones = "11".repeat(32);
-    let twos = "02".repeat(32);
-    let given = "01".repeat(32);
     assert_eq!(
         texts,
         vec![
-            "the certificate failed: bad".to_owned(),
+            "the reply fails its check: bad".to_owned(),
+            format!("the call icrc1_balance_of to {} failed: refused", ledger()),
+            format!("the state tree read of {} failed: refused", ledger()),
             "the event log fails its check: the DEX sent no certificate with the tip hash"
                 .to_owned(),
             "the events do not rebuild a state: the changes of event 4 do not apply: TokenLedgerChanged(TokenId(9))".to_owned(),
@@ -70,11 +88,13 @@ fn every_error_reads_as_one_plain_sentence() {
             ),
             format!("{} is not an approved token's ledger", ledger()),
             format!(
-                "the ledger {} runs the code {twos}, not {given}; nothing was recorded",
-                ledger()
+                "the ledger {} has {}, not {}; nothing was recorded",
+                ledger(),
+                values(2, 2).describe(),
+                values(1, 1).describe()
             ),
             format!(
-                "the ledger {} has no code, not {given}; nothing was recorded",
+                "the ledger {} does not exist; nothing was recorded",
                 ledger()
             ),
         ]

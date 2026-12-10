@@ -6,17 +6,18 @@ use std::collections::BTreeSet;
 use candid::Principal;
 use serde::Serialize;
 use swapic_dex_api_canister::InitArgs;
-use swapic_dex_core::events::Event;
+use swapic_dex_core::events::{Event, EventKind};
 use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{Owner, TransferKind};
 use swapic_dex_core::replay::{self, Divergence};
-use swapic_dex_core::store::{MemStore, Store, StoreScan};
+use swapic_dex_core::store::{MemStore, StoreScan};
+use swapic_dex_core::types::Config;
 
 use crate::command::{CommandError, ATTEMPTS};
 use crate::hash::Hash256;
 use crate::init_arg::{self, InitCheck};
-use crate::log;
-use crate::source::Source;
+use crate::log::{self, DEFAULT_MAX_EVENTS};
+use crate::source::{RootKey, Source};
 
 pub mod compare;
 pub mod fields;
@@ -27,12 +28,25 @@ pub use compare::{Compared, Difference};
 mod tests;
 
 /// What `verify` checks besides the log and the live queries.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyOptions {
-    /// The Init argument the DEX was installed with: the installed config must equal it.
+    /// The Init argument the DEX was installed with: the config of its install event must
+    /// equal it.
     pub expect_init: Option<InitArgs>,
     /// The module hash the DEX must run.
     pub expect_module_hash: Option<Hash256>,
+    /// The longest log the tool reads.
+    pub max_events: u64,
+}
+
+impl Default for VerifyOptions {
+    fn default() -> Self {
+        Self {
+            expect_init: None,
+            expect_module_hash: None,
+            max_events: DEFAULT_MAX_EVENTS,
+        }
+    }
 }
 
 /// The re-run of every user operation.
@@ -55,6 +69,7 @@ pub struct HashCheck {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VerifyOutcome {
+    pub root_key: RootKey,
     pub events: u64,
     pub tip: Hash256,
     pub rerun: RerunSummary,
@@ -75,7 +90,7 @@ pub async fn verify<S: Source>(
 ) -> Result<VerifyOutcome, CommandError> {
     let mut known = Vec::new();
     for _ in 0..ATTEMPTS {
-        let log = log::download(source, known).await?;
+        let log = log::download(source, known, options.max_events).await?;
         let rebuilt = replay::rebuild(log.events.iter().cloned())?;
         let rerun = replay::rerun(&log.events)?;
         let owners = owners(&rebuilt, &log.events);
@@ -89,11 +104,15 @@ pub async fn verify<S: Source>(
         let module_hash = match options.expect_module_hash {
             Some(expected) => Some(HashCheck {
                 expected,
-                found: source.canister_info(source.dex()).await?.module_hash,
+                found: source
+                    .canister_info(source.dex())
+                    .await?
+                    .and_then(|info| info.module_hash),
             }),
             None => None,
         };
         return Ok(VerifyOutcome {
+            root_key: source.root_key(),
             events,
             tip: log.tip,
             rerun: RerunSummary {
@@ -108,10 +127,23 @@ pub async fn verify<S: Source>(
             init: options
                 .expect_init
                 .as_ref()
-                .map(|args| init_arg::check(args, &rebuilt.config())),
+                .map(|args| match installed_config(&log.events) {
+                    Some(config) => init_arg::check(args, config),
+                    None => InitCheck::no_install_event(),
+                }),
         });
     }
     Err(CommandError::KeptChanging { attempts: ATTEMPTS })
+}
+
+/// The config the DEX was installed with: that of the `Installed` event that opens the log.
+/// Upgrades and governance change the config later, so the config now proves nothing about
+/// the install.
+fn installed_config(events: &[Event]) -> Option<&Config> {
+    match events.first().map(|event| &event.kind) {
+        Some(EventKind::Installed { config }) => Some(config),
+        _ => None,
+    }
 }
 
 /// Every principal the rebuilt state knows: event callers, and the owners of balances,
@@ -182,8 +214,8 @@ impl VerifyOutcome {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![
             format!(
-                "event log: {} events, tip {}, certified by the IC and chained from the first event",
-                self.events, self.tip
+                "event log: {} events, tip {}, {} and chained from the first event",
+                self.events, self.tip, self.root_key
             ),
             format!(
                 "rerun: {} of {} events run again, {} divergences",
@@ -208,7 +240,7 @@ impl VerifyOutcome {
         );
         let compared = &self.compared;
         lines.push(format!(
-            "compared with the live queries: the config, {} tokens, the ticks of {} pools, the balances of {} owners, {} open transfers: {} differences",
+            "compared with the live queries, each answered by one node and not certified: the config, {} tokens, the ticks of {} pools, the balances of {} owners, {} open transfers: {} differences",
             compared.tokens,
             compared.pools,
             compared.owners,

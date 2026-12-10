@@ -1,20 +1,23 @@
 //! `AgentSource`: the `Source` of a real network, read with ic-agent.
 //!
-//! Every answer is checked by ic-agent: query replies carry node signatures, and state tree
-//! reads and the DEX's certificate carry the IC's signature, checked against the root key
-//! (mainnet's, built in, unless `--fetch-root-key` asks a local network for its own).
+//! Every answer is checked by ic-agent: query replies carry node signatures, and update
+//! replies, state tree reads and the DEX's certificate carry the IC's signature, checked
+//! against the root key (mainnet's, built in, unless `--fetch-root-key` asks a local network
+//! for its own). An answer that fails those checks fails the check; a call that gets no
+//! answer is a read error.
 
 use std::fmt;
 use std::future::Future;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use candid::utils::ArgumentEncoder;
 use candid::{CandidType, Nat, Principal};
 use ic_agent::agent_error::AgentError;
 use ic_agent::export::reqwest::Url;
-use ic_agent::hash_tree::LookupResult;
+use ic_agent::hash_tree::{Label, LookupResult};
 use ic_agent::{Agent, Certificate};
-use ic_cbor::CertificateToCbor;
+use ic_cbor::{CborValue, CertificateToCbor};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
@@ -26,16 +29,13 @@ use swapic_dex_api_canister::{
 };
 
 use crate::hash::Hash256;
-use crate::source::{CanisterInfo, Source, SourceError};
+use crate::source::{CanisterInfo, DeployedSns, RootKey, SnsVersion, Source, SourceError};
 
 #[cfg(test)]
 mod tests;
 
 /// The IC's API on mainnet.
 pub const MAINNET_URL: &str = "https://icp-api.io";
-
-/// The domains of mainnet's API: the tool never fetches a root key from them.
-const MAINNET_DOMAINS: [&str; 3] = ["icp-api.io", "ic0.app", "icp0.io"];
 
 /// How long the tool waits for one answer. ic-agent 0.40 asks again without end when an
 /// answer is not HTTP or a connection breaks after it opened; the limit turns that into an
@@ -50,7 +50,7 @@ pub const SNS_W: Principal = Principal::from_slice(&[0, 0, 0, 0, 0, 0, 0, 10, 1,
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
     pub url: String,
-    /// Asks the network for its root key: for a local or test network only.
+    /// Asks the network for its root key: for a local test network only.
     pub fetch_root_key: bool,
 }
 
@@ -61,9 +61,9 @@ pub enum NetworkError {
         url: String,
         message: String,
     },
-    /// `--fetch-root-key` for a mainnet URL: a root key read from the network it is meant
-    /// to check would let a fake network pass every check.
-    MainnetRootKey {
+    /// `--fetch-root-key` for a host that is not this machine: a root key read from the
+    /// network it is meant to check would let a fake network pass every check.
+    NotLocal {
         host: String,
     },
     Agent {
@@ -72,34 +72,54 @@ pub enum NetworkError {
 }
 
 impl Network {
-    /// Refuses a URL that does not parse, and a root key fetch from mainnet.
+    /// Refuses a URL that does not parse, and a root key fetch from any host but this
+    /// machine: `localhost`, `127.0.0.0/8` or `::1`.
     pub fn check(&self) -> Result<(), NetworkError> {
         let url = Url::parse(&self.url).map_err(|error| NetworkError::BadUrl {
             url: self.url.clone(),
             message: error.to_string(),
         })?;
-        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        if self.fetch_root_key && is_mainnet(&host) {
-            return Err(NetworkError::MainnetRootKey { host });
+        if self.fetch_root_key && !is_loopback(&url) {
+            return Err(NetworkError::NotLocal {
+                host: url.host_str().unwrap_or_default().to_owned(),
+            });
         }
         Ok(())
     }
+
+    /// The root key that checks this network's certificates.
+    pub fn root_key(&self) -> RootKey {
+        if self.fetch_root_key {
+            RootKey::Fetched {
+                url: self.url.clone(),
+            }
+        } else {
+            RootKey::Mainnet
+        }
+    }
 }
 
-fn is_mainnet(host: &str) -> bool {
-    let host = host.trim_end_matches('.');
-    MAINNET_DOMAINS
-        .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+/// Whether `url` names this machine. The URL parser has already lowercased the host and
+/// written an IP address in its plain form; an IPv6 host keeps its brackets.
+fn is_loopback(url: &Url) -> bool {
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
 }
 
 impl fmt::Display for NetworkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadUrl { url, message } => write!(f, "{url:?} is not a URL: {message}"),
-            Self::MainnetRootKey { host } => write!(
+            Self::NotLocal { host } => write!(
                 f,
-                "--fetch-root-key is refused for {host}: mainnet's root key is built in, and a key read from the network it checks proves nothing"
+                "--fetch-root-key is refused for {host}: it is only for a local test network on this machine (localhost, 127.0.0.0/8 or ::1); mainnet's root key is built in, and a key read from the network it checks proves nothing"
             ),
             Self::Agent { message } => write!(f, "cannot reach the network: {message}"),
         }
@@ -113,10 +133,119 @@ async fn within<T>(timeout: Duration, future: impl Future<Output = T>) -> Result
         .map_err(|_| format!("no answer within {timeout:?}"))
 }
 
+/// Why an answer is not to be trusted, when ic-agent refused it because its certificate or
+/// signature does not verify, or its certificate does not answer what was asked. `None` for
+/// every other error: those are failed reads.
+fn untrusted_reason(error: &AgentError) -> Option<String> {
+    match error {
+        AgentError::CertificateOutdated(age) => Some(format!(
+            "its certificate is more than {age:?} old: check this computer's clock"
+        )),
+        AgentError::CertificateVerificationFailed()
+        | AgentError::QuerySignatureVerificationFailed
+        | AgentError::CertificateNotAuthorized()
+        | AgentError::CertificateHasTooManyDelegations
+        | AgentError::MissingSignature
+        | AgentError::MalformedSignature
+        | AgentError::MalformedPublicKey
+        | AgentError::TooManySignatures { .. }
+        | AgentError::DerKeyLengthMismatch { .. }
+        | AgentError::DerPrefixMismatch { .. }
+        | AgentError::LookupPathUnknown(_)
+        | AgentError::LookupPathError(_) => Some(error.to_string()),
+        _ => None,
+    }
+}
+
+/// `error` as a `SourceError`: `Untrusted` for an answer that does not verify, `failed`
+/// otherwise.
+fn read_error(
+    error: AgentError,
+    answer: impl FnOnce() -> String,
+    failed: impl FnOnce(String) -> SourceError,
+) -> SourceError {
+    match untrusted_reason(&error) {
+        Some(reason) => SourceError::Untrusted {
+            answer: answer(),
+            reason,
+        },
+        None => failed(error.to_string()),
+    }
+}
+
+/// The state tree path of `canister`'s field `name`.
+fn canister_path(canister: Principal, name: &str) -> [Vec<u8>; 3] {
+    [
+        b"canister".to_vec(),
+        canister.as_slice().to_vec(),
+        name.as_bytes().to_vec(),
+    ]
+}
+
+/// The module hash and the controllers of `canister` in `certificate`, which must hold
+/// both paths: `None` when the state tree proves the canister does not exist.
+fn canister_info_from(
+    certificate: &Certificate,
+    canister: Principal,
+) -> Result<Option<CanisterInfo>, SourceError> {
+    let untrusted = |reason: String| SourceError::Untrusted {
+        answer: format!("the state tree read of {canister}"),
+        reason,
+    };
+    let not_covered = |name: &str| {
+        untrusted(format!(
+            "the certificate does not answer canister/{canister}/{name}"
+        ))
+    };
+    let controllers = match certificate
+        .tree
+        .lookup_path(canister_path(canister, "controllers"))
+    {
+        LookupResult::Found(bytes) => decode_controllers(bytes).map_err(untrusted)?,
+        // Every canister has its controllers in the state tree, even an empty list.
+        LookupResult::Absent => return Ok(None),
+        LookupResult::Unknown | LookupResult::Error => return Err(not_covered("controllers")),
+    };
+    let module_hash = match certificate
+        .tree
+        .lookup_path(canister_path(canister, "module_hash"))
+    {
+        LookupResult::Found(bytes) => Some(
+            Hash256::from_slice(bytes)
+                .map_err(|error| untrusted(format!("the module hash: {error}")))?,
+        ),
+        // A canister without code has no module hash in the state tree.
+        LookupResult::Absent => None,
+        LookupResult::Unknown | LookupResult::Error => return Err(not_covered("module_hash")),
+    };
+    Ok(Some(CanisterInfo {
+        module_hash,
+        controllers,
+    }))
+}
+
+/// The controllers as the state tree holds them: a CBOR list of principals' bytes, after
+/// the self-describing tag.
+fn decode_controllers(bytes: &[u8]) -> Result<Vec<Principal>, String> {
+    match ic_cbor::parse_cbor(bytes) {
+        Ok(CborValue::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                CborValue::ByteString(bytes) => Principal::try_from_slice(&bytes)
+                    .map_err(|error| format!("a controller is not a principal: {error}")),
+                other => Err(format!("a controller is not bytes: {other}")),
+            })
+            .collect(),
+        Ok(other) => Err(format!("the controllers are not a list: {other}")),
+        Err(error) => Err(format!("the controllers do not decode: {error}")),
+    }
+}
+
 /// Reads one DEX on one network.
 pub struct AgentSource {
     agent: Agent,
     dex: Principal,
+    root_key: RootKey,
     /// The longest wait for one answer.
     timeout: Duration,
 }
@@ -147,10 +276,12 @@ impl AgentSource {
         Ok(Self {
             agent,
             dex,
+            root_key: network.root_key(),
             timeout,
         })
     }
 
+    /// A query: one node answers, and signs its answer.
     async fn query<A: ArgumentEncoder, R: CandidType + DeserializeOwned>(
         &self,
         canister: Principal,
@@ -167,7 +298,44 @@ impl AgentSource {
         let reply = within(self.timeout, call)
             .await
             .map_err(call_error)?
-            .map_err(|error| call_error(error.to_string()))?;
+            .map_err(|error| {
+                read_error(
+                    error,
+                    || format!("the reply of {method} from {canister}"),
+                    call_error,
+                )
+            })?;
+        candid::decode_one(&reply).map_err(|error| call_error(error.to_string()))
+    }
+
+    /// An update call: the subnet runs it and certifies the reply.
+    async fn update<A: ArgumentEncoder, R: CandidType + DeserializeOwned>(
+        &self,
+        canister: Principal,
+        method: &str,
+        args: A,
+    ) -> Result<R, SourceError> {
+        let call_error = |message: String| SourceError::Call {
+            canister,
+            method: method.to_owned(),
+            message,
+        };
+        let args = candid::encode_args(args).map_err(|error| call_error(error.to_string()))?;
+        let call = self
+            .agent
+            .update(&canister, method)
+            .with_arg(args)
+            .call_and_wait();
+        let reply = within(self.timeout, call)
+            .await
+            .map_err(call_error)?
+            .map_err(|error| {
+                read_error(
+                    error,
+                    || format!("the reply of {method} from {canister}"),
+                    call_error,
+                )
+            })?;
         candid::decode_one(&reply).map_err(|error| call_error(error.to_string()))
     }
 }
@@ -178,33 +346,42 @@ struct ListDeployedSnses {}
 
 #[derive(CandidType, Deserialize)]
 struct DeployedSnses {
-    instances: Vec<DeployedSns>,
+    instances: Vec<WireDeployedSns>,
 }
 
+/// The parts of a deployed SNS the tool needs; the other canisters are skipped.
 #[derive(CandidType, Deserialize)]
-struct DeployedSns {
+struct WireDeployedSns {
+    governance_canister_id: Option<Principal>,
     ledger_canister_id: Option<Principal>,
 }
 
+/// SNS-W's `list_upgrade_steps` argument.
 #[derive(CandidType)]
-struct GetWasm {
-    hash: Vec<u8>,
+struct ListUpgradeSteps {
+    limit: u32,
+    starting_at: Option<SnsVersion>,
+    sns_governance_canister_id: Option<Principal>,
 }
 
 #[derive(CandidType, Deserialize)]
-struct GetWasmReply {
-    wasm: Option<SnsWasm>,
+struct UpgradeSteps {
+    steps: Vec<UpgradeStep>,
 }
 
-/// The part of a blessed wasm the tool needs: its canister type. The wasm itself is skipped.
+/// One step of the path; its `pretty_version` repeats the hashes as text and is skipped.
 #[derive(CandidType, Deserialize)]
-struct SnsWasm {
-    canister_type: i32,
+struct UpgradeStep {
+    version: Option<SnsVersion>,
 }
 
 impl Source for AgentSource {
     fn dex(&self) -> Principal {
         self.dex
+    }
+
+    fn root_key(&self) -> RootKey {
+        self.root_key.clone()
     }
 
     async fn event_page(
@@ -217,12 +394,15 @@ impl Source for AgentSource {
     }
 
     fn certified_data(&self, certificate: &[u8]) -> Result<Vec<u8>, SourceError> {
-        let failed = |message: String| SourceError::Certificate { message };
-        let certificate =
-            Certificate::from_cbor(certificate).map_err(|error| failed(error.to_string()))?;
-        self.agent
-            .verify(&certificate, self.dex)
-            .map_err(|error| failed(error.to_string()))?;
+        let untrusted = |reason: String| SourceError::Untrusted {
+            answer: format!("the certificate of the tip hash of {}", self.dex),
+            reason,
+        };
+        let certificate = Certificate::from_cbor(certificate)
+            .map_err(|error| untrusted(format!("it does not decode: {error}")))?;
+        self.agent.verify(&certificate, self.dex).map_err(|error| {
+            untrusted(untrusted_reason(&error).unwrap_or_else(|| error.to_string()))
+        })?;
         let path = [
             b"canister".as_slice(),
             self.dex.as_slice(),
@@ -230,7 +410,7 @@ impl Source for AgentSource {
         ];
         match certificate.tree.lookup_path(path) {
             LookupResult::Found(data) => Ok(data.to_vec()),
-            _ => Err(failed(format!(
+            _ => Err(untrusted(format!(
                 "it holds no certified data of {}",
                 self.dex
             ))),
@@ -266,47 +446,61 @@ impl Source for AgentSource {
         ledger: Principal,
         account: Account,
     ) -> Result<Nat, SourceError> {
-        self.query(ledger, "icrc1_balance_of", (account,)).await
+        self.update(ledger, "icrc1_balance_of", (account,)).await
     }
 
-    async fn canister_info(&self, canister: Principal) -> Result<CanisterInfo, SourceError> {
+    async fn canister_info(
+        &self,
+        canister: Principal,
+    ) -> Result<Option<CanisterInfo>, SourceError> {
         let tree_error = |message: String| SourceError::StateTree { canister, message };
-        let read = self.agent.read_state_canister_module_hash(canister);
-        let module_hash = match within(self.timeout, read).await.map_err(tree_error)? {
-            Ok(bytes) => {
-                Some(Hash256::from_slice(&bytes).map_err(|error| tree_error(error.to_string()))?)
-            }
-            // A canister without code has no module hash in the state tree.
-            Err(AgentError::LookupPathAbsent(_)) => None,
-            Err(error) => return Err(tree_error(error.to_string())),
-        };
-        let read = self.agent.read_state_canister_controllers(canister);
-        let controllers = within(self.timeout, read)
+        let paths = ["module_hash", "controllers"]
+            .map(|name| canister_path(canister, name).map(Label::from).to_vec())
+            .to_vec();
+        let read = self.agent.read_state_raw(paths, canister);
+        let certificate = within(self.timeout, read)
             .await
             .map_err(tree_error)?
-            .map_err(|error| tree_error(error.to_string()))?;
-        Ok(CanisterInfo {
-            module_hash,
-            controllers,
-        })
+            .map_err(|error| {
+                read_error(
+                    error,
+                    || format!("the state tree read of {canister}"),
+                    tree_error,
+                )
+            })?;
+        canister_info_from(&certificate, canister)
     }
 
-    async fn sns_ledgers(&self) -> Result<Vec<Principal>, SourceError> {
+    async fn deployed_snses(&self) -> Result<Vec<DeployedSns>, SourceError> {
         let reply: DeployedSnses = self
-            .query(SNS_W, "list_deployed_snses", (ListDeployedSnses {},))
+            .update(SNS_W, "list_deployed_snses", (ListDeployedSnses {},))
             .await?;
         Ok(reply
             .instances
             .into_iter()
-            .filter_map(|sns| sns.ledger_canister_id)
+            .map(|sns| DeployedSns {
+                governance: sns.governance_canister_id,
+                ledger: sns.ledger_canister_id,
+            })
             .collect())
     }
 
-    async fn sns_wasm_type(&self, hash: Hash256) -> Result<Option<i32>, SourceError> {
-        let args = GetWasm {
-            hash: hash.0.to_vec(),
+    async fn upgrade_steps(
+        &self,
+        governance: Option<Principal>,
+        starting_at: Option<SnsVersion>,
+        limit: u32,
+    ) -> Result<Vec<SnsVersion>, SourceError> {
+        let args = ListUpgradeSteps {
+            limit,
+            starting_at,
+            sns_governance_canister_id: governance,
         };
-        let reply: GetWasmReply = self.query(SNS_W, "get_wasm", (args,)).await?;
-        Ok(reply.wasm.map(|wasm| wasm.canister_type))
+        let reply: UpgradeSteps = self.update(SNS_W, "list_upgrade_steps", (args,)).await?;
+        Ok(reply
+            .steps
+            .into_iter()
+            .filter_map(|step| step.version)
+            .collect())
     }
 }

@@ -1,6 +1,7 @@
 use candid::Nat;
 
 use super::*;
+use crate::log::DEFAULT_MAX_EVENTS;
 use crate::source::SourceError;
 use crate::testkit::{account, ledger, FakeDex, FakeSource};
 
@@ -12,7 +13,7 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn outcome(source: &FakeSource) -> SolvencyOutcome {
-    run(solvency(source)).unwrap()
+    run(solvency(source, DEFAULT_MAX_EVENTS)).unwrap()
 }
 
 /// The result of token `n` (ledger `n`).
@@ -61,7 +62,7 @@ fn a_ledger_that_holds_the_books_is_exact() {
         outcome.lines(),
         vec![
             format!(
-                "event log: {events} events, tip {}, certified by the IC and chained from the first event",
+                "event log: {events} events, tip {}, certified by the IC (mainnet root key, built in) and chained from the first event",
                 outcome.tip
             ),
             format!(
@@ -303,7 +304,7 @@ fn a_balance_past_128_bits_fails() {
         .ledger_balances
         .borrow_mut()
         .insert(ledger(1), balance.clone());
-    let error = run(solvency(&source)).unwrap_err();
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
     assert_eq!(
         error,
         CommandError::BalanceTooLarge {
@@ -318,7 +319,7 @@ fn a_balance_past_128_bits_fails() {
 fn books_past_128_bits_fail() {
     let mut dex = FakeDex::session();
     dex.deposit(TokenId(0), account(6, None), u128::MAX);
-    let error = run(solvency(&FakeSource::new(dex))).unwrap_err();
+    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS)).unwrap_err();
     assert_eq!(
         error,
         CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(0) })
@@ -333,7 +334,7 @@ fn books_and_open_deposits_past_128_bits_fail() {
     let books = dex.books(TokenId(0));
     dex.deposit(TokenId(0), account(6, None), u128::MAX - books);
     dex.deposit_lost(TokenId(0), account(7, None), 100);
-    let error = run(solvency(&FakeSource::new(dex))).unwrap_err();
+    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS)).unwrap_err();
     assert_eq!(
         error,
         CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(0) })
@@ -393,7 +394,7 @@ fn a_log_that_keeps_growing_gives_up() {
     let source = FakeSource::session();
     source.grow.set(3);
     assert_eq!(
-        run(solvency(&source)),
+        run(solvency(&source, DEFAULT_MAX_EVENTS)),
         Err(CommandError::KeptChanging { attempts: 3 })
     );
 }
@@ -402,7 +403,7 @@ fn a_log_that_keeps_growing_gives_up() {
 fn a_failed_ledger_read_stops_the_command() {
     let source = FakeSource::session();
     source.failing.set(Some("icrc1_balance_of"));
-    let error = run(solvency(&source)).unwrap_err();
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
     assert!(matches!(
         &error,
         CommandError::Source(SourceError::Call { canister, .. }) if *canister == ledger(1)
@@ -411,16 +412,36 @@ fn a_failed_ledger_read_stops_the_command() {
 }
 
 #[test]
+fn a_ledger_reply_that_does_not_verify_fails_the_check() {
+    let source = FakeSource::session();
+    source.untrusted.set(Some("icrc1_balance_of"));
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
+    assert!(matches!(
+        &error,
+        CommandError::Source(SourceError::Untrusted { answer, .. })
+            if *answer == format!("the reply of icrc1_balance_of from {}", ledger(1))
+    ));
+    assert_eq!(error.exit_code(), 1);
+}
+
+#[test]
 fn a_failed_log_read_stops_the_command() {
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(Vec::new());
-    assert!(matches!(run(solvency(&source)), Err(CommandError::Log(_))));
+    assert!(matches!(
+        run(solvency(&source, DEFAULT_MAX_EVENTS)),
+        Err(CommandError::Log(_))
+    ));
 }
 
 #[test]
 fn the_outcome_serializes_for_json() {
     let (source, _) = open_withdrawal();
     let value = serde_json::to_value(outcome(&source)).unwrap();
+    assert_eq!(
+        value["root_key"],
+        "certified by the IC (mainnet root key, built in)"
+    );
     let token = &value["tokens"][0];
     assert_eq!(token["ledger"], ledger(1).to_text().as_str());
     assert_eq!(token["standing"]["status"], "within_bounds");

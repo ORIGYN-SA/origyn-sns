@@ -35,7 +35,7 @@ fn changed_block(source: &FakeSource, index: usize, change: impl FnOnce(&mut Eve
 }
 
 fn failure(source: &FakeSource) -> LogFailure {
-    match run(download(source, Vec::new())) {
+    match run(download(source, Vec::new(), DEFAULT_MAX_EVENTS)) {
         Err(LogError::Failed(failure)) => failure,
         other => panic!("expected a failed log, got {other:?}"),
     }
@@ -44,7 +44,7 @@ fn failure(source: &FakeSource) -> LogFailure {
 #[test]
 fn downloads_and_checks_the_whole_log_page_by_page() {
     let source = FakeSource::session();
-    let log = run(download(&source, Vec::new())).unwrap();
+    let log = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap();
     let dex = source.dex.borrow();
     assert_eq!(log.blocks, dex.blocks);
     assert_eq!(log.tip, Hash256(dex.tip));
@@ -65,7 +65,7 @@ fn downloads_and_checks_the_whole_log_page_by_page() {
 #[test]
 fn a_log_of_the_install_alone_checks() {
     let source = FakeSource::new(FakeDex::installed());
-    let log = run(download(&source, Vec::new())).unwrap();
+    let log = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap();
     assert_eq!(log.event_count(), 1);
 }
 
@@ -76,13 +76,13 @@ fn known_blocks_are_not_asked_again_but_checked_again() {
     edit_pages(&source, |page| {
         assert!(page.start >= 4, "asked again from {}", page.start)
     });
-    let log = run(download(&source, known)).unwrap();
+    let log = run(download(&source, known, DEFAULT_MAX_EVENTS)).unwrap();
     assert_eq!(log.blocks, source.dex.borrow().blocks);
 
     let source = FakeSource::session();
     let mut known: Vec<Vec<u8>> = source.dex.borrow().blocks[..4].to_vec();
     known[2] = vec![0xFF];
-    let failure = match run(download(&source, known)) {
+    let failure = match run(download(&source, known, DEFAULT_MAX_EVENTS)) {
         Err(LogError::Failed(failure)) => failure,
         other => panic!("expected a failed log, got {other:?}"),
     };
@@ -261,13 +261,13 @@ fn a_failed_read_is_a_source_error() {
     let source = FakeSource::session();
     source.failing.set(Some("get_event_bytes"));
     assert!(matches!(
-        run(download(&source, Vec::new())),
+        run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)),
         Err(LogError::Source(SourceError::Call { .. }))
     ));
 
     let source = FakeSource::session();
     source.failing.set(Some("certified_data"));
-    let error = run(download(&source, Vec::new())).unwrap_err();
+    let error = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap_err();
     assert!(matches!(error, LogError::Source(_)));
     assert_eq!(
         error.to_string(),
@@ -304,4 +304,37 @@ fn every_failure_reads_plainly() {
         LogError::Failed(LogFailure::NoCertificate).to_string(),
         "the event log fails its check: the DEX sent no certificate with the tip hash"
     );
+}
+
+#[test]
+fn a_log_longer_than_the_cap_stops_the_download() {
+    let source = FakeSource::session();
+    let length = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
+    assert!(run(download(&source, Vec::new(), length)).is_ok());
+    assert_eq!(
+        run(download(&source, Vec::new(), length - 1)),
+        Err(LogError::Failed(LogFailure::TooLong {
+            log_length: length,
+            max_events: length - 1
+        }))
+    );
+    // A DEX that claims an endless log is stopped at its first page.
+    edit_pages(&source, |page| page.log_length = u64::MAX);
+    let error = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the event log fails its check: the DEX states a log of {} events, more than --max-events 1000000, so the tool stopped reading",
+            u64::MAX
+        )
+    );
+    let pages = source
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| **call == "get_event_bytes")
+        .count();
+    // The whole log once, then one page for each stopped download.
+    let whole = source.dex.borrow().blocks.len().div_ceil(3);
+    assert_eq!(pages, whole + 2);
 }

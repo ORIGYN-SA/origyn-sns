@@ -30,8 +30,9 @@ use swapic_dex_core::types::{
     PoolKey, TickSpacing, TokenId, TokenInfo, TokenPauseBy, TransferId,
 };
 
+use crate::agent::SNS_W;
 use crate::hash::Hash256;
-use crate::source::{CanisterInfo, Source, SourceError};
+use crate::source::{CanisterInfo, DeployedSns, RootKey, SnsVersion, Source, SourceError};
 
 /// The time of the first event, in nanoseconds.
 pub const START: u64 = 1_700_000_000_000_000_000;
@@ -431,6 +432,30 @@ impl FakeDex {
         });
     }
 
+    /// Governance upgrades the DEX to `version`.
+    pub fn upgrade(&mut self, version: BuildVersion, commit_hash: &str) {
+        self.commit(governance(), |ov, _| {
+            let mut config = ov.config();
+            config.version = version;
+            config.commit_hash = commit_hash.to_owned();
+            ov.set_config(config);
+            EventKind::Upgraded {
+                version,
+                commit_hash: commit_hash.to_owned(),
+            }
+        });
+    }
+
+    /// Governance sets the guardians.
+    pub fn set_guardians(&mut self, guardians: Vec<Principal>) {
+        self.commit(governance(), |ov, _| {
+            let mut config = ov.config();
+            config.guardians = guardians.clone();
+            ov.set_config(config);
+            EventKind::GuardiansChanged { guardians }
+        });
+    }
+
     /// `by` pauses `token`.
     pub fn pause_token(&mut self, token: TokenId, by: TokenPauseBy) {
         self.commit(guardian(), |ov, _| {
@@ -475,22 +500,28 @@ pub struct Edits {
 }
 
 /// The fake network: the DEX's queries answered from `dex`, ledgers that hold exactly the
-/// books unless told otherwise, and an empty SNS-W.
+/// books unless told otherwise, and an SNS-W with no SNS.
 pub struct FakeSource {
     pub dex: RefCell<FakeDex>,
     pub edits: RefCell<Edits>,
+    pub root_key: RefCell<RootKey>,
     /// Replaces the data the certificate certifies.
     pub certified: RefCell<Option<Vec<u8>>>,
     /// Ledger balances of the DEX's account, by ledger; a ledger not named holds the books.
     pub ledger_balances: RefCell<BTreeMap<Principal, Nat>>,
-    /// State tree answers, by canister; an approved ledger not named answers its approved
-    /// values, and the DEX answers `dex_hash()`.
-    pub canisters: RefCell<BTreeMap<Principal, CanisterInfo>>,
-    pub sns_ledgers: RefCell<Result<Vec<Principal>, SourceError>>,
-    pub sns_wasms: RefCell<BTreeMap<Hash256, i32>>,
-    pub sns_wasm_error: RefCell<Option<SourceError>>,
+    /// State tree answers, by canister, `None` for a canister that does not exist; an
+    /// approved ledger not named answers its approved values, and the DEX answers
+    /// `dex_hash()`.
+    pub canisters: RefCell<BTreeMap<Principal, Option<CanisterInfo>>>,
+    pub snses: RefCell<Result<Vec<DeployedSns>, SourceError>>,
+    /// SNS-W's upgrade paths, in order, by governance canister; `None` is the main path,
+    /// which an SNS without a path of its own follows.
+    pub upgrade_paths: RefCell<BTreeMap<Option<Principal>, Vec<SnsVersion>>>,
+    pub upgrade_steps_error: RefCell<Option<SourceError>>,
     /// The method that fails, with a call error.
     pub failing: Cell<Option<&'static str>>,
+    /// The method whose answer does not verify.
+    pub untrusted: Cell<Option<&'static str>>,
     /// The log length checks that see a new event first: each one stores a deposit.
     pub grow: Cell<u32>,
     /// Every call, by method name.
@@ -502,13 +533,15 @@ impl FakeSource {
         Self {
             dex: RefCell::new(dex),
             edits: RefCell::new(Edits::default()),
+            root_key: RefCell::new(RootKey::Mainnet),
             certified: RefCell::new(None),
             ledger_balances: RefCell::new(BTreeMap::new()),
             canisters: RefCell::new(BTreeMap::new()),
-            sns_ledgers: RefCell::new(Ok(Vec::new())),
-            sns_wasms: RefCell::new(BTreeMap::new()),
-            sns_wasm_error: RefCell::new(None),
+            snses: RefCell::new(Ok(Vec::new())),
+            upgrade_paths: RefCell::new(BTreeMap::new()),
+            upgrade_steps_error: RefCell::new(None),
             failing: Cell::new(None),
+            untrusted: Cell::new(None),
             grow: Cell::new(0),
             calls: RefCell::new(Vec::new()),
         }
@@ -529,6 +562,13 @@ impl FakeSource {
                 canister,
                 method: method.to_owned(),
                 message: "the fake network refused".to_owned(),
+            });
+        }
+        if self.untrusted.get() == Some(method) {
+            return Err(SourceError::Untrusted {
+                answer: format!("the reply of {method} from {canister}"),
+                reason: "its certificate is more than 300s old: check this computer's clock"
+                    .to_owned(),
             });
         }
         Ok(())
@@ -673,6 +713,10 @@ fn config_view(dex: &FakeDex) -> ConfigView {
 impl Source for FakeSource {
     fn dex(&self) -> Principal {
         dex_id()
+    }
+
+    fn root_key(&self) -> RootKey {
+        self.root_key.borrow().clone()
     }
 
     async fn event_page(
@@ -869,43 +913,73 @@ impl Source for FakeSource {
         Ok(Nat::from(dex.books(token)))
     }
 
-    async fn canister_info(&self, canister: Principal) -> Result<CanisterInfo, SourceError> {
+    async fn canister_info(
+        &self,
+        canister: Principal,
+    ) -> Result<Option<CanisterInfo>, SourceError> {
         self.enter("read_state", canister)?;
         if let Some(info) = self.canisters.borrow().get(&canister) {
             return Ok(info.clone());
         }
         if canister == dex_id() {
-            return Ok(CanisterInfo {
+            return Ok(Some(CanisterInfo {
                 module_hash: Some(dex_hash()),
                 controllers: vec![governance()],
-            });
+            }));
         }
         let dex = self.dex.borrow();
-        let token = dex
-            .live
-            .token_by_ledger(&canister)
-            .ok_or(SourceError::StateTree {
-                canister,
-                message: "no such canister".to_owned(),
-            })?;
+        let Some(token) = dex.live.token_by_ledger(&canister) else {
+            return Ok(None);
+        };
         let info = dex.live.token(token).unwrap();
-        Ok(CanisterInfo {
+        Ok(Some(CanisterInfo {
             module_hash: info.ledger_module_hash.map(Hash256),
             controllers: info.ledger_controllers,
-        })
+        }))
     }
 
-    async fn sns_ledgers(&self) -> Result<Vec<Principal>, SourceError> {
-        self.enter("list_deployed_snses", Principal::anonymous())?;
-        self.sns_ledgers.borrow().clone()
+    async fn deployed_snses(&self) -> Result<Vec<DeployedSns>, SourceError> {
+        self.enter("list_deployed_snses", SNS_W)?;
+        self.snses.borrow().clone()
     }
 
-    async fn sns_wasm_type(&self, hash: Hash256) -> Result<Option<i32>, SourceError> {
-        self.enter("get_wasm", Principal::anonymous())?;
-        if let Some(error) = self.sns_wasm_error.borrow().clone() {
+    /// Walks the path as SNS-W does: from the first version, or from `starting_at` with
+    /// that version first, then at most `limit` steps.
+    async fn upgrade_steps(
+        &self,
+        governance: Option<Principal>,
+        starting_at: Option<SnsVersion>,
+        limit: u32,
+    ) -> Result<Vec<SnsVersion>, SourceError> {
+        self.enter("list_upgrade_steps", SNS_W)?;
+        if let Some(error) = self.upgrade_steps_error.borrow().clone() {
             return Err(error);
         }
-        Ok(self.sns_wasms.borrow().get(&hash).copied())
+        let paths = self.upgrade_paths.borrow();
+        let path: &[SnsVersion] = paths
+            .get(&governance)
+            .or_else(|| paths.get(&None))
+            .map_or(&[], Vec::as_slice);
+        let limit = usize::try_from(limit).unwrap();
+        Ok(match starting_at {
+            None => path.iter().take(limit).cloned().collect(),
+            Some(start) => match path.iter().position(|version| *version == start) {
+                Some(at) => path[at..].iter().take(limit + 1).cloned().collect(),
+                None => vec![start],
+            },
+        })
+    }
+}
+
+/// An SNS version whose every wasm hash is `[byte; 32]`.
+pub fn sns_version(byte: u8) -> SnsVersion {
+    SnsVersion {
+        root_wasm_hash: vec![byte; 32],
+        governance_wasm_hash: vec![byte; 32],
+        ledger_wasm_hash: vec![byte; 32],
+        swap_wasm_hash: vec![byte; 32],
+        archive_wasm_hash: vec![byte; 32],
+        index_wasm_hash: vec![byte; 32],
     }
 }
 

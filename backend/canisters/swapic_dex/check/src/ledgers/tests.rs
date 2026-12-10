@@ -1,6 +1,7 @@
 use super::*;
+use crate::log::DEFAULT_MAX_EVENTS;
 use crate::source::CanisterInfo;
-use crate::testkit::{hash, ledger, user, FakeSource};
+use crate::testkit::{hash, ledger, sns_version, user, FakeSource};
 
 fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -10,7 +11,7 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn outcome_with(source: &FakeSource, reviewed: &mut Reviewed, ack: Option<Ack>) -> LedgersOutcome {
-    run(ledgers(source, reviewed, ack)).unwrap()
+    run(ledgers(source, reviewed, ack, DEFAULT_MAX_EVENTS)).unwrap()
 }
 
 fn outcome(source: &FakeSource) -> LedgersOutcome {
@@ -41,10 +42,10 @@ fn set_ledger(
 ) {
     source.canisters.borrow_mut().insert(
         ledger(n),
-        CanisterInfo {
+        Some(CanisterInfo {
             module_hash,
             controllers,
-        },
+        }),
     );
 }
 
@@ -53,8 +54,43 @@ fn upgrade(source: &FakeSource, n: u8) {
     set_ledger(source, n, Some(hash(0x77)), vec![approved_controller(n)]);
 }
 
+/// The governance canister of the SNS of ledger `n`.
+fn sns_governance(n: u8) -> Principal {
+    Principal::from_slice(&[0x60, 0x10 + n])
+}
+
+/// SNS-W deployed an SNS for each of `ledgers`.
 fn sns(source: &FakeSource, ledgers: &[u8]) {
-    *source.sns_ledgers.borrow_mut() = Ok(ledgers.iter().map(|n| ledger(*n)).collect());
+    *source.snses.borrow_mut() = Ok(ledgers
+        .iter()
+        .map(|n| DeployedSns {
+            governance: Some(sns_governance(*n)),
+            ledger: Some(ledger(*n)),
+        })
+        .collect());
+}
+
+/// SNS-W's main upgrade path: one version per byte, every wasm hash `[byte; 32]`.
+fn main_path(source: &FakeSource, bytes: &[u8]) {
+    source
+        .upgrade_paths
+        .borrow_mut()
+        .insert(None, bytes.iter().map(|byte| sns_version(*byte)).collect());
+}
+
+/// A path of `count` versions, each with its own ledger hash: `[0, .., n as 4 bytes]`.
+fn long_path(count: u32) -> Vec<SnsVersion> {
+    (0..count).map(numbered_version).collect()
+}
+
+fn numbered_version(n: u32) -> SnsVersion {
+    let mut hash = vec![0; 28];
+    hash.extend(n.to_be_bytes());
+    SnsVersion {
+        ledger_wasm_hash: hash.clone(),
+        governance_wasm_hash: hash,
+        ..SnsVersion::default()
+    }
 }
 
 fn reason(check: &LedgerCheck) -> String {
@@ -64,9 +100,9 @@ fn reason(check: &LedgerCheck) -> String {
     }
 }
 
-fn ack_hint(n: u8, hash: Hash256) -> String {
+fn ack_hint(n: u8, hash: Hash256, controllers: &str) -> String {
     format!(
-        "; check the ledger, then record it as reviewed with: ledgers --ack {} {hash}",
+        "; check the ledger, then record it as reviewed with: ledgers --ack {} {hash} --controllers {controllers}",
         ledger(n)
     )
 }
@@ -79,6 +115,15 @@ fn sns_w_down() -> SourceError {
     }
 }
 
+fn count_calls(source: &FakeSource, method: &str) -> usize {
+    source
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| **call == method)
+        .count()
+}
+
 #[test]
 fn ledgers_as_approved_are_unchanged() {
     let source = FakeSource::session();
@@ -89,7 +134,7 @@ fn ledgers_as_approved_are_unchanged() {
         outcome.lines(),
         vec![
             format!(
-                "event log: {events} events, tip {}, certified by the IC and chained from the first event",
+                "event log: {events} events, tip {}, certified by the IC (mainnet root key, built in) and chained from the first event",
                 outcome.tip
             ),
             format!("TOK1 ({}): unchanged", ledger(1)),
@@ -102,7 +147,19 @@ fn ledgers_as_approved_are_unchanged() {
         LedgerValues::new(Some(hash(1)), vec![approved_controller(1)])
     );
     assert!(!source.called("list_deployed_snses"));
-    assert!(!source.called("get_wasm"));
+    assert!(!source.called("list_upgrade_steps"));
+}
+
+#[test]
+fn the_lines_name_a_fetched_root_key() {
+    let source = FakeSource::session();
+    *source.root_key.borrow_mut() = RootKey::Fetched {
+        url: "http://127.0.0.1:8080".to_owned(),
+    };
+    let outcome = outcome(&source);
+    assert!(outcome.lines()[0].ends_with(
+        "certified by the root key fetched from http://127.0.0.1:8080 (a local test network, not mainnet) and chained from the first event"
+    ));
 }
 
 #[test]
@@ -120,14 +177,11 @@ fn the_same_controllers_in_another_order_are_unchanged() {
 }
 
 #[test]
-fn new_code_that_sns_w_blesses_for_an_sns_ledger_is_explained() {
+fn new_code_on_the_upgrade_path_of_its_sns_is_explained() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     sns(&source, &[1]);
-    source
-        .sns_wasms
-        .borrow_mut()
-        .insert(hash(0x77), crate::source::SNS_LEDGER_TYPE);
+    main_path(&source, &[0x70, 0x77, 0x78]);
     let outcome = outcome(&source);
     assert!(outcome.passed());
     let check = check_of(&outcome, 1);
@@ -135,7 +189,7 @@ fn new_code_that_sns_w_blesses_for_an_sns_ledger_is_explained() {
     assert_eq!(
         check.line(),
         format!(
-            "TOK1 ({}): changed and blessed: SNS-W blesses the code {} as an SNS ledger wasm (approved {})",
+            "TOK1 ({}): changed and blessed: the code {} is a ledger wasm on SNS-W's upgrade path for this SNS (approved {})",
             ledger(1),
             hash(0x77),
             hash(1)
@@ -144,37 +198,46 @@ fn new_code_that_sns_w_blesses_for_an_sns_ledger_is_explained() {
 }
 
 #[test]
-fn new_code_sns_w_blesses_for_another_canister_type_is_not_explained() {
+fn an_sns_follows_its_own_upgrade_path() {
     let source = FakeSource::session();
     upgrade(&source, 1);
-    sns(&source, &[1]);
-    source.sns_wasms.borrow_mut().insert(hash(0x77), 1);
-    let outcome = outcome(&source);
-    assert!(!outcome.passed());
-    assert_eq!(
-        reason(&check_of(&outcome, 1)),
-        format!(
-            "the code changed to {}, which SNS-W does not bless as an SNS ledger wasm{}",
-            hash(0x77),
-            ack_hint(1, hash(0x77))
-        )
+    upgrade(&source, 2);
+    sns(&source, &[1, 2]);
+    main_path(&source, &[0x70]);
+    // SNS 1 has a path of its own that reaches the new code; SNS 2 follows the main path.
+    source.upgrade_paths.borrow_mut().insert(
+        Some(sns_governance(1)),
+        vec![sns_version(0x70), sns_version(0x77)],
     );
+    let outcome = outcome(&source);
+    assert_eq!(check_of(&outcome, 1).verdict, Verdict::ChangedBlessed);
     assert_eq!(
-        outcome.lines().last().unwrap(),
-        "result: FAILED, 1 ledgers changed and not explained"
+        reason(&check_of(&outcome, 2)),
+        format!(
+            "the code changed to {}, which is not a ledger wasm on SNS-W's upgrade path for this SNS{}",
+            hash(0x77),
+            ack_hint(2, hash(0x77), &approved_controller(2).to_text())
+        )
     );
 }
 
 #[test]
-fn new_code_sns_w_does_not_know_is_not_explained() {
+fn new_code_that_is_not_on_the_upgrade_path_is_not_explained() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     sns(&source, &[1]);
-    let check = check_of(&outcome(&source), 1);
-    assert!(reason(&check).starts_with(&format!(
-        "the code changed to {}, which SNS-W does not bless as an SNS ledger wasm",
-        hash(0x77)
-    )));
+    main_path(&source, &[0x70, 0x71]);
+    let outcome = outcome(&source);
+    assert!(!outcome.passed());
+    let check = check_of(&outcome, 1);
+    assert_eq!(
+        reason(&check),
+        format!(
+            "the code changed to {}, which is not a ledger wasm on SNS-W's upgrade path for this SNS{}",
+            hash(0x77),
+            ack_hint(1, hash(0x77), &approved_controller(1).to_text())
+        )
+    );
     assert_eq!(
         check.line(),
         format!(
@@ -186,6 +249,30 @@ fn new_code_sns_w_does_not_know_is_not_explained() {
             hash(0x77),
             approved_controller(1)
         )
+    );
+    assert_eq!(
+        outcome.lines().last().unwrap(),
+        "result: FAILED, 1 ledgers changed and not explained"
+    );
+}
+
+#[test]
+fn a_hash_of_another_sns_canister_does_not_bless_a_ledger() {
+    let source = FakeSource::session();
+    upgrade(&source, 1);
+    sns(&source, &[1]);
+    // The path holds 0x77 as a governance wasm, not as a ledger wasm.
+    let mut version = sns_version(0x70);
+    version.governance_wasm_hash = vec![0x77; 32];
+    source
+        .upgrade_paths
+        .borrow_mut()
+        .insert(None, vec![version]);
+    assert!(
+        reason(&check_of(&outcome(&source), 1)).starts_with(&format!(
+            "the code changed to {}, which is not a ledger wasm",
+            hash(0x77)
+        ))
     );
 }
 
@@ -200,17 +287,17 @@ fn new_code_of_a_ledger_that_is_not_an_sns_ledger_is_not_explained() {
         format!(
             "the code changed to {} and this is not an SNS ledger: compare it with DFINITY's ledger releases{}",
             hash(0x77),
-            ack_hint(2, hash(0x77))
+            ack_hint(2, hash(0x77), &approved_controller(2).to_text())
         )
     );
-    assert!(!source.called("get_wasm"));
+    assert!(!source.called("list_upgrade_steps"));
 }
 
 #[test]
 fn new_code_while_sns_w_does_not_answer_is_not_explained() {
     let source = FakeSource::session();
     upgrade(&source, 1);
-    *source.sns_ledgers.borrow_mut() = Err(sns_w_down());
+    *source.snses.borrow_mut() = Err(sns_w_down());
     let outcome = outcome(&source);
     assert!(!outcome.passed());
     assert_eq!(
@@ -219,17 +306,18 @@ fn new_code_while_sns_w_does_not_answer_is_not_explained() {
             "SNS-W did not answer ({}), so the new code {} is not explained{}",
             sns_w_down(),
             hash(0x77),
-            ack_hint(1, hash(0x77))
+            ack_hint(1, hash(0x77), &approved_controller(1).to_text())
         )
     );
 }
 
 #[test]
-fn new_code_while_sns_w_does_not_answer_get_wasm_is_not_explained() {
+fn new_code_while_the_upgrade_path_does_not_come_is_not_explained() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     sns(&source, &[1]);
-    *source.sns_wasm_error.borrow_mut() = Some(sns_w_down());
+    main_path(&source, &[0x77]);
+    *source.upgrade_steps_error.borrow_mut() = Some(sns_w_down());
     assert!(
         reason(&check_of(&outcome(&source), 1)).starts_with(&format!(
             "SNS-W did not answer ({}), so the new code",
@@ -239,38 +327,76 @@ fn new_code_while_sns_w_does_not_answer_get_wasm_is_not_explained() {
 }
 
 #[test]
-fn sns_w_lists_its_ledgers_once() {
+fn sns_w_is_asked_once_for_its_snses_and_once_per_path() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     upgrade(&source, 2);
-    sns(&source, &[1, 2]);
+    main_path(&source, &[0x77]);
+    // Both ledgers in one SNS: its path is walked once.
+    *source.snses.borrow_mut() = Ok(vec![
+        DeployedSns {
+            governance: Some(sns_governance(1)),
+            ledger: Some(ledger(1)),
+        },
+        DeployedSns {
+            governance: Some(sns_governance(1)),
+            ledger: Some(ledger(2)),
+        },
+    ]);
     let outcome = outcome(&source);
-    assert!(!outcome.passed());
-    let lists = source
-        .calls
-        .borrow()
-        .iter()
-        .filter(|call| **call == "list_deployed_snses")
-        .count();
-    assert_eq!(lists, 1);
-    assert_eq!(
-        outcome.lines().last().unwrap(),
-        "result: FAILED, 2 ledgers changed and not explained"
-    );
+    assert!(outcome.passed());
+    assert_eq!(count_calls(&source, "list_deployed_snses"), 1);
+    // The first call brings the path; the second, from its last version, brings nothing new.
+    assert_eq!(count_calls(&source, "list_upgrade_steps"), 2);
 
     // An SNS-W that does not answer is asked once too.
     let source = FakeSource::session();
     upgrade(&source, 1);
     upgrade(&source, 2);
-    *source.sns_ledgers.borrow_mut() = Err(sns_w_down());
-    let _ = outcome_with(&source, &mut Reviewed::default(), None);
-    let lists = source
-        .calls
-        .borrow()
-        .iter()
-        .filter(|call| **call == "list_deployed_snses")
-        .count();
-    assert_eq!(lists, 1);
+    *source.snses.borrow_mut() = Err(sns_w_down());
+    let outcome = outcome_with(&source, &mut Reviewed::default(), None);
+    assert_eq!(count_calls(&source, "list_deployed_snses"), 1);
+    assert_eq!(
+        outcome.lines().last().unwrap(),
+        "result: FAILED, 2 ledgers changed and not explained"
+    );
+}
+
+#[test]
+fn a_long_upgrade_path_is_walked_page_by_page() {
+    let source = FakeSource::session();
+    let new_code = Hash256::from_slice(&numbered_version(440).ledger_wasm_hash).unwrap();
+    set_ledger(&source, 1, Some(new_code), vec![approved_controller(1)]);
+    sns(&source, &[1]);
+    source
+        .upgrade_paths
+        .borrow_mut()
+        .insert(None, long_path(450));
+    assert_eq!(
+        check_of(&outcome(&source), 1).verdict,
+        Verdict::ChangedBlessed
+    );
+    // 200 versions, then 200 new from the 200th, then the last 50, then nothing new.
+    assert_eq!(count_calls(&source, "list_upgrade_steps"), 4);
+}
+
+#[test]
+fn an_upgrade_path_that_does_not_end_is_not_explained() {
+    let source = FakeSource::session();
+    upgrade(&source, 1);
+    sns(&source, &[1]);
+    let steps = u32::try_from(MAX_STEP_CALLS).unwrap() * STEPS_PER_CALL;
+    source
+        .upgrade_paths
+        .borrow_mut()
+        .insert(None, long_path(steps + 2));
+    assert!(
+        reason(&check_of(&outcome(&source), 1)).starts_with(&format!(
+            "SNS-W's upgrade path did not end within 50 calls of 200 steps, so the new code {} is not explained",
+            hash(0x77)
+        ))
+    );
+    assert_eq!(count_calls(&source, "list_upgrade_steps"), MAX_STEP_CALLS);
 }
 
 #[test]
@@ -284,24 +410,24 @@ fn new_controllers_are_not_explained() {
             "the controllers changed from [{}] to [{}]{}",
             approved_controller(1),
             user(0x99),
-            ack_hint(1, hash(1))
+            ack_hint(1, hash(1), &user(0x99).to_text())
         )
     );
     assert!(!source.called("list_deployed_snses"));
 }
 
 #[test]
-fn new_controllers_and_unexplained_code_are_both_named() {
+fn new_controllers_and_new_code_are_both_named() {
     let source = FakeSource::session();
     set_ledger(&source, 2, Some(hash(0x77)), Vec::new());
     let check = check_of(&outcome(&source), 2);
     assert_eq!(
         reason(&check),
         format!(
-            "the controllers changed from [{}] to []; the code changed to {} and this is not an SNS ledger: compare it with DFINITY's ledger releases{}",
+            "the controllers changed from [{}] to []; the code changed to {}{}",
             approved_controller(2),
             hash(0x77),
-            ack_hint(2, hash(0x77))
+            ack_hint(2, hash(0x77), "none")
         )
     );
 }
@@ -309,16 +435,18 @@ fn new_controllers_and_unexplained_code_are_both_named() {
 #[test]
 fn blessed_code_does_not_explain_new_controllers() {
     let source = FakeSource::session();
-    set_ledger(&source, 1, Some(hash(0x77)), vec![user(0x99)]);
+    set_ledger(&source, 1, Some(hash(0x77)), vec![user(0x99), user(0x98)]);
     sns(&source, &[1]);
-    source
-        .sns_wasms
-        .borrow_mut()
-        .insert(hash(0x77), crate::source::SNS_LEDGER_TYPE);
+    main_path(&source, &[0x77]);
     let check = check_of(&outcome(&source), 1);
     assert!(reason(&check).starts_with("the controllers changed from"));
-    assert!(!reason(&check).contains("SNS-W"));
-    assert!(source.called("get_wasm"));
+    assert!(reason(&check).ends_with(&ack_hint(
+        1,
+        hash(0x77),
+        &format!("{},{}", user(0x98), user(0x99))
+    )));
+    assert!(!source.called("list_deployed_snses"));
+    assert!(!source.called("list_upgrade_steps"));
 }
 
 #[test]
@@ -331,6 +459,38 @@ fn a_ledger_without_code_is_not_explained() {
         "now module hash none (no code), controllers [{}])",
         approved_controller(1)
     )));
+
+    set_ledger(&source, 1, None, vec![user(0x99)]);
+    assert_eq!(
+        reason(&check_of(&outcome(&source), 1)),
+        format!(
+            "the controllers changed from [{}] to [{}]; the ledger has no code",
+            approved_controller(1),
+            user(0x99)
+        )
+    );
+}
+
+#[test]
+fn a_ledger_that_does_not_exist_is_not_explained() {
+    let source = FakeSource::session();
+    source.canisters.borrow_mut().insert(ledger(1), None);
+    let outcome = outcome(&source);
+    assert!(!outcome.passed());
+    let check = check_of(&outcome, 1);
+    assert_eq!(check.current, None);
+    assert_eq!(
+        check.line(),
+        format!(
+            "TOK1 ({}): changed and NOT explained: the canister does not exist (approved module hash {}, controllers [{}]; now the canister does not exist)",
+            ledger(1),
+            hash(1),
+            approved_controller(1)
+        )
+    );
+    let value = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(value["ledgers"][0]["current"], serde_json::Value::Null);
+    assert_eq!(value["ledgers"][0]["reason"], "the canister does not exist");
 }
 
 #[test]
@@ -359,21 +519,37 @@ fn reviewed_values_explain_a_change() {
 }
 
 #[test]
-fn reviewed_controllers_with_blessed_code_are_blessed() {
-    let source = FakeSource::session();
-    set_ledger(&source, 1, Some(hash(0x78)), vec![user(0x99)]);
-    sns(&source, &[1]);
-    source
-        .sns_wasms
-        .borrow_mut()
-        .insert(hash(0x78), crate::source::SNS_LEDGER_TYPE);
+fn a_review_covers_only_the_exact_pair_it_names() {
     let mut reviewed = Reviewed::default();
     reviewed.ledgers.insert(
         ledger(1),
         LedgerValues::new(Some(hash(0x77)), vec![user(0x99)]),
     );
-    let outcome = outcome_with(&source, &mut reviewed, None);
-    assert_eq!(check_of(&outcome, 1).verdict, Verdict::ChangedBlessed);
+    // The reviewed controllers with new code, even code on the SNS's path.
+    let source = FakeSource::session();
+    set_ledger(&source, 1, Some(hash(0x78)), vec![user(0x99)]);
+    sns(&source, &[1]);
+    main_path(&source, &[0x78]);
+    let check = check_of(&outcome_with(&source, &mut reviewed, None), 1);
+    assert!(reason(&check).starts_with(&format!(
+        "the controllers changed from [{}] to [{}]; the code changed to {}",
+        approved_controller(1),
+        user(0x99),
+        hash(0x78)
+    )));
+    // The reviewed code with other controllers.
+    let source = FakeSource::session();
+    set_ledger(&source, 1, Some(hash(0x77)), vec![user(0x98)]);
+    let check = check_of(&outcome_with(&source, &mut reviewed, None), 1);
+    assert!(reason(&check).starts_with("the controllers changed from"));
+    // The reviewed code with the approved controllers: SNS-W must bless it.
+    let source = FakeSource::session();
+    set_ledger(&source, 1, Some(hash(0x77)), vec![approved_controller(1)]);
+    let check = check_of(&outcome_with(&source, &mut reviewed, None), 1);
+    assert!(reason(&check).starts_with(&format!(
+        "the code changed to {} and this is not an SNS ledger",
+        hash(0x77)
+    )));
 }
 
 #[test]
@@ -389,16 +565,21 @@ fn reviewed_values_of_an_older_change_do_not_explain_a_newer_one() {
     assert!(!outcome.passed());
 }
 
+fn ack(n: u8, hash: Hash256, controllers: Vec<Principal>) -> Ack {
+    Ack {
+        ledger: ledger(n),
+        hash,
+        controllers,
+    }
+}
+
 #[test]
-fn ack_records_the_current_values_and_explains_them() {
+fn ack_records_the_named_pair_and_explains_it() {
     let source = FakeSource::session();
     set_ledger(&source, 2, Some(hash(0x77)), vec![user(0x99), user(0x98)]);
     let mut reviewed = Reviewed::default();
-    let ack = Ack {
-        ledger: ledger(2),
-        hash: hash(0x77),
-    };
-    let outcome = outcome_with(&source, &mut reviewed, Some(ack));
+    let named = ack(2, hash(0x77), vec![user(0x98), user(0x99), user(0x98)]);
+    let outcome = outcome_with(&source, &mut reviewed, Some(named));
     let values = LedgerValues::new(Some(hash(0x77)), vec![user(0x98), user(0x99)]);
     assert_eq!(outcome.acked, Some((ledger(2), values.clone())));
     assert_eq!(reviewed.ledgers.get(&ledger(2)), Some(&values));
@@ -417,36 +598,81 @@ fn ack_records_the_current_values_and_explains_them() {
 }
 
 #[test]
-fn ack_of_other_code_than_the_ledger_runs_records_nothing() {
+fn ack_of_another_pair_than_the_ledger_has_records_nothing() {
     let source = FakeSource::session();
-    upgrade(&source, 2);
+    set_ledger(&source, 2, Some(hash(0x77)), vec![user(0x99)]);
     let mut reviewed = Reviewed::default();
-    let ack = Ack {
-        ledger: ledger(2),
-        hash: hash(0x78),
-    };
-    let error = run(ledgers(&source, &mut reviewed, Some(ack))).unwrap_err();
+    let running = LedgerValues::new(Some(hash(0x77)), vec![user(0x99)]);
+
+    // Another code.
+    let error = run(ledgers(
+        &source,
+        &mut reviewed,
+        Some(ack(2, hash(0x78), vec![user(0x99)])),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
     assert_eq!(
         error,
         CommandError::AckMismatch {
             ledger: ledger(2),
-            given: hash(0x78),
-            running: Some(hash(0x77))
+            named: Box::new(LedgerValues::new(Some(hash(0x78)), vec![user(0x99)])),
+            running: Some(Box::new(running.clone())),
         }
     );
     assert_eq!(error.exit_code(), 2);
-    assert!(reviewed.ledgers.is_empty());
 
-    set_ledger(&source, 2, None, Vec::new());
-    let error = run(ledgers(&source, &mut reviewed, Some(ack))).unwrap_err();
+    // The right code with other controllers: a review pins both.
+    let error = run(ledgers(
+        &source,
+        &mut reviewed,
+        Some(ack(2, hash(0x77), vec![approved_controller(2)])),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
     assert_eq!(
         error,
         CommandError::AckMismatch {
             ledger: ledger(2),
-            given: hash(0x78),
-            running: None
+            named: Box::new(LedgerValues::new(
+                Some(hash(0x77)),
+                vec![approved_controller(2)]
+            )),
+            running: Some(Box::new(running)),
         }
     );
+    assert!(reviewed.ledgers.is_empty());
+
+    // A ledger without code, and one that does not exist.
+    set_ledger(&source, 2, None, vec![user(0x99)]);
+    let named = ack(2, hash(0x77), vec![user(0x99)]);
+    let error = run(ledgers(
+        &source,
+        &mut reviewed,
+        Some(named.clone()),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
+    let CommandError::AckMismatch {
+        running: Some(running),
+        ..
+    } = error
+    else {
+        panic!("not a refused ack: {error:?}");
+    };
+    assert_eq!(running.module_hash, None);
+    source.canisters.borrow_mut().insert(ledger(2), None);
+    let error = run(ledgers(
+        &source,
+        &mut reviewed,
+        Some(named),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::AckMismatch { running: None, .. }
+    ));
     assert!(reviewed.ledgers.is_empty());
 }
 
@@ -454,12 +680,13 @@ fn ack_of_other_code_than_the_ledger_runs_records_nothing() {
 fn ack_of_a_ledger_that_is_not_approved_is_refused() {
     let source = FakeSource::session();
     let mut reviewed = Reviewed::default();
-    let ack = Ack {
-        ledger: ledger(9),
-        hash: hash(9),
-    };
     assert_eq!(
-        run(ledgers(&source, &mut reviewed, Some(ack))),
+        run(ledgers(
+            &source,
+            &mut reviewed,
+            Some(ack(9, hash(9), Vec::new())),
+            DEFAULT_MAX_EVENTS
+        )),
         Err(CommandError::NotApproved { ledger: ledger(9) })
     );
     assert!(!source.called("read_state"));
@@ -469,12 +696,13 @@ fn ack_of_a_ledger_that_is_not_approved_is_refused() {
 fn ack_stops_on_a_failed_state_tree_read() {
     let source = FakeSource::session();
     source.failing.set(Some("read_state"));
-    let ack = Ack {
-        ledger: ledger(1),
-        hash: hash(1),
-    };
     assert!(matches!(
-        run(ledgers(&source, &mut Reviewed::default(), Some(ack))),
+        run(ledgers(
+            &source,
+            &mut Reviewed::default(),
+            Some(ack(1, hash(1), vec![approved_controller(1)])),
+            DEFAULT_MAX_EVENTS
+        )),
         Err(CommandError::Source(SourceError::Call { .. }))
     ));
 }
@@ -483,16 +711,52 @@ fn ack_stops_on_a_failed_state_tree_read() {
 fn a_failed_state_tree_read_stops_the_command() {
     let source = FakeSource::session();
     source.failing.set(Some("read_state"));
-    let error = run(ledgers(&source, &mut Reviewed::default(), None)).unwrap_err();
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
     assert!(matches!(error, CommandError::Source(_)));
     assert_eq!(error.exit_code(), 2);
+
+    // A state tree answer that does not verify fails the check.
+    let source = FakeSource::session();
+    source.untrusted.set(Some("read_state"));
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::Source(SourceError::Untrusted { .. })
+    ));
+    assert_eq!(error.exit_code(), 1);
 
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(Vec::new());
     assert!(matches!(
-        run(ledgers(&source, &mut Reviewed::default(), None)),
+        run(ledgers(
+            &source,
+            &mut Reviewed::default(),
+            None,
+            DEFAULT_MAX_EVENTS
+        )),
         Err(CommandError::Log(_))
     ));
+}
+
+#[test]
+fn the_controllers_argument_is_comma_separated_or_none() {
+    assert_eq!(controllers_arg(&[]), "none");
+    assert_eq!(
+        controllers_arg(&[user(1), user(2)]),
+        format!("{},{}", user(1), user(2))
+    );
 }
 
 #[test]
@@ -501,6 +765,10 @@ fn the_outcome_serializes_for_json() {
     upgrade(&source, 2);
     let outcome = outcome(&source);
     let value = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(
+        value["root_key"],
+        "certified by the IC (mainnet root key, built in)"
+    );
     let check = &value["ledgers"][1];
     assert_eq!(check["ledger"], ledger(2).to_text().as_str());
     assert_eq!(check["verdict"], "changed_not_explained");

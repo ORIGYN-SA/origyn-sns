@@ -13,9 +13,10 @@ use crate::command::{CommandError, EXIT_ERROR, EXIT_FAILED, EXIT_OK};
 use crate::hash::{Hash256, HashError};
 use crate::init_arg::{self, InitArgError};
 use crate::ledgers::{self, Ack};
+use crate::log::DEFAULT_MAX_EVENTS;
 use crate::reviewed::{self, Os, ReviewedError};
 use crate::solvency;
-use crate::source::Source;
+use crate::source::{RootKey, Source};
 use crate::verify::{self, VerifyOptions};
 
 #[cfg(test)]
@@ -28,8 +29,8 @@ const LONG_ABOUT: &str = "Checks a live Swapic DEX against its own certified eve
 It reads mainnet by default, through https://icp-api.io, and checks every answer with the
 IC's signature and mainnet's root key.
 
-Exit status: 0 when every check passes, 1 when a check fails, 2 for a usage or network
-error.";
+Exit status: 0 when every check passes; 1 when a check fails, an answer whose certificate or
+signature does not verify included; 2 for a usage error or a network that does not answer.";
 
 #[derive(Debug, Parser)]
 #[command(name = "swapic_dex_check", version, about = ABOUT, long_about = LONG_ABOUT)]
@@ -42,10 +43,15 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "URL", default_value = MAINNET_URL)]
     pub url: String,
 
-    /// Ask the network for its root key instead of using mainnet's. Only for a local or test
-    /// network: refused for mainnet URLs
+    /// Ask the network for its root key instead of using mainnet's. Only for a local test
+    /// network on this machine: refused for any host but localhost, 127.0.0.0/8 and ::1
     #[arg(long, global = true)]
     pub fetch_root_key: bool,
+
+    /// The longest event log the tool reads. The whole log is kept in memory, a few hundred
+    /// bytes per event; a DEX that states a longer log fails the check
+    #[arg(long, global = true, value_name = "COUNT", default_value_t = DEFAULT_MAX_EVENTS)]
+    pub max_events: u64,
 
     /// Print the result as JSON instead of lines
     #[arg(long, global = true)]
@@ -84,19 +90,25 @@ pub enum Command {
 
     /// Check each approved ledger's code and controllers
     ///
-    /// A ledger passes when it runs the code and has the controllers it was approved with,
-    /// when SNS-W blesses its new code as an SNS ledger's, or when a person reviewed its
-    /// current code and controllers and recorded them with --ack. Any other change fails the
-    /// check: it is a reason to pause the token.
+    /// A ledger passes when it runs exactly the code and has exactly the controllers it was
+    /// approved with; when only its code changed, to a ledger wasm on SNS-W's upgrade path for
+    /// its SNS; or when a person reviewed exactly its current code and controllers and
+    /// recorded them with --ack. Anything else fails the check: it is a reason to pause the
+    /// token.
     Ledgers {
         /// The file of reviewed ledger values [default: reviewed-ledgers.json in the
         /// swapic_dex_check folder of your config directory]
         #[arg(long, value_name = "FILE")]
         reviewed: Option<PathBuf>,
 
-        /// Record LEDGER's code HASH and its current controllers as reviewed, then check
-        #[arg(long, num_args = 2, value_names = ["LEDGER", "HASH"])]
+        /// Record that a person reviewed LEDGER with the code HASH and the controllers of
+        /// --controllers, then check. Refused unless the ledger has exactly that pair
+        #[arg(long, num_args = 2, value_names = ["LEDGER", "HASH"], requires = "controllers")]
         ack: Option<Vec<String>>,
+
+        /// The controllers the reviewed ledger has, comma separated, or none
+        #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "ack")]
+        controllers: Option<Vec<String>>,
     },
 }
 
@@ -114,6 +126,7 @@ pub struct Settings {
     pub network: Network,
     pub dex: Principal,
     pub json: bool,
+    pub max_events: u64,
     pub task: Task,
 }
 
@@ -169,6 +182,18 @@ fn hash(flag: &'static str, text: &str) -> Result<Hash256, UsageError> {
         .map_err(|error| UsageError::Hash { flag, error })
 }
 
+/// The principals of `--controllers`; `none` is the empty set.
+fn controllers(list: &[String]) -> Result<Vec<Principal>, UsageError> {
+    if let [only] = list {
+        if only == "none" {
+            return Ok(Vec::new());
+        }
+    }
+    list.iter()
+        .map(|text| principal("--controllers", text))
+        .collect()
+}
+
 impl Settings {
     /// Reads the arguments; `var` gives environment variables, for the default path of the
     /// reviewed file.
@@ -188,19 +213,25 @@ impl Settings {
                 expect_module_hash: expect_module_hash
                     .map(|text| hash("--expect-module-hash", &text))
                     .transpose()?,
+                max_events: cli.max_events,
             }),
             Command::Solvency => Task::Solvency,
-            Command::Ledgers { reviewed, ack } => Task::Ledgers {
+            Command::Ledgers {
+                reviewed,
+                ack,
+                controllers: named,
+            } => Task::Ledgers {
                 reviewed: match reviewed {
                     Some(path) => path,
                     None => {
                         reviewed::default_path(Os::CURRENT, var).ok_or(UsageError::NoConfigDir)?
                     }
                 },
-                ack: match ack.as_deref() {
-                    Some([ledger, text]) => Some(Ack {
+                ack: match (ack.as_deref(), named.as_deref()) {
+                    (Some([ledger, text]), Some(named)) => Some(Ack {
                         ledger: principal("--ack", ledger)?,
                         hash: hash("--ack", text)?,
+                        controllers: controllers(named)?,
                     }),
                     _ => None,
                 },
@@ -210,6 +241,7 @@ impl Settings {
             network,
             dex,
             json: cli.json,
+            max_events: cli.max_events,
             task,
         })
     }
@@ -236,6 +268,15 @@ struct JsonResult<'a, T> {
     command: &'static str,
     passed: bool,
     result: &'a T,
+}
+
+/// A check that failed before it could give its whole result.
+#[derive(Serialize)]
+struct JsonFailure<'a> {
+    command: &'static str,
+    passed: bool,
+    failure: &'a str,
+    root_key: &'a RootKey,
 }
 
 #[derive(Serialize)]
@@ -279,6 +320,32 @@ impl Output {
         };
         Self {
             code: if passed { EXIT_OK } else { EXIT_FAILED },
+            stdout: format!("{stdout}\n"),
+            stderr: String::new(),
+        }
+    }
+
+    /// A check that failed before it could give its whole result: printed as a result,
+    /// with the reason and the root key.
+    fn failure(json: bool, command: &'static str, root_key: &RootKey, failure: &str) -> Self {
+        let stdout = if json {
+            let result = JsonFailure {
+                command,
+                passed: false,
+                failure,
+                root_key,
+            };
+            serde_json::to_string_pretty(&result).unwrap_or_default()
+        } else {
+            [
+                format!("FAILED: {failure}"),
+                format!("answers are checked as {root_key}"),
+                "result: FAILED".to_owned(),
+            ]
+            .join("\n")
+        };
+        Self {
+            code: EXIT_FAILED,
             stdout: format!("{stdout}\n"),
             stderr: String::new(),
         }
@@ -344,9 +411,9 @@ pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
             Ok(outcome) => {
                 Output::outcome(json, "verify", outcome.passed(), outcome.lines(), &outcome)
             }
-            Err(error) => command_error(json, &error),
+            Err(error) => command_error(source, json, "verify", &error),
         },
-        Task::Solvency => match solvency::solvency(source).await {
+        Task::Solvency => match solvency::solvency(source, settings.max_events).await {
             Ok(outcome) => Output::outcome(
                 json,
                 "solvency",
@@ -354,28 +421,45 @@ pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
                 outcome.lines(),
                 &outcome,
             ),
-            Err(error) => command_error(json, &error),
+            Err(error) => command_error(source, json, "solvency", &error),
         },
-        Task::Ledgers { reviewed, ack } => run_ledgers(source, json, &reviewed, ack).await,
+        Task::Ledgers { reviewed, ack } => {
+            run_ledgers(source, json, &reviewed, ack, settings.max_events).await
+        }
     }
 }
 
-fn command_error(json: bool, error: &CommandError) -> Output {
-    Output::error(json, error.exit_code(), &error.to_string())
+/// A failed check (exit 1) prints as a result; a read or usage error (exit 2) as an error.
+fn command_error<S: Source>(
+    source: &S,
+    json: bool,
+    command: &'static str,
+    error: &CommandError,
+) -> Output {
+    match error.exit_code() {
+        EXIT_FAILED => Output::failure(json, command, &source.root_key(), &error.to_string()),
+        code => Output::error(json, code, &error.to_string()),
+    }
 }
 
 fn reviewed_error(json: bool, error: &ReviewedError) -> Output {
     Output::error(json, EXIT_ERROR, &error.to_string())
 }
 
-async fn run_ledgers<S: Source>(source: &S, json: bool, path: &Path, ack: Option<Ack>) -> Output {
+async fn run_ledgers<S: Source>(
+    source: &S,
+    json: bool,
+    path: &Path,
+    ack: Option<Ack>,
+    max_events: u64,
+) -> Output {
     let mut reviewed = match reviewed::load(path) {
         Ok(reviewed) => reviewed,
         Err(error) => return reviewed_error(json, &error),
     };
-    let outcome = match ledgers::ledgers(source, &mut reviewed, ack).await {
+    let outcome = match ledgers::ledgers(source, &mut reviewed, ack, max_events).await {
         Ok(outcome) => outcome,
-        Err(error) => return command_error(json, &error),
+        Err(error) => return command_error(source, json, "ledgers", &error),
     };
     if outcome.acked.is_some() {
         if let Err(error) = reviewed::save(path, &reviewed) {

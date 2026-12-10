@@ -1,9 +1,10 @@
 //! The check tool on a live DEX, through PocketIC's HTTP gateway and the tool's real ic-agent
-//! source, run the way its binary runs: verify, solvency and ledgers pass after a session;
-//! solvency holds on both bounds of an open withdrawal and is exact once it settles; and
-//! ledgers flags a ledger whose code or controllers changed until a person reviews it, and a
-//! ledger with no code at all.
+//! source, run the way its binary runs: verify, solvency and ledgers pass after a session and
+//! an upgrade; solvency holds on both bounds of an open withdrawal and is exact once it
+//! settles; and ledgers flags a ledger whose code or controllers changed until a person
+//! reviews exactly that pair, and a ledger with no code.
 
+use bity_ic_types::BuildVersion;
 use candid::{encode_one, Nat};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
@@ -15,7 +16,10 @@ use crate::swapic_dex_suite::setup::custody::{
 };
 use crate::swapic_dex_suite::setup::fake_ledger::{self, Method};
 use crate::swapic_dex_suite::setup::governance::{assert_executed, set_token_paused};
-use crate::swapic_dex_suite::setup::{guardian, init_args, wasm_hash};
+use crate::swapic_dex_suite::setup::{guardian, init_args, upgrade_args, wasm_hash};
+
+/// What every line of a run on PocketIC says about its certificates.
+const LOCAL_ROOT_KEY: &str = "certified by the root key fetched from http://";
 
 /// The tool's line for the ledger `ledger`, from its output.
 fn line_of(stdout: &str, ledger: candid::Principal) -> String {
@@ -50,6 +54,11 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
             },
             set_token_paused(c.fake.ledger, false),
         ]));
+        // An upgrade changes the version in the config: the install argument still matches
+        // the install event.
+        let version = BuildVersion::new(0, 2, 0);
+        c.dex.propose_upgrade(&upgrade_args(version));
+        assert_eq!(c.dex.config().version, version);
 
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.did");
@@ -76,16 +85,23 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
         c.dex.close_gateway();
 
         assert_eq!(verify.code, 0, "{}{}", verify.stdout, verify.stderr);
+        let first = verify.stdout.lines().next().unwrap();
+        assert!(first.contains(LOCAL_ROOT_KEY), "{first}");
+        assert!(
+            first.ends_with("(a local test network, not mainnet) and chained from the first event")
+        );
         assert!(verify.stdout.contains(", 0 divergences\n"));
         assert!(verify.stdout.contains("invariants: none broken\n"));
-        assert!(verify.stdout.contains("3 tokens"));
+        assert!(verify.stdout.contains(
+            "compared with the live queries, each answered by one node and not certified: the config, 3 tokens"
+        ));
         assert!(verify.stdout.contains(": 0 differences\n"));
         assert!(verify
             .stdout
             .contains(&format!("module hash: {hash}, as expected\n")));
         assert!(verify
             .stdout
-            .contains("init argument: the installed config matches it\n"));
+            .contains("init argument: the config of the install event (event 0) matches it\n"));
         assert!(verify.stdout.ends_with("result: ok\n"));
 
         assert_eq!(solvency.code, 0, "{}{}", solvency.stdout, solvency.stderr);
@@ -104,6 +120,10 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
         let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
         assert_eq!(value["passed"], true);
         assert_eq!(value["result"]["differences"], serde_json::json!([]));
+        assert!(value["result"]["root_key"]
+            .as_str()
+            .unwrap()
+            .starts_with(LOCAL_ROOT_KEY));
     });
 }
 
@@ -212,12 +232,37 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
             .set_controllers(c.fake_other.ledger, Some(c.minter), vec![c.minter, user(9)])
             .unwrap();
         let (code, controllers) = (c.fake.ledger.to_text(), c.fake_other.ledger.to_text());
+        let minter = c.minter.to_text();
+        let minter_and_9 = format!("{},{}", c.minter, user(9));
 
         let url = c.dex.open_gateway();
         let before = c.dex.check_tool(&url, &["ledgers", "--reviewed", reviewed]);
+        // A review names the controllers too, and is refused when they are not the live ones.
+        let wrong_controllers = c.dex.check_tool(
+            &url,
+            &[
+                "ledgers",
+                "--reviewed",
+                reviewed,
+                "--ack",
+                &controllers,
+                &approved_hash,
+                "--controllers",
+                &minter,
+            ],
+        );
         let code_acked = c.dex.check_tool(
             &url,
-            &["ledgers", "--reviewed", reviewed, "--ack", &code, &new_hash],
+            &[
+                "ledgers",
+                "--reviewed",
+                reviewed,
+                "--ack",
+                &code,
+                &new_hash,
+                "--controllers",
+                &minter,
+            ],
         );
         let both_acked = c.dex.check_tool(
             &url,
@@ -228,6 +273,8 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
                 "--ack",
                 &controllers,
                 &approved_hash,
+                "--controllers",
+                &minter_and_9,
             ],
         );
         let after = c.dex.check_tool(&url, &["ledgers", "--reviewed", reviewed]);
@@ -253,6 +300,18 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
             .stdout
             .ends_with("result: FAILED, 2 ledgers changed and not explained\n"));
 
+        assert_eq!(wrong_controllers.code, 2);
+        assert!(
+            wrong_controllers.stderr.starts_with(&format!(
+                "error: the ledger {controllers} has module hash {approved_hash}, controllers ["
+            )),
+            "{}",
+            wrong_controllers.stderr
+        );
+        assert!(wrong_controllers.stderr.ends_with(&format!(
+            ", not module hash {approved_hash}, controllers [{minter}]; nothing was recorded\n"
+        )));
+
         assert_eq!(code_acked.code, 1);
         assert!(line_of(&code_acked.stdout, c.fake.ledger).contains(": changed and reviewed: "));
         assert!(line_of(&code_acked.stdout, c.fake_other.ledger).contains("NOT explained"));
@@ -273,7 +332,16 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
         let again = c.dex.check_tool(&url, &["ledgers", "--reviewed", reviewed]);
         let reviewed_again = c.dex.check_tool(
             &url,
-            &["ledgers", "--reviewed", reviewed, "--ack", &code, &new_hash],
+            &[
+                "ledgers",
+                "--reviewed",
+                reviewed,
+                "--ack",
+                &code,
+                &new_hash,
+                "--controllers",
+                &format!("{},{}", c.minter, user(8)),
+            ],
         );
         c.dex.close_gateway();
         assert_eq!(again.code, 1, "{}", again.stdout);
@@ -292,7 +360,8 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
         let line = line_of(&reviewed_again.stdout, c.fake.ledger);
         assert!(line.contains(": changed and reviewed: "), "{line}");
 
-        // A ledger whose code is removed holds nothing: no review covers it.
+        // A ledger whose code is removed holds nothing: no review covers it. Its controllers
+        // are still the reviewed ones, not the approved ones, so the line names both changes.
         c.pic()
             .uninstall_canister(c.fake_other.ledger, Some(c.minter))
             .unwrap();
@@ -302,13 +371,18 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
         assert_eq!(no_code.code, 1, "{}", no_code.stdout);
         let line = line_of(&no_code.stdout, c.fake_other.ledger);
         assert!(
-            line.contains(": changed and NOT explained: the ledger has no code (approved "),
+            line.contains(": changed and NOT explained: the controllers changed from ["),
+            "{line}"
+        );
+        assert!(
+            line.contains("; the ledger has no code (approved "),
             "{line}"
         );
         assert!(
             line.contains("; now module hash none (no code), controllers ["),
             "{line}"
         );
+
         // The code goes back for the closing checks, which read every ledger.
         let init = fake_ledger::InitArgs {
             minting_account: Account {

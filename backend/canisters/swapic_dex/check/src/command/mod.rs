@@ -8,7 +8,7 @@ use swapic_dex_api_canister::Account;
 use swapic_dex_core::invariants::Violation;
 use swapic_dex_core::replay::ReplayError;
 
-use crate::hash::Hash256;
+use crate::ledgers::LedgerValues;
 use crate::log::{LogError, LogFailure};
 use crate::source::SourceError;
 
@@ -20,15 +20,16 @@ pub const ATTEMPTS: u32 = 3;
 
 /// The exit code when every check passes.
 pub const EXIT_OK: u8 = 0;
-/// The exit code when a check fails.
+/// The exit code when a check fails, an answer that does not verify included.
 pub const EXIT_FAILED: u8 = 1;
-/// The exit code of a usage or network error.
+/// The exit code of a usage error or a network that does not answer.
 pub const EXIT_ERROR: u8 = 2;
 
 /// Why a command stopped before it could give its result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandError {
-    /// A read failed: the network, a refused call, or an answer that does not decode.
+    /// A read failed: the network, a refused call, an answer that does not decode, or an
+    /// answer that does not verify.
     Source(SourceError),
     /// The event log fails its checks.
     Log(LogFailure),
@@ -42,22 +43,26 @@ pub enum CommandError {
     BalanceTooLarge { ledger: Principal, balance: String },
     /// `--ack` names a ledger that is not an approved token.
     NotApproved { ledger: Principal },
-    /// `--ack` names another hash than the code the ledger runs.
+    /// `--ack` names another pair than the ledger has; `running` is `None` when the
+    /// canister does not exist.
     AckMismatch {
         ledger: Principal,
-        given: Hash256,
-        running: Option<Hash256>,
+        named: Box<LedgerValues>,
+        running: Option<Box<LedgerValues>>,
     },
 }
 
 impl CommandError {
-    /// 1 when the DEX fails a check, 2 when the tool could not read or was used wrong.
+    /// 1 when the DEX fails a check or an answer does not verify, 2 when the tool could not
+    /// read or was used wrong.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Log(_) | Self::Replay(_) | Self::Holdings(_) | Self::BalanceTooLarge { .. } => {
-                EXIT_FAILED
-            }
-            Self::Source(_)
+            Self::Log(_)
+            | Self::Replay(_)
+            | Self::Holdings(_)
+            | Self::BalanceTooLarge { .. }
+            | Self::Source(SourceError::Untrusted { .. }) => EXIT_FAILED,
+            Self::Source(SourceError::Call { .. } | SourceError::StateTree { .. })
             | Self::KeptChanging { .. }
             | Self::NotApproved { .. }
             | Self::AckMismatch { .. } => EXIT_ERROR,
@@ -110,16 +115,18 @@ impl fmt::Display for CommandError {
             Self::NotApproved { ledger } => write!(f, "{ledger} is not an approved token's ledger"),
             Self::AckMismatch {
                 ledger,
-                given,
+                named,
                 running,
             } => match running {
                 Some(running) => write!(
                     f,
-                    "the ledger {ledger} runs the code {running}, not {given}; nothing was recorded"
+                    "the ledger {ledger} has {}, not {}; nothing was recorded",
+                    running.describe(),
+                    named.describe()
                 ),
                 None => write!(
                     f,
-                    "the ledger {ledger} has no code, not {given}; nothing was recorded"
+                    "the ledger {ledger} does not exist; nothing was recorded"
                 ),
             },
         }

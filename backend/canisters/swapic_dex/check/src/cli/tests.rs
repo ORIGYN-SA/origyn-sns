@@ -49,9 +49,35 @@ fn verify_reads_mainnet_by_default() {
             },
             dex: testkit::dex_id(),
             json: false,
+            max_events: DEFAULT_MAX_EVENTS,
             task: Task::Verify(VerifyOptions::default()),
         }
     );
+}
+
+#[test]
+fn the_event_cap_is_read_and_reaches_every_command() {
+    let settings = settings(&["verify", "--dex", &dex(), "--max-events", "12"]).unwrap();
+    assert_eq!(settings.max_events, 12);
+    assert_eq!(
+        settings.task,
+        Task::Verify(VerifyOptions {
+            max_events: 12,
+            ..VerifyOptions::default()
+        })
+    );
+    let settings = self::settings(&["solvency", "--dex", &dex(), "--max-events", "7"]).unwrap();
+    assert_eq!(settings.max_events, 7);
+    let not_a_number =
+        Cli::try_parse_from(["swapic_dex_check", "solvency", "--max-events", "many"]);
+    assert!(not_a_number.is_err());
+}
+
+#[test]
+fn the_crate_description_uses_no_hyphen_as_a_separator() {
+    let description = env!("CARGO_PKG_DESCRIPTION");
+    assert!(description.starts_with("Swapic DEX check tool: checks a live DEX "));
+    assert!(!description.contains(" - "));
 }
 
 #[test]
@@ -106,30 +132,38 @@ fn the_dex_is_required_and_must_be_a_principal() {
 }
 
 #[test]
-fn a_mainnet_root_key_fetch_is_refused() {
+fn a_root_key_fetch_from_another_machine_is_refused() {
     let error = settings(&["verify", "--dex", &dex(), "--fetch-root-key"]).unwrap_err();
     assert_eq!(
         error,
-        UsageError::Network(NetworkError::MainnetRootKey {
+        UsageError::Network(NetworkError::NotLocal {
             host: "icp-api.io".to_owned()
         })
     );
     assert!(error
         .to_string()
         .starts_with("--fetch-root-key is refused for icp-api.io: "));
-    let error = settings(&[
+    for url in ["https://ic0.app", "http://192.168.1.10:4943"] {
+        let error =
+            settings(&["verify", "--dex", &dex(), "--url", url, "--fetch-root-key"]).unwrap_err();
+        assert!(matches!(
+            error,
+            UsageError::Network(NetworkError::NotLocal { .. })
+        ));
+    }
+    let output = run_now(run([
+        "swapic_dex_check",
         "verify",
         "--dex",
         &dex(),
         "--url",
-        "https://ic0.app",
+        "http://192.168.1.10:4943",
         "--fetch-root-key",
-    ])
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        UsageError::Network(NetworkError::MainnetRootKey { .. })
-    ));
+    ]));
+    assert_eq!(output.code, 2);
+    assert!(output
+        .stderr
+        .starts_with("error: --fetch-root-key is refused for 192.168.1.10: "));
     let error = settings(&["verify", "--dex", &dex(), "--url", "nope"]).unwrap_err();
     assert!(matches!(
         error,
@@ -144,8 +178,8 @@ fn the_expected_module_hash_is_read() {
     assert_eq!(
         settings.task,
         Task::Verify(VerifyOptions {
-            expect_init: None,
             expect_module_hash: Some(hash(0xAB)),
+            ..VerifyOptions::default()
         })
     );
     let error =
@@ -232,31 +266,61 @@ fn the_reviewed_file_defaults_to_the_config_directory() {
 }
 
 #[test]
-fn ack_takes_a_ledger_and_a_hash() {
+fn ack_takes_a_ledger_a_hash_and_the_controllers() {
     let text = hash(0x77).to_string();
     let ledger_text = ledger(1).to_text();
-    let settings = settings(&[
-        "ledgers",
-        "--dex",
-        &dex(),
-        "--reviewed",
-        "r.json",
-        "--ack",
-        &ledger_text,
-        &text,
-    ])
-    .unwrap();
+    let pair = format!("{},{}", testkit::user(1), testkit::user(2));
+    let ack = |controllers: &str| {
+        self::settings(&[
+            "ledgers",
+            "--dex",
+            &dex(),
+            "--reviewed",
+            "r.json",
+            "--ack",
+            &ledger_text,
+            &text,
+            "--controllers",
+            controllers,
+        ])
+    };
     assert_eq!(
-        settings.task,
+        ack(&pair).unwrap().task,
         Task::Ledgers {
             reviewed: PathBuf::from("r.json"),
             ack: Some(Ack {
                 ledger: ledger(1),
-                hash: hash(0x77)
+                hash: hash(0x77),
+                controllers: vec![testkit::user(1), testkit::user(2)],
             }),
         }
     );
-    let error = self::settings(&["ledgers", "--dex", &dex(), "--ack", "nope", &text]).unwrap_err();
+    let Task::Ledgers {
+        ack: Some(none), ..
+    } = ack("none").unwrap().task
+    else {
+        panic!("no ack");
+    };
+    assert_eq!(none.controllers, Vec::new());
+    assert_eq!(
+        ack("nope").unwrap_err(),
+        UsageError::Principal {
+            flag: "--controllers",
+            text: "nope".to_owned()
+        }
+    );
+
+    let error = self::settings(&[
+        "ledgers",
+        "--dex",
+        &dex(),
+        "--ack",
+        "nope",
+        &text,
+        "--controllers",
+        "none",
+    ])
+    .unwrap_err();
     assert_eq!(
         error,
         UsageError::Principal {
@@ -264,11 +328,26 @@ fn ack_takes_a_ledger_and_a_hash() {
             text: "nope".to_owned()
         }
     );
-    let error =
-        self::settings(&["ledgers", "--dex", &dex(), "--ack", &ledger_text, "zz"]).unwrap_err();
+    let error = self::settings(&[
+        "ledgers",
+        "--dex",
+        &dex(),
+        "--ack",
+        &ledger_text,
+        "zz",
+        "--controllers",
+        "none",
+    ])
+    .unwrap_err();
     assert!(matches!(error, UsageError::Hash { flag: "--ack", .. }));
     let one_value = Cli::try_parse_from(["swapic_dex_check", "ledgers", "--ack", &ledger_text]);
     assert!(one_value.is_err());
+    // A review pins the controllers: --ack needs --controllers, and the other way round.
+    let no_controllers =
+        Cli::try_parse_from(["swapic_dex_check", "ledgers", "--ack", &ledger_text, &text]);
+    assert!(no_controllers.is_err());
+    let no_ack = Cli::try_parse_from(["swapic_dex_check", "ledgers", "--controllers", "none"]);
+    assert!(no_ack.is_err());
 }
 
 #[test]
@@ -374,6 +453,7 @@ fn task_settings(task: Task, json: bool) -> Settings {
         },
         dex: testkit::dex_id(),
         json,
+        max_events: DEFAULT_MAX_EVENTS,
         task,
     }
 }
@@ -449,11 +529,64 @@ fn a_command_error_prints_its_reason() {
         task_settings(Task::Verify(VerifyOptions::default()), true),
     ));
     assert_eq!(output.code, 1);
+    assert_eq!(output.stderr, "");
     let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
-    assert!(json["error"]
+    assert_eq!(json["command"], "verify");
+    assert_eq!(json["passed"], false);
+    assert_eq!(
+        json["root_key"],
+        "certified by the IC (mainnet root key, built in)"
+    );
+    assert!(json["failure"]
         .as_str()
         .unwrap()
         .starts_with("the event log fails its check: the certificate certifies"));
+}
+
+#[test]
+fn a_failed_check_without_a_result_prints_its_reason_and_the_root_key() {
+    let source = FakeSource::session();
+    *source.root_key.borrow_mut() = RootKey::Fetched {
+        url: "http://127.0.0.1:8080".to_owned(),
+    };
+    source.untrusted.set(Some("icrc1_balance_of"));
+    let output = run_now(execute(&source, task_settings(Task::Solvency, false)));
+    assert_eq!(
+        output,
+        Output {
+            code: 1,
+            stdout: format!(
+                "FAILED: the reply of icrc1_balance_of from {} fails its check: its certificate is more than 300s old: check this computer's clock\nanswers are checked as certified by the root key fetched from http://127.0.0.1:8080 (a local test network, not mainnet)\nresult: FAILED\n",
+                ledger(1)
+            ),
+            stderr: String::new(),
+        }
+    );
+
+    let source = FakeSource::session();
+    let mut settings = task_settings(Task::Verify(VerifyOptions::default()), false);
+    settings.task = Task::Verify(VerifyOptions {
+        max_events: 3,
+        ..VerifyOptions::default()
+    });
+    let output = run_now(execute(&source, settings));
+    assert_eq!(output.code, 1);
+    let events = source.dex.borrow().blocks.len();
+    assert!(output.stdout.starts_with(&format!(
+        "FAILED: the event log fails its check: the DEX states a log of {events} events, more than --max-events 3, so the tool stopped reading\n"
+    )));
+    let mut settings = task_settings(
+        Task::Ledgers {
+            reviewed: PathBuf::from("unused.json"),
+            ack: None,
+        },
+        true,
+    );
+    settings.max_events = 3;
+    let output = run_now(execute(&source, settings));
+    assert_eq!(output.code, 1);
+    let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(json["command"], "ledgers");
 }
 
 #[test]
@@ -463,10 +596,10 @@ fn ledgers_with_ack_saves_the_review() {
     let source = FakeSource::session();
     source.canisters.borrow_mut().insert(
         ledger(2),
-        crate::source::CanisterInfo {
+        Some(crate::source::CanisterInfo {
             module_hash: Some(hash(0x77)),
             controllers: vec![testkit::user(0x99)],
-        },
+        }),
     );
     let before = run_now(execute(
         &source,
@@ -485,6 +618,7 @@ fn ledgers_with_ack_saves_the_review() {
     let ack = Ack {
         ledger: ledger(2),
         hash: hash(0x77),
+        controllers: vec![testkit::user(0x99)],
     };
     let acked = run_now(execute(
         &source,
@@ -552,6 +686,7 @@ fn ledgers_stops_when_the_review_cannot_be_saved() {
     let ack = Ack {
         ledger: ledger(1),
         hash: hash(1),
+        controllers: vec![testkit::user(0xC1)],
     };
     let output = run_now(execute(
         &source,
@@ -580,6 +715,7 @@ fn ledgers_stops_on_a_refused_ack() {
     let ack = Ack {
         ledger: ledger(9),
         hash: hash(9),
+        controllers: Vec::new(),
     };
     let output = run_now(execute(
         &source,

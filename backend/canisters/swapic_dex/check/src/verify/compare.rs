@@ -51,7 +51,8 @@ pub struct Compared {
 }
 
 /// Compares the rebuilt state of a log of `event_count` events with every live query;
-/// `owners` are the principals whose balances are listed.
+/// `owners` are the principals whose balances are listed. Every listing is capped at the
+/// rows the rebuilt state expects plus one page of `max_page_size` rows.
 pub async fn live_state<S: Source>(
     source: &S,
     rebuilt: &MemStore,
@@ -63,14 +64,15 @@ pub async fn live_state<S: Source>(
         .into_iter()
         .map(|(id, info)| (id, info.ledger))
         .collect();
+    let page = rebuilt.config().limits.max_page_size;
     let mut out = Vec::new();
     config(source, rebuilt, event_count, &mut out).await?;
-    tokens(source, rebuilt, &mut out).await?;
-    ticks(source, rebuilt, &ledgers, &mut out).await?;
+    tokens(source, rebuilt, page, &mut out).await?;
+    ticks(source, rebuilt, &ledgers, page, &mut out).await?;
     for owner in owners {
-        balances(source, rebuilt, &ledgers, *owner, &mut out).await?;
+        balances(source, rebuilt, &ledgers, *owner, page, &mut out).await?;
     }
-    transfers(source, rebuilt, &ledgers, &mut out).await?;
+    transfers(source, rebuilt, &ledgers, page, &mut out).await?;
     let compared = Compared {
         tokens: ledgers.len(),
         pools: rebuilt.scan_pools().len(),
@@ -100,9 +102,10 @@ async fn config<S: Source>(
 async fn tokens<S: Source>(
     source: &S,
     rebuilt: &MemStore,
+    page: u32,
     out: &mut Vec<Difference>,
 ) -> Result<(), SourceError> {
-    let expected = rebuilt
+    let expected: BTreeMap<Principal, Fields> = rebuilt
         .scan_tokens()
         .into_iter()
         .map(|(id, info)| {
@@ -118,6 +121,7 @@ async fn tokens<S: Source>(
             })
         },
         |view| view.ledger,
+        Cap::new(expected.len(), page),
     )
     .await?;
     listing.report("get_tokens", out);
@@ -134,6 +138,7 @@ async fn ticks<S: Source>(
     source: &S,
     rebuilt: &MemStore,
     ledgers: &BTreeMap<TokenId, Principal>,
+    page: u32,
     out: &mut Vec<Difference>,
 ) -> Result<(), SourceError> {
     let all_ticks = rebuilt.scan_ticks();
@@ -156,7 +161,7 @@ async fn ticks<S: Source>(
             token1: *token1,
             fee: pool.fee.pips(),
         };
-        let expected = all_ticks
+        let expected: BTreeMap<i32, Fields> = all_ticks
             .iter()
             .filter(|(pool_id, _, _)| *pool_id == id)
             .map(|(_, tick, info)| (*tick, fields::tick_rebuilt(info)))
@@ -170,6 +175,7 @@ async fn ticks<S: Source>(
                 })
             },
             |view| view.tick,
+            Cap::new(expected.len(), page),
         )
         .await?;
         listing.report("get_ticks", out);
@@ -194,9 +200,10 @@ async fn balances<S: Source>(
     rebuilt: &MemStore,
     ledgers: &BTreeMap<TokenId, Principal>,
     owner: Principal,
+    page: u32,
     out: &mut Vec<Difference>,
 ) -> Result<(), SourceError> {
-    let expected = rebuilt
+    let expected: BTreeMap<(String, String), Fields> = rebuilt
         .scan_balances()
         .into_iter()
         .filter(|(account, _, _)| account.owner == owner)
@@ -216,6 +223,7 @@ async fn balances<S: Source>(
             })
         },
         |view| (view.account.subaccount.clone(), view.token),
+        Cap::new(expected.len(), page),
     )
     .await?;
     listing.report("get_balances", out);
@@ -236,6 +244,7 @@ async fn transfers<S: Source>(
     source: &S,
     rebuilt: &MemStore,
     ledgers: &BTreeMap<TokenId, Principal>,
+    page: u32,
     out: &mut Vec<Difference>,
 ) -> Result<(), SourceError> {
     let records = rebuilt.scan_transfers();
@@ -255,6 +264,7 @@ async fn transfers<S: Source>(
             })
         },
         |view| view.id,
+        Cap::new(expected.len(), page),
     )
     .await?;
     listing.report("get_transfers", out);
@@ -308,6 +318,7 @@ async fn transfers<S: Source>(
                 })
             },
             |view| view.id,
+            Cap::new(expected.len(), page),
         )
         .await?;
         listing.report("get_transfers", out);
@@ -325,29 +336,74 @@ async fn transfers<S: Source>(
     Ok(())
 }
 
-/// The rows of a listing, and whether it stopped because a row came twice.
+/// The most rows a listing may have: the rows the rebuilt state expects plus one page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cap {
+    expected: usize,
+    page: u32,
+}
+
+impl Cap {
+    fn new(expected: usize, page: u32) -> Self {
+        Self { expected, page }
+    }
+
+    fn rows(self) -> usize {
+        self.expected
+            .saturating_add(usize::try_from(self.page).unwrap_or(usize::MAX))
+    }
+}
+
+/// Why a listing stopped before an empty page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// A row came twice, so the next pages could repeat forever.
+    Repeated,
+    /// The listing went past its cap.
+    Capped(Cap),
+}
+
+/// The rows of a listing, and why it stopped early, if it did.
 struct Listing<T> {
     rows: Vec<T>,
-    repeated: bool,
+    stop: Option<Stop>,
 }
 
 impl<T> Listing<T> {
     fn report(&self, method: &str, out: &mut Vec<Difference>) {
-        if self.repeated {
-            out.push(Difference {
-                object: format!("{method} listing"),
-                field: "rows".to_owned(),
-                rebuilt: "each row once".to_owned(),
-                live: "a row comes twice, so the listing stopped there".to_owned(),
-            });
-        }
+        let (rebuilt, live) = match self.stop {
+            None => return,
+            Some(Stop::Repeated) => (
+                "each row once".to_owned(),
+                "a row comes twice, so the listing stopped there".to_owned(),
+            ),
+            Some(Stop::Capped(cap)) => (
+                format!("{} rows", cap.expected),
+                format!(
+                    "more than {} rows ({} rebuilt rows plus max_page_size {}), so the listing stopped there",
+                    cap.rows(),
+                    cap.expected,
+                    cap.page
+                ),
+            ),
+        };
+        out.push(Difference {
+            object: format!("{method} listing"),
+            field: "rows".to_owned(),
+            rebuilt,
+            live,
+        });
     }
 }
 
 /// Every row of a listing paged by key: asks for the page after the last row's key until a
 /// page comes back empty. A row whose key came before ends the listing, as the next pages
-/// could repeat forever.
-async fn pages<T, K, F, Fut>(mut fetch: F, key: impl Fn(&T) -> K) -> Result<Listing<T>, SourceError>
+/// could repeat forever, and so does a row past `cap`.
+async fn pages<T, K, F, Fut>(
+    mut fetch: F,
+    key: impl Fn(&T) -> K,
+    cap: Cap,
+) -> Result<Listing<T>, SourceError>
 where
     K: Ord + Clone,
     F: FnMut(Option<K>) -> Fut,
@@ -359,17 +415,20 @@ where
     loop {
         let page = fetch(cursor.take()).await?;
         if page.is_empty() {
-            return Ok(Listing {
-                rows,
-                repeated: false,
-            });
+            return Ok(Listing { rows, stop: None });
         }
         for row in page {
             let row_key = key(&row);
             if !seen.insert(row_key.clone()) {
                 return Ok(Listing {
                     rows,
-                    repeated: true,
+                    stop: Some(Stop::Repeated),
+                });
+            }
+            if rows.len() >= cap.rows() {
+                return Ok(Listing {
+                    rows,
+                    stop: Some(Stop::Capped(cap)),
                 });
             }
             cursor = Some(row_key);
@@ -378,13 +437,33 @@ where
     }
 }
 
-/// Compares rows by key: a row on one side only, and every field that differs.
+/// Compares rows by key: a key the live listing holds more than once, a row on one side
+/// only, and every field that differs. Two live rows can share a key though their wire forms
+/// differ (`None` and `Some([0; 32])` name the same subaccount), so the repeats are counted
+/// before the rows are matched.
 fn compare_rows<K: Ord>(
     label: impl Fn(&K) -> String,
     expected: BTreeMap<K, Fields>,
     live: Vec<(K, Fields)>,
     out: &mut Vec<Difference>,
 ) {
+    let mut counts: BTreeMap<&K, usize> = BTreeMap::new();
+    for (key, _) in &live {
+        let count = counts.entry(key).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    for (key, count) in counts.into_iter().filter(|(_, count)| *count > 1) {
+        out.push(Difference {
+            object: label(key),
+            field: "rows".to_owned(),
+            rebuilt: if expected.contains_key(key) {
+                "1 row".to_owned()
+            } else {
+                "no row".to_owned()
+            },
+            live: format!("{count} rows"),
+        });
+    }
     let mut live: BTreeMap<K, Fields> = live.into_iter().collect();
     for (key, fields) in &expected {
         compare_one(&label(key), Some(fields), live.remove(key).as_ref(), out);

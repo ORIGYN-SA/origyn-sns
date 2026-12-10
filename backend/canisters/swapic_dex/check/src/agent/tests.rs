@@ -1,6 +1,8 @@
-use std::io::Write as _;
-use std::net::TcpListener;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
+use ic_agent::hash_tree::{fork, label, leaf, pruned, HashTree, HashTreeNode};
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 
 use super::*;
@@ -19,45 +21,60 @@ fn sns_w_is_the_mainnet_canister() {
 
 #[test]
 fn mainnet_needs_no_root_key_fetch() {
-    assert_eq!(network(MAINNET_URL, false).check(), Ok(()));
+    let network = network(MAINNET_URL, false);
+    assert_eq!(network.check(), Ok(()));
+    assert_eq!(network.root_key(), RootKey::Mainnet);
 }
 
 #[test]
-fn a_root_key_fetch_is_refused_for_every_mainnet_host() {
+fn a_root_key_fetch_is_refused_for_every_host_but_this_machine() {
     for (url, host) in [
         ("https://icp-api.io", "icp-api.io"),
         ("https://ic0.app", "ic0.app"),
         ("https://boundary.ic0.app/", "boundary.ic0.app"),
-        ("https://raw.icp0.io", "raw.icp0.io"),
         ("https://ICP-API.IO", "icp-api.io"),
-        ("https://icp-api.io.:443", "icp-api.io."),
+        ("https://notic0.app", "notic0.app"),
+        ("http://example.com:4943", "example.com"),
+        ("http://localhost.example.com", "localhost.example.com"),
+        ("http://10.0.0.1:8080", "10.0.0.1"),
+        ("http://128.0.0.1:8080", "128.0.0.1"),
+        ("http://[::2]:8080", "[::2]"),
+        ("http://[::ffff:127.0.0.1]:8080", "[::ffff:7f00:1]"),
     ] {
         assert_eq!(
             network(url, true).check(),
-            Err(NetworkError::MainnetRootKey {
+            Err(NetworkError::NotLocal {
                 host: host.to_owned()
             }),
             "{url}"
         );
     }
-    let error = NetworkError::MainnetRootKey {
+    let error = NetworkError::NotLocal {
         host: "icp-api.io".to_owned(),
     };
     assert_eq!(
         error.to_string(),
-        "--fetch-root-key is refused for icp-api.io: mainnet's root key is built in, and a key read from the network it checks proves nothing"
+        "--fetch-root-key is refused for icp-api.io: it is only for a local test network on this machine (localhost, 127.0.0.0/8 or ::1); mainnet's root key is built in, and a key read from the network it checks proves nothing"
     );
 }
 
 #[test]
-fn a_root_key_fetch_is_allowed_for_a_local_network() {
+fn a_root_key_fetch_is_allowed_for_this_machine() {
     for url in [
         "http://localhost:4943",
+        "http://LOCALHOST:4943",
         "http://127.0.0.1:8080",
-        "https://notic0.app",
-        "https://icp-api.io.example.com",
+        "http://127.8.9.10",
+        "http://[::1]:8080",
     ] {
-        assert_eq!(network(url, true).check(), Ok(()), "{url}");
+        let network = network(url, true);
+        assert_eq!(network.check(), Ok(()), "{url}");
+        assert_eq!(
+            network.root_key(),
+            RootKey::Fetched {
+                url: url.to_owned()
+            }
+        );
     }
 }
 
@@ -90,13 +107,14 @@ async fn connecting_without_a_root_key_fetch_makes_no_call() {
         .await
         .unwrap();
     assert_eq!(source.dex(), dex);
+    assert_eq!(source.root_key(), RootKey::Mainnet);
 }
 
 #[tokio::test]
 async fn connecting_refuses_a_mainnet_root_key_fetch_before_any_call() {
     let dex = Principal::from_slice(&[0xDE, 1]);
     let refused = AgentSource::connect(&network(MAINNET_URL, true), dex).await;
-    assert!(matches!(refused, Err(NetworkError::MainnetRootKey { .. })));
+    assert!(matches!(refused, Err(NetworkError::NotLocal { .. })));
 }
 
 /// The URL of a local port where nothing listens: every connection is refused at once.
@@ -178,16 +196,149 @@ async fn an_answer_that_never_comes_is_an_error_after_the_time_limit() {
 }
 
 #[tokio::test]
-async fn a_certificate_that_does_not_decode_is_refused() {
+async fn a_certificate_that_does_not_decode_fails_the_check() {
     let source = AgentSource::connect(&network(&closed_port(), false), dex())
         .await
         .unwrap();
     for bytes in [&b"not cbor"[..], &[0xA0][..]] {
-        assert!(matches!(
-            source.certified_data(bytes),
-            Err(SourceError::Certificate { .. })
-        ));
+        let Err(SourceError::Untrusted { answer, reason }) = source.certified_data(bytes) else {
+            panic!("a certificate that does not decode passed");
+        };
+        assert_eq!(
+            answer,
+            format!("the certificate of the tip hash of {}", dex())
+        );
+        assert!(reason.starts_with("it does not decode: "), "{reason}");
     }
+}
+
+#[tokio::test]
+async fn a_certificate_that_does_not_verify_fails_the_check() {
+    let source = AgentSource::connect(&network(&closed_port(), false), dex())
+        .await
+        .unwrap();
+    let tree = label(
+        "canister",
+        label(dex().as_slice(), label("certified_data", leaf(vec![7; 32]))),
+    );
+    let certificate = Certificate {
+        tree,
+        signature: vec![0; 48],
+        delegation: None,
+    };
+    let bytes = certificate_cbor(&certificate);
+    let Err(SourceError::Untrusted { reason, .. }) = source.certified_data(&bytes) else {
+        panic!("a certificate with a bad signature passed");
+    };
+    assert!(!reason.is_empty());
+}
+
+/// One request a local server received: its first line and its body.
+type Request = (String, Vec<u8>);
+
+/// The URL of a local server that records every request and answers 400 Bad Request.
+fn recording_server() -> (String, Arc<Mutex<Vec<Request>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let request = read_request(&mut stream);
+            seen.lock().unwrap().push(request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        }
+    });
+    (url, requests)
+}
+
+fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Reads one HTTP request: the head, then as many body bytes as it says.
+fn read_request(stream: &mut TcpStream) -> Request {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    while let Ok(read) = stream.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        let Some(end) = find(&bytes, b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        if bytes.len() >= end + 4 + length {
+            let line = head.lines().next().unwrap_or_default().to_owned();
+            return (line, bytes[end + 4..end + 4 + length].to_vec());
+        }
+    }
+    (String::new(), bytes)
+}
+
+#[tokio::test]
+async fn money_reads_are_update_calls_and_one_state_tree_read_asks_both_paths() {
+    let (url, requests) = recording_server();
+    let source =
+        AgentSource::connect_with_timeout(&network(&url, false), dex(), Duration::from_secs(10))
+            .await
+            .unwrap();
+    let ledger = Principal::from_slice(&[0x1E, 1]);
+    let account = Account {
+        owner: dex(),
+        subaccount: None,
+    };
+    assert!(source.ledger_balance(ledger, account).await.is_err());
+    assert!(source.deployed_snses().await.is_err());
+    assert!(source.upgrade_steps(None, None, 200).await.is_err());
+    assert!(source.config().await.is_err());
+    assert!(matches!(
+        source.canister_info(ledger).await,
+        Err(SourceError::StateTree { .. })
+    ));
+    let requests = requests.lock().unwrap().clone();
+    let lines: Vec<&str> = requests.iter().map(|(line, _)| line.as_str()).collect();
+    // The ledger balance and both SNS-W reads go to the call endpoint: update calls.
+    assert_eq!(
+        lines[..3],
+        [
+            format!("POST /api/v3/canister/{ledger}/call HTTP/1.1"),
+            format!("POST /api/v3/canister/{SNS_W}/call HTTP/1.1"),
+            format!("POST /api/v3/canister/{SNS_W}/call HTTP/1.1"),
+        ]
+    );
+    assert!(find(&requests[0].1, b"icrc1_balance_of").is_some());
+    assert!(find(&requests[1].1, b"list_deployed_snses").is_some());
+    assert!(find(&requests[2].1, b"list_upgrade_steps").is_some());
+    // The live comparison stays on queries.
+    assert_eq!(
+        lines[3],
+        format!("POST /api/v2/canister/{}/query HTTP/1.1", dex())
+    );
+    // One state tree read asks for the module hash and the controllers together.
+    let reads: Vec<&Request> = requests
+        .iter()
+        .filter(|(line, _)| *line == format!("POST /api/v2/canister/{ledger}/read_state HTTP/1.1"))
+        .collect();
+    assert_eq!(reads.len(), 1);
+    assert!(find(&reads[0].1, b"module_hash").is_some());
+    assert!(find(&reads[0].1, b"controllers").is_some());
 }
 
 /// The canister and method of a failed call.
@@ -249,14 +400,14 @@ async fn every_read_names_its_canister_and_method_when_it_fails() {
             "icrc1_balance_of",
         ),
         (
-            source.sns_ledgers().await.err(),
+            source.deployed_snses().await.err(),
             SNS_W,
             "list_deployed_snses",
         ),
         (
-            source.sns_wasm_type(Hash256([7; 32])).await.err(),
+            source.upgrade_steps(None, None, 200).await.err(),
             SNS_W,
-            "get_wasm",
+            "list_upgrade_steps",
         ),
     ];
     for (error, canister, method) in calls {
@@ -280,23 +431,44 @@ struct FullDeployedSnses {
 }
 
 #[derive(CandidType)]
-struct FullSnsWasm {
-    wasm: Vec<u8>,
-    proposal_id: Option<u64>,
-    canister_type: i32,
+struct PrettySnsVersion {
+    archive_wasm_hash: String,
+    root_wasm_hash: String,
+    swap_wasm_hash: String,
+    ledger_wasm_hash: String,
+    governance_wasm_hash: String,
+    index_wasm_hash: String,
 }
 
 #[derive(CandidType)]
-struct FullGetWasmReply {
-    wasm: Option<FullSnsWasm>,
+struct FullUpgradeStep {
+    pretty_version: Option<PrettySnsVersion>,
+    version: Option<SnsVersion>,
+}
+
+#[derive(CandidType)]
+struct FullUpgradeSteps {
+    steps: Vec<FullUpgradeStep>,
+}
+
+fn sns_version(byte: u8) -> SnsVersion {
+    SnsVersion {
+        root_wasm_hash: vec![byte; 32],
+        governance_wasm_hash: vec![byte; 32],
+        ledger_wasm_hash: vec![byte; 32],
+        swap_wasm_hash: vec![byte; 32],
+        archive_wasm_hash: vec![byte; 32],
+        index_wasm_hash: vec![byte; 32],
+    }
 }
 
 #[test]
 fn sns_w_replies_decode_and_skip_the_fields_the_tool_does_not_use() {
     let ledger = Principal::from_slice(&[0x1E, 1]);
+    let governance = Principal::from_slice(&[0x60, 1]);
     let sns = |ledger_canister_id| FullDeployedSns {
         root_canister_id: Some(dex()),
-        governance_canister_id: Some(dex()),
+        governance_canister_id: Some(governance),
         index_canister_id: None,
         swap_canister_id: None,
         ledger_canister_id,
@@ -305,22 +477,307 @@ fn sns_w_replies_decode_and_skip_the_fields_the_tool_does_not_use() {
         instances: vec![sns(Some(ledger)), sns(None)],
     };
     let reply: DeployedSnses = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
-    let ledgers: Vec<Option<Principal>> = reply
+    let snses: Vec<(Option<Principal>, Option<Principal>)> = reply
         .instances
         .into_iter()
-        .map(|sns| sns.ledger_canister_id)
+        .map(|sns| (sns.governance_canister_id, sns.ledger_canister_id))
         .collect();
-    assert_eq!(ledgers, vec![Some(ledger), None]);
+    assert_eq!(
+        snses,
+        vec![(Some(governance), Some(ledger)), (Some(governance), None)]
+    );
 
-    let wasm = FullSnsWasm {
-        wasm: b"\0asm".to_vec(),
-        proposal_id: Some(7),
-        canister_type: 3,
+    let pretty = || PrettySnsVersion {
+        archive_wasm_hash: "aa".to_owned(),
+        root_wasm_hash: "bb".to_owned(),
+        swap_wasm_hash: "cc".to_owned(),
+        ledger_wasm_hash: "dd".to_owned(),
+        governance_wasm_hash: "ee".to_owned(),
+        index_wasm_hash: "ff".to_owned(),
     };
-    let reply = FullGetWasmReply { wasm: Some(wasm) };
-    let reply: GetWasmReply = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
-    assert_eq!(reply.wasm.map(|wasm| wasm.canister_type), Some(3));
-    let reply = FullGetWasmReply { wasm: None };
-    let reply: GetWasmReply = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
-    assert!(reply.wasm.is_none());
+    let reply = FullUpgradeSteps {
+        steps: vec![
+            FullUpgradeStep {
+                pretty_version: Some(pretty()),
+                version: Some(sns_version(1)),
+            },
+            FullUpgradeStep {
+                pretty_version: Some(pretty()),
+                version: None,
+            },
+        ],
+    };
+    let reply: UpgradeSteps = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    let versions: Vec<Option<SnsVersion>> =
+        reply.steps.into_iter().map(|step| step.version).collect();
+    assert_eq!(versions, vec![Some(sns_version(1)), None]);
+}
+
+/// `certificate` as CBOR, as the DEX sends it.
+fn certificate_cbor(certificate: &Certificate) -> Vec<u8> {
+    let mut bytes = vec![0xd9, 0xd9, 0xf7, 0xa2];
+    bytes.extend(cbor_text("tree"));
+    bytes.extend(cbor_node(certificate.tree.as_ref()));
+    bytes.extend(cbor_text("signature"));
+    bytes.extend(cbor_bytes(&certificate.signature));
+    bytes
+}
+
+fn cbor_head(major: u8, len: usize) -> Vec<u8> {
+    match u8::try_from(len) {
+        Ok(small) if small < 24 => vec![(major << 5) | small],
+        Ok(byte) => vec![(major << 5) | 24, byte],
+        Err(_) => {
+            let mut head = vec![(major << 5) | 25];
+            head.extend(u16::try_from(len).unwrap().to_be_bytes());
+            head
+        }
+    }
+}
+
+fn cbor_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = cbor_head(2, bytes.len());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn cbor_text(text: &str) -> Vec<u8> {
+    let mut out = cbor_head(3, text.len());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+/// A hash tree node in the IC's CBOR form: `[tag, ...]`.
+fn cbor_node(node: &HashTreeNode<Vec<u8>>) -> Vec<u8> {
+    match node {
+        HashTreeNode::Empty() => vec![0x81, 0x00],
+        HashTreeNode::Fork(children) => {
+            let mut out = vec![0x83, 0x01];
+            out.extend(cbor_node(&children.0));
+            out.extend(cbor_node(&children.1));
+            out
+        }
+        HashTreeNode::Labeled(label, child) => {
+            let mut out = vec![0x83, 0x02];
+            out.extend(cbor_bytes(label.as_bytes()));
+            out.extend(cbor_node(child));
+            out
+        }
+        HashTreeNode::Leaf(data) => {
+            let mut out = vec![0x82, 0x03];
+            out.extend(cbor_bytes(data));
+            out
+        }
+        HashTreeNode::Pruned(digest) => {
+            let mut out = vec![0x82, 0x04];
+            out.extend(cbor_bytes(digest));
+            out
+        }
+    }
+}
+
+#[test]
+fn every_answer_that_does_not_verify_fails_the_check_and_only_those() {
+    let path = vec![Label::from("canister")];
+    let untrusted = [
+        AgentError::CertificateVerificationFailed(),
+        AgentError::QuerySignatureVerificationFailed,
+        AgentError::CertificateNotAuthorized(),
+        AgentError::CertificateHasTooManyDelegations,
+        AgentError::MissingSignature,
+        AgentError::MalformedSignature,
+        AgentError::MalformedPublicKey,
+        AgentError::TooManySignatures { had: 3, needed: 1 },
+        AgentError::DerKeyLengthMismatch {
+            expected: 133,
+            actual: 3,
+        },
+        AgentError::DerPrefixMismatch {
+            expected: vec![1],
+            actual: vec![2],
+        },
+        AgentError::LookupPathUnknown(path.clone()),
+        AgentError::LookupPathError(path.clone()),
+    ];
+    for error in untrusted {
+        assert_eq!(untrusted_reason(&error), Some(error.to_string()));
+    }
+    assert_eq!(
+        untrusted_reason(&AgentError::CertificateOutdated(Duration::from_secs(300))),
+        Some("its certificate is more than 300s old: check this computer's clock".to_owned())
+    );
+    for error in [
+        AgentError::TimeoutWaitingForResponse(),
+        AgentError::LookupPathAbsent(path),
+        AgentError::InvalidReplicaUrl("x".to_owned()),
+        AgentError::ResponseSizeExceededLimit(),
+    ] {
+        assert_eq!(untrusted_reason(&error), None, "{error}");
+    }
+
+    let failed = |message: String| SourceError::Call {
+        canister: dex(),
+        method: "get_config".to_owned(),
+        message,
+    };
+    assert_eq!(
+        read_error(
+            AgentError::CertificateVerificationFailed(),
+            || "the reply".to_owned(),
+            failed
+        ),
+        SourceError::Untrusted {
+            answer: "the reply".to_owned(),
+            reason: AgentError::CertificateVerificationFailed().to_string(),
+        }
+    );
+    assert_eq!(
+        read_error(
+            AgentError::TimeoutWaitingForResponse(),
+            || "the reply".to_owned(),
+            failed
+        ),
+        failed(AgentError::TimeoutWaitingForResponse().to_string())
+    );
+}
+
+/// The state tree's CBOR of a list of controllers.
+fn controllers_cbor(controllers: &[Principal]) -> Vec<u8> {
+    let mut bytes = vec![0xd9, 0xd9, 0xf7];
+    bytes.extend(cbor_head(4, controllers.len()));
+    for controller in controllers {
+        bytes.extend(cbor_bytes(controller.as_slice()));
+    }
+    bytes
+}
+
+fn certificate(tree: HashTree<Vec<u8>>) -> Certificate {
+    Certificate {
+        tree,
+        signature: Vec::new(),
+        delegation: None,
+    }
+}
+
+/// A state tree that holds `fields` of `dex()`.
+fn canister_tree(fields: Vec<(&str, Vec<u8>)>) -> Certificate {
+    let mut fields = fields.into_iter().rev();
+    let (name, value) = fields.next().unwrap();
+    let mut node: HashTree<Vec<u8>> = label(name, leaf(value));
+    for (name, value) in fields {
+        node = fork(label(name, leaf(value)), node);
+    }
+    certificate(label("canister", label(dex().as_slice(), node)))
+}
+
+#[test]
+fn one_certificate_gives_the_module_hash_and_the_controllers() {
+    let controllers = vec![Principal::from_slice(&[0xC0, 1]), dex()];
+    let tree = canister_tree(vec![
+        ("controllers", controllers_cbor(&controllers)),
+        ("module_hash", vec![9; 32]),
+    ]);
+    assert_eq!(
+        canister_info_from(&tree, dex()),
+        Ok(Some(CanisterInfo {
+            module_hash: Some(Hash256([9; 32])),
+            controllers: controllers.clone(),
+        }))
+    );
+
+    // No code: the module hash is absent, the controllers are there.
+    let tree = canister_tree(vec![("controllers", controllers_cbor(&controllers))]);
+    assert_eq!(
+        canister_info_from(&tree, dex()),
+        Ok(Some(CanisterInfo {
+            module_hash: None,
+            controllers,
+        }))
+    );
+
+    // No controllers at all is a list too.
+    let tree = canister_tree(vec![("controllers", controllers_cbor(&[]))]);
+    assert_eq!(
+        canister_info_from(&tree, dex()),
+        Ok(Some(CanisterInfo {
+            module_hash: None,
+            controllers: Vec::new(),
+        }))
+    );
+}
+
+#[test]
+fn a_canister_the_state_tree_does_not_hold_does_not_exist() {
+    let other = Principal::from_slice(&[0xDE, 2]);
+    let tree = certificate(label(
+        "canister",
+        label(
+            other.as_slice(),
+            label("controllers", leaf(controllers_cbor(&[]))),
+        ),
+    ));
+    assert_eq!(canister_info_from(&tree, dex()), Ok(None));
+    let tree = certificate(label("time", leaf(vec![1])));
+    assert_eq!(canister_info_from(&tree, dex()), Ok(None));
+}
+
+#[test]
+fn a_certificate_that_does_not_answer_the_paths_fails_the_check() {
+    let untrusted = |reason: &str| {
+        Err(SourceError::Untrusted {
+            answer: format!("the state tree read of {}", dex()),
+            reason: reason.to_owned(),
+        })
+    };
+    let pruned_tree = certificate(label("canister", pruned([0; 32])));
+    assert_eq!(
+        canister_info_from(&pruned_tree, dex()),
+        untrusted(&format!(
+            "the certificate does not answer canister/{}/controllers",
+            dex()
+        ))
+    );
+    let tree = certificate(label(
+        "canister",
+        label(
+            dex().as_slice(),
+            fork(
+                label("controllers", leaf(controllers_cbor(&[]))),
+                pruned([0; 32]),
+            ),
+        ),
+    ));
+    assert_eq!(
+        canister_info_from(&tree, dex()),
+        untrusted(&format!(
+            "the certificate does not answer canister/{}/module_hash",
+            dex()
+        ))
+    );
+    let tree = canister_tree(vec![
+        ("controllers", controllers_cbor(&[])),
+        ("module_hash", vec![9; 31]),
+    ]);
+    assert_eq!(
+        canister_info_from(&tree, dex()),
+        untrusted("the module hash: a hash has 32 bytes, not 31")
+    );
+    for (bytes, start) in [
+        (
+            vec![0xd9, 0xd9, 0xf7, 0x43, 1, 2, 3],
+            "the controllers are not a list: ",
+        ),
+        (vec![0x81, 0x18, 0x2a], "a controller is not bytes: "),
+        (
+            vec![0x81, 0x58, 0x1e].into_iter().chain([1; 30]).collect(),
+            "a controller is not a principal: ",
+        ),
+        (vec![0x9f], "the controllers do not decode: "),
+    ] {
+        let tree = canister_tree(vec![("controllers", bytes)]);
+        let Err(SourceError::Untrusted { reason, .. }) = canister_info_from(&tree, dex()) else {
+            panic!("bad controllers passed");
+        };
+        assert!(reason.starts_with(start), "{reason}");
+    }
 }

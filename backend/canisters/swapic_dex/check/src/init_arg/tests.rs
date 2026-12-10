@@ -26,7 +26,7 @@ fn the_test_install_matches_its_argument() {
     assert_eq!(check.default_limits, None);
     assert_eq!(
         check.lines(),
-        vec!["init argument: the installed config matches it".to_owned()]
+        vec!["init argument: the config of the install event (event 0) matches it".to_owned()]
     );
 }
 

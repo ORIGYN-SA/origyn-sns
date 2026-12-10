@@ -15,6 +15,12 @@ mod tests;
 /// The events asked for per page. The DEX cuts a page to its own page size and byte cap.
 const PAGE_LENGTH: u32 = u32::MAX;
 
+/// The longest log the tool reads unless `--max-events` says otherwise. The tool keeps the
+/// whole log in memory, a few hundred bytes per event, so a million events take about half a
+/// gigabyte and a thousand pages at the DEX's default of 1,000 events per page. A DEX past
+/// it needs a bigger `--max-events`, given on purpose.
+pub const DEFAULT_MAX_EVENTS: u64 = 1_000_000;
+
 /// A downloaded log whose tip the IC certifies and whose chain is whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedLog {
@@ -56,6 +62,11 @@ pub enum LogFailure {
         events: u64,
         log_length: u64,
     },
+    /// A log longer than the tool reads.
+    TooLong {
+        log_length: u64,
+        max_events: u64,
+    },
     /// A tip hash that is not 32 bytes.
     TipLength {
         len: usize,
@@ -90,12 +101,23 @@ impl From<LogFailure> for LogError {
 /// Downloads the events after the `known` ones (bytes already downloaded from the same DEX,
 /// or none) up to the log length of the last page, and checks the whole log: the tip hash of
 /// the last page against its certificate, then every event's parent hash from the zero
-/// parent on.
-pub async fn download<S: Source>(source: &S, known: Vec<Vec<u8>>) -> Result<CheckedLog, LogError> {
+/// parent on. A page that states a log longer than `max_events` stops the download.
+pub async fn download<S: Source>(
+    source: &S,
+    known: Vec<Vec<u8>>,
+    max_events: u64,
+) -> Result<CheckedLog, LogError> {
     let mut blocks = known;
     loop {
         let next = count(&blocks);
         let page = source.event_page(next, PAGE_LENGTH).await?;
+        if page.log_length > max_events {
+            return Err(LogFailure::TooLong {
+                log_length: page.log_length,
+                max_events,
+            }
+            .into());
+        }
         if page.start != next {
             return Err(LogFailure::PageStart {
                 asked: next,
@@ -178,6 +200,13 @@ impl fmt::Display for LogFailure {
             Self::PastEnd { events, log_length } => write!(
                 f,
                 "the DEX sent {events} events while its log has {log_length}"
+            ),
+            Self::TooLong {
+                log_length,
+                max_events,
+            } => write!(
+                f,
+                "the DEX states a log of {log_length} events, more than --max-events {max_events}, so the tool stopped reading"
             ),
             Self::TipLength { len } => write!(f, "the tip hash has {len} bytes, not 32"),
             Self::NoCertificate => f.write_str("the DEX sent no certificate with the tip hash"),

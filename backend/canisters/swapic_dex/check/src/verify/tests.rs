@@ -2,8 +2,8 @@ use candid::{Int, Nat};
 use swapic_dex_api_canister::{OpenTransferStatus, TransferOwner};
 use swapic_dex_core::events::{self, EventKind, PauseBy};
 use swapic_dex_core::replay::{ChainError, RerunFailure, StateDiff};
-use swapic_dex_core::store::{ApplyError, Changes};
-use swapic_dex_core::types::{EventId, PoolId, TokenId, TransferId};
+use swapic_dex_core::store::{ApplyError, Changes, Store};
+use swapic_dex_core::types::{BuildVersion, EventId, PoolId, TokenId, TransferId};
 
 use super::*;
 use crate::log::LogFailure;
@@ -77,12 +77,12 @@ fn a_clean_session_passes() {
         outcome.lines(),
         vec![
             format!(
-                "event log: {events} events, tip {}, certified by the IC and chained from the first event",
+                "event log: {events} events, tip {}, certified by the IC (mainnet root key, built in) and chained from the first event",
                 outcome.tip
             ),
             format!("rerun: 6 of {events} events run again, 0 divergences"),
             "invariants: none broken".to_owned(),
-            "compared with the live queries: the config, 2 tokens, the ticks of 1 pools, the balances of 5 owners, 0 open transfers: 0 differences".to_owned(),
+            "compared with the live queries, each answered by one node and not certified: the config, 2 tokens, the ticks of 1 pools, the balances of 5 owners, 0 open transfers: 0 differences".to_owned(),
             "result: ok".to_owned(),
         ]
     );
@@ -584,10 +584,10 @@ fn the_module_hash_is_checked_when_asked() {
 
     source.canisters.borrow_mut().insert(
         testkit::dex_id(),
-        CanisterInfo {
+        Some(CanisterInfo {
             module_hash: None,
             controllers: Vec::new(),
-        },
+        }),
     );
     let outcome = outcome_with(&source, &other);
     assert!(!outcome.passed());
@@ -595,6 +595,12 @@ fn the_module_hash_is_checked_when_asked() {
         "module hash: expected {}, the certified state tree has no code: FAILED",
         testkit::hash(1)
     )));
+    source
+        .canisters
+        .borrow_mut()
+        .insert(testkit::dex_id(), None);
+    let outcome = outcome_with(&source, &other);
+    assert_eq!(outcome.module_hash.unwrap().found, None);
 }
 
 #[test]
@@ -615,9 +621,9 @@ fn the_install_argument_is_checked_when_given() {
     };
     let outcome = outcome_with(&source, &options);
     assert!(outcome.passed());
-    assert!(outcome
-        .lines()
-        .contains(&"init argument: the installed config matches it".to_owned()));
+    assert!(outcome.lines().contains(
+        &"init argument: the config of the install event (event 0) matches it".to_owned()
+    ));
 
     if let Some(args) = options.expect_init.as_mut() {
         args.guardians.clear();
@@ -628,6 +634,159 @@ fn the_install_argument_is_checked_when_given() {
         "init argument: guardians: argument [], installed [{}]: FAILED",
         testkit::guardian()
     )));
+}
+
+/// The install argument of the test install.
+fn test_init_args() -> InitArgs {
+    crate::init_arg::parse(&testkit::init_text(testkit::TEST_LIMITS)).unwrap()
+}
+
+fn init_lines(source: &FakeSource, args: InitArgs) -> (bool, Vec<String>) {
+    let options = VerifyOptions {
+        expect_init: Some(args),
+        ..VerifyOptions::default()
+    };
+    let outcome = outcome_with(source, &options);
+    let lines = outcome.init.as_ref().unwrap().lines();
+    (outcome.passed(), lines)
+}
+
+#[test]
+fn the_install_argument_still_passes_after_an_upgrade() {
+    let mut dex = FakeDex::session();
+    dex.upgrade(
+        BuildVersion {
+            major: 1,
+            minor: 3,
+            patch: 0,
+        },
+        "next",
+    );
+    let source = FakeSource::new(dex);
+    assert_eq!(source.dex.borrow().live.config().version.minor, 3);
+    let (passed, lines) = init_lines(&source, test_init_args());
+    assert!(passed, "{lines:?}");
+}
+
+#[test]
+fn a_later_config_that_matches_the_argument_does_not_hide_another_install() {
+    // Installed with guardian(); governance later set the guardian the argument names.
+    let expected = user(0x47);
+    let mut dex = FakeDex::session();
+    dex.set_guardians(vec![expected]);
+    let source = FakeSource::new(dex);
+    assert_eq!(source.dex.borrow().live.config().guardians, vec![expected]);
+    let mut args = test_init_args();
+    args.guardians = vec![expected];
+    let (passed, lines) = init_lines(&source, args);
+    assert!(!passed);
+    assert_eq!(
+        lines,
+        vec![format!(
+            "init argument: guardians: argument [{expected}], installed [{}]: FAILED",
+            testkit::guardian()
+        )]
+    );
+}
+
+#[test]
+fn a_log_that_does_not_open_with_the_install_fails_the_install_argument() {
+    let mut dex = FakeDex {
+        live: swapic_dex_core::store::MemStore::default(),
+        blocks: Vec::new(),
+        tip: events::GENESIS_PARENT,
+    };
+    dex.commit(testkit::governance(), |ov, _| {
+        ov.set_config(testkit::config());
+        EventKind::LimitsSet {
+            limits: testkit::config().limits,
+        }
+    });
+    let source = FakeSource::new(dex);
+    let (passed, lines) = init_lines(&source, test_init_args());
+    assert!(!passed);
+    assert_eq!(
+        lines,
+        vec![
+            "init argument: event 0: argument the install, installed not an install event: FAILED"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_key_twice_in_a_live_listing_is_named() {
+    // The default subaccount as `None` and as 32 zero bytes: two wire rows, one account.
+    let source = FakeSource::session();
+    let doubled = std::cell::Cell::new(false);
+    source.edits.borrow_mut().balances = Some(Box::new(move |page| {
+        let row = page
+            .iter()
+            .find(|view| view.account.owner == user(2) && view.account.subaccount.is_none())
+            .cloned();
+        if let (Some(mut row), false) = (row, doubled.get()) {
+            row.account.subaccount = Some(vec![0; 32]);
+            page.push(row);
+            doubled.set(true);
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference(
+            format!("balance of {} in {}", user(2), ledger(2)),
+            "rows",
+            "1 row",
+            "2 rows"
+        )]
+    );
+}
+
+#[test]
+fn a_listing_past_its_cap_stops_and_is_named() {
+    // A DEX that answers every page with a new row would keep the tool listing forever.
+    let source = FakeSource::session();
+    let next = std::cell::Cell::new(0_u8);
+    let template = std::cell::RefCell::new(None);
+    source.edits.borrow_mut().tokens = Some(Box::new(move |page| {
+        if template.borrow().is_none() {
+            *template.borrow_mut() = page.first().cloned();
+        }
+        if next.get() < 100 {
+            let mut row: swapic_dex_api_canister::TokenView = template.borrow().clone().unwrap();
+            row.ledger = candid::Principal::from_slice(&[0x1F, next.get()]);
+            next.set(next.get() + 1);
+            *page = vec![row];
+        }
+    }));
+    let differences = differences(&source);
+    assert!(differences.contains(&difference(
+        "get_tokens listing",
+        "rows",
+        "2 rows",
+        "more than 4 rows (2 rebuilt rows plus max_page_size 2), so the listing stopped there"
+    )));
+    let lists = source
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| **call == "get_tokens")
+        .count();
+    assert_eq!(lists, 5);
+}
+
+#[test]
+fn a_log_longer_than_the_cap_fails_the_check() {
+    let source = FakeSource::session();
+    let options = VerifyOptions {
+        max_events: 3,
+        ..VerifyOptions::default()
+    };
+    let error = run(verify(&source, &options)).unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::Log(LogFailure::TooLong { max_events: 3, .. })
+    ));
+    assert_eq!(error.exit_code(), 1);
 }
 
 #[test]
@@ -683,7 +842,12 @@ fn a_failed_read_stops_the_command() {
 #[test]
 fn the_owners_are_every_principal_the_state_knows() {
     let source = open_session();
-    let log = run(crate::log::download(&source, Vec::new())).unwrap();
+    let log = run(crate::log::download(
+        &source,
+        Vec::new(),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap();
     let rebuilt = replay::rebuild(log.events.iter().cloned()).unwrap();
     let owners = owners(&rebuilt, &log.events);
     let expected: BTreeSet<Principal> = [
@@ -795,7 +959,12 @@ fn a_protocol_withdrawal_is_compared() {
     let outcome = outcome(&source);
     assert!(outcome.passed(), "{:?}", outcome.differences);
     assert_eq!(outcome.compared.transfers, 2);
-    let log = run(crate::log::download(&source, Vec::new())).unwrap();
+    let log = run(crate::log::download(
+        &source,
+        Vec::new(),
+        DEFAULT_MAX_EVENTS,
+    ))
+    .unwrap();
     let rebuilt = replay::rebuild(log.events.iter().cloned()).unwrap();
     // The recipient is an owner; the protocol is not a principal.
     assert!(owners(&rebuilt, &[]).contains(&user(5)));
