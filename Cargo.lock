@@ -4546,6 +4546,7 @@ dependencies = [
  "sns_root_canister",
  "sns_swap_canister",
  "swapic_dex_api_canister",
+ "swapic_dex_check",
  "swapic_dex_core",
  "tempfile",
  "tokio",

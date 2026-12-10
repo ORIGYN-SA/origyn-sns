@@ -57,11 +57,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Download the whole event log, check it against the tip hash the IC certifies, rebuild
-    /// the state from it, run every user operation again, and compare the rebuilt state with
-    /// every live query
+    /// Check the event log, the state it builds, and every live query
+    ///
+    /// Downloads the whole event log and checks it against the tip hash the IC certifies,
+    /// rebuilds the state from it, runs every user operation again, and compares the rebuilt
+    /// state with every live query of the DEX.
     Verify {
-        /// A file with the install argument as candid text,
+        /// A file with the install argument in candid text, such as
         /// (variant { Init = record { ... } }): the installed config must equal it
         #[arg(long, value_name = "FILE")]
         expect_init: Option<PathBuf>,
@@ -71,12 +73,21 @@ pub enum Command {
         expect_module_hash: Option<String>,
     },
 
-    /// Compare each approved token's balance on its ledger with the DEX's books. A shortfall
-    /// fails; a surplus is shown for information only
+    /// Compare each token's ledger balance with the DEX's books
+    ///
+    /// The books are every DEX balance, every pool reserve, the protocol fees and the open
+    /// withdrawals. With no transfer open, the ledger must hold exactly the books. While
+    /// transfers are open, it may hold anything from the books less the open withdrawals to
+    /// the books plus the open deposits. Less is a shortfall, which fails the check; more is a
+    /// surplus, shown for information only.
     Solvency,
 
-    /// Check that each approved ledger still runs the code and has the controllers it was
-    /// approved with, or that a person reviewed
+    /// Check each approved ledger's code and controllers
+    ///
+    /// A ledger passes when it runs the code and has the controllers it was approved with,
+    /// when SNS-W blesses its new code as an SNS ledger's, or when a person reviewed its
+    /// current code and controllers and recorded them with --ack. Any other change fails the
+    /// check: it is a reason to pause the token.
     Ledgers {
         /// The file of reviewed ledger values [default: reviewed-ledgers.json in the
         /// swapic_dex_check folder of your config directory]
@@ -183,7 +194,7 @@ impl Settings {
                 reviewed: match reviewed {
                     Some(path) => path,
                     None => {
-                        reviewed::default_path(Os::current(), var).ok_or(UsageError::NoConfigDir)?
+                        reviewed::default_path(Os::CURRENT, var).ok_or(UsageError::NoConfigDir)?
                     }
                 },
                 ack: match ack.as_deref() {

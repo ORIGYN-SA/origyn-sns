@@ -327,6 +327,20 @@ fn books_past_128_bits_fail() {
 }
 
 #[test]
+fn books_and_open_deposits_past_128_bits_fail() {
+    // The books fit, but the upper bound, with the open deposit on top, does not.
+    let mut dex = FakeDex::session();
+    let books = dex.books(TokenId(0));
+    dex.deposit(TokenId(0), account(6, None), u128::MAX - books);
+    dex.deposit_lost(TokenId(0), account(7, None), 100);
+    let error = run(solvency(&FakeSource::new(dex))).unwrap_err();
+    assert_eq!(
+        error,
+        CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(0) })
+    );
+}
+
+#[test]
 fn open_amounts_past_128_bits_fail() {
     assert_eq!(add(1, Some(2), TokenId(0)), Ok(3));
     let overflow = CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(3) });

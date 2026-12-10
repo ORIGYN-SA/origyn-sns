@@ -206,7 +206,7 @@ fn the_reviewed_file_defaults_to_the_config_directory() {
     assert_eq!(
         settings.task,
         Task::Ledgers {
-            reviewed: reviewed::default_path(Os::current(), home).unwrap(),
+            reviewed: reviewed::default_path(Os::CURRENT, home).unwrap(),
             ack: None,
         }
     );
@@ -319,20 +319,21 @@ fn a_usage_error_prints_to_stderr_with_exit_code_2() {
     );
 }
 
+/// A local port where nothing listens: no request leaves this machine.
+fn closed_port() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
 #[test]
 fn a_network_that_does_not_answer_is_an_error_with_exit_code_2() {
-    // A local port where nothing listens: no request leaves this machine.
-    let url = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
     let output = run_now(run([
         "swapic_dex_check",
         "verify",
         "--dex",
         &dex(),
         "--url",
-        &url,
+        &closed_port(),
         "--fetch-root-key",
     ]));
     assert_eq!(output.code, 2);
@@ -343,6 +344,19 @@ fn a_network_that_does_not_answer_is_an_error_with_exit_code_2() {
         "{}",
         output.stderr
     );
+
+    // Without a root key to fetch, the first read is what fails.
+    let output = run_now(run([
+        "swapic_dex_check",
+        "solvency",
+        "--dex",
+        &dex(),
+        "--url",
+        &closed_port(),
+    ]));
+    assert_eq!(output.code, 2);
+    let first_read = format!("error: the call get_event_bytes to {} failed: ", dex());
+    assert!(output.stderr.starts_with(&first_read), "{}", output.stderr);
 }
 
 #[test]

@@ -763,6 +763,7 @@ fn transfer_ids_survive_settlement() {
 #[test]
 fn a_protocol_withdrawal_is_compared() {
     let mut dex = FakeDex::session();
+    dex.withdraw(TokenId(1), account(2, None), 1_000, 10);
     dex.commit(testkit::governance(), |ov, commit| {
         let id = ov.alloc_transfer_id().unwrap();
         let start = swapic_dex_core::journal::RecordStart {
@@ -793,11 +794,85 @@ fn a_protocol_withdrawal_is_compared() {
     let source = FakeSource::new(dex);
     let outcome = outcome(&source);
     assert!(outcome.passed(), "{:?}", outcome.differences);
-    assert_eq!(outcome.compared.transfers, 1);
+    assert_eq!(outcome.compared.transfers, 2);
     let log = run(crate::log::download(&source, Vec::new())).unwrap();
     let rebuilt = replay::rebuild(log.events.iter().cloned()).unwrap();
     // The recipient is an owner; the protocol is not a principal.
     assert!(owners(&rebuilt, &[]).contains(&user(5)));
+}
+
+#[test]
+fn a_transfer_only_the_live_listing_has_is_named_once() {
+    // get_transfer knows no such transfer either: the listing's line says it all.
+    let source = open_session();
+    let listed = run(source.transfer(1)).unwrap().unwrap();
+    source.edits.borrow_mut().transfers = Some(Box::new(move |args, page| {
+        if args.owner.is_none() && args.start_after.is_none() {
+            page.push(swapic_dex_api_canister::TransferView {
+                id: 7,
+                ..listed.clone()
+            });
+        }
+    }));
+    assert_eq!(
+        differences(&source),
+        vec![difference("transfer 7", "row", "absent", "present")]
+    );
+}
+
+#[test]
+fn a_stuck_transfer_is_compared() {
+    let mut dex = FakeDex::session();
+    let id = dex.withdraw(TokenId(1), account(2, None), 1_000, 10);
+    dex.stick(id);
+    let source = FakeSource::new(dex);
+    let outcome = outcome(&source);
+    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert_eq!(outcome.compared.transfers, 1);
+    let view = run(source.transfer(id.0)).unwrap().unwrap();
+    assert!(matches!(view.status, OpenTransferStatus::Stuck { .. }));
+}
+
+#[test]
+fn every_transfer_purpose_is_compared() {
+    use swapic_dex_core::journal::{
+        Owner, Purpose, RecordStart, TransferRecord, WithdrawalAmounts,
+    };
+    let purposes = [
+        Purpose::Swap,
+        Purpose::AddLiquidity,
+        Purpose::RemoveLiquidity,
+        Purpose::CollectFees,
+        Purpose::Refund,
+    ];
+    let mut dex = FakeDex::session();
+    for purpose in purposes {
+        dex.commit(testkit::governance(), |ov, commit| {
+            let id = ov.alloc_transfer_id().unwrap();
+            let start = RecordStart {
+                purpose,
+                event: commit.event,
+                now: commit.now,
+            };
+            let amounts = WithdrawalAmounts {
+                amount: 40,
+                fee: 10,
+            };
+            let to = account(5, None);
+            let record =
+                TransferRecord::withdrawal(id, TokenId(0), to, Owner::Account(to), amounts, start)
+                    .unwrap();
+            ov.set_transfer(id, Some(record));
+            EventKind::PauseChanged {
+                by: PauseBy::Sns,
+                paused: Default::default(),
+            }
+        });
+    }
+    let source = FakeSource::new(dex);
+    let outcome = outcome(&source);
+    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert_eq!(outcome.compared.transfers, purposes.len());
 }
 
 #[test]
@@ -811,6 +886,8 @@ fn paused_tokens_are_compared() {
         },
     );
     dex.pause_token(TokenId(1), TokenPauseBy::Sns);
+    let third = dex.approve(3, swapic_dex_core::types::LedgerKind::Other);
+    dex.pause_token(third, TokenPauseBy::Guardian);
     let source = FakeSource::new(dex);
     assert!(outcome(&source).passed());
 

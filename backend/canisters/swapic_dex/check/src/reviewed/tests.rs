@@ -64,7 +64,7 @@ fn the_current_os_is_known() {
     } else {
         Os::Unix
     };
-    assert_eq!(Os::current(), expected);
+    assert_eq!(Os::CURRENT, expected);
 }
 
 #[test]

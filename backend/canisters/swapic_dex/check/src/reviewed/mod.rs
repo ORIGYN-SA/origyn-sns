@@ -74,15 +74,14 @@ pub enum Os {
 }
 
 impl Os {
-    pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else if cfg!(windows) {
-            Self::Windows
-        } else {
-            Self::Unix
-        }
-    }
+    /// The system the tool was built for.
+    pub const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Unix
+    };
 }
 
 /// The default path of the file in the user's config directory, from the environment

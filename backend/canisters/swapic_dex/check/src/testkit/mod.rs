@@ -377,11 +377,7 @@ impl FakeDex {
         let pool = PoolId(self.live.counters().next_pool_id.0);
         let ledger_a = self.live.token(a).unwrap().ledger;
         let ledger_b = self.live.token(b).unwrap().ledger;
-        let (token0, token1) = if ledger_a < ledger_b {
-            (ledger_a, ledger_b)
-        } else {
-            (ledger_b, ledger_a)
-        };
+        let (token0, token1) = (ledger_a.min(ledger_b), ledger_a.max(ledger_b));
         self.commit(user(1), |ov, commit| {
             let args = CreatePoolArgs {
                 token0,
@@ -753,19 +749,17 @@ impl Source for FakeSource {
         let limit = self.page_limit(args.limit);
         let dex = self.dex.borrow();
         let store = &dex.live;
-        let key = (
-            store.token_by_ledger(&args.pool.token0),
-            store.token_by_ledger(&args.pool.token1),
-            Fee::new(args.pool.fee),
-        );
-        let pool = match key {
-            (Some(token0), Some(token1), Ok(fee)) => store.pool_by_key(&PoolKey {
+        let key = store
+            .token_by_ledger(&args.pool.token0)
+            .zip(store.token_by_ledger(&args.pool.token1))
+            .zip(Fee::new(args.pool.fee).ok());
+        let pool = key.and_then(|((token0, token1), fee)| {
+            store.pool_by_key(&PoolKey {
                 token0,
                 token1,
                 fee,
-            }),
-            _ => None,
-        };
+            })
+        });
         let mut page: Vec<TickView> = store
             .scan_ticks()
             .into_iter()
@@ -926,9 +920,8 @@ impl TempDir {
             "swapic_dex_check_test_{}_{name}",
             std::process::id()
         ));
-        if path.exists() {
-            std::fs::remove_dir_all(&path).unwrap();
-        }
+        // A folder left by an earlier run with the same process id goes first.
+        let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Self { path }
     }

@@ -189,3 +189,138 @@ async fn a_certificate_that_does_not_decode_is_refused() {
         ));
     }
 }
+
+/// The canister and method of a failed call.
+fn failed_call(error: Option<SourceError>) -> (Principal, String) {
+    match error {
+        Some(SourceError::Call {
+            canister, method, ..
+        }) => (canister, method),
+        other => panic!("not a failed call: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn every_read_names_its_canister_and_method_when_it_fails() {
+    let source = AgentSource::connect(&network(&closed_port(), false), dex())
+        .await
+        .unwrap();
+    let ledger = Principal::from_slice(&[0x1E, 1]);
+    let ticks = GetTicksArgs {
+        pool: swapic_dex_api_canister::PoolKey {
+            token0: ledger,
+            token1: dex(),
+            fee: 3_000,
+        },
+        start_after: None,
+        limit: None,
+    };
+    let balances = GetBalancesArgs {
+        owner: dex(),
+        start_after: None,
+        limit: None,
+    };
+    let transfers = GetTransfersArgs {
+        owner: None,
+        start_after: None,
+        limit: None,
+    };
+    let account = Account {
+        owner: dex(),
+        subaccount: None,
+    };
+    let calls = [
+        (
+            source.event_page(0, 10).await.err(),
+            dex(),
+            "get_event_bytes",
+        ),
+        (source.ticks(ticks).await.err(), dex(), "get_ticks"),
+        (source.balances(balances).await.err(), dex(), "get_balances"),
+        (source.transfer(1).await.err(), dex(), "get_transfer"),
+        (
+            source.transfers(transfers).await.err(),
+            dex(),
+            "get_transfers",
+        ),
+        (
+            source.ledger_balance(ledger, account).await.err(),
+            ledger,
+            "icrc1_balance_of",
+        ),
+        (
+            source.sns_ledgers().await.err(),
+            SNS_W,
+            "list_deployed_snses",
+        ),
+        (
+            source.sns_wasm_type(Hash256([7; 32])).await.err(),
+            SNS_W,
+            "get_wasm",
+        ),
+    ];
+    for (error, canister, method) in calls {
+        assert_eq!(failed_call(error), (canister, method.to_owned()));
+    }
+}
+
+/// SNS-W's replies with every field its interface declares.
+#[derive(CandidType)]
+struct FullDeployedSns {
+    root_canister_id: Option<Principal>,
+    governance_canister_id: Option<Principal>,
+    index_canister_id: Option<Principal>,
+    swap_canister_id: Option<Principal>,
+    ledger_canister_id: Option<Principal>,
+}
+
+#[derive(CandidType)]
+struct FullDeployedSnses {
+    instances: Vec<FullDeployedSns>,
+}
+
+#[derive(CandidType)]
+struct FullSnsWasm {
+    wasm: Vec<u8>,
+    proposal_id: Option<u64>,
+    canister_type: i32,
+}
+
+#[derive(CandidType)]
+struct FullGetWasmReply {
+    wasm: Option<FullSnsWasm>,
+}
+
+#[test]
+fn sns_w_replies_decode_and_skip_the_fields_the_tool_does_not_use() {
+    let ledger = Principal::from_slice(&[0x1E, 1]);
+    let sns = |ledger_canister_id| FullDeployedSns {
+        root_canister_id: Some(dex()),
+        governance_canister_id: Some(dex()),
+        index_canister_id: None,
+        swap_canister_id: None,
+        ledger_canister_id,
+    };
+    let reply = FullDeployedSnses {
+        instances: vec![sns(Some(ledger)), sns(None)],
+    };
+    let reply: DeployedSnses = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    let ledgers: Vec<Option<Principal>> = reply
+        .instances
+        .into_iter()
+        .map(|sns| sns.ledger_canister_id)
+        .collect();
+    assert_eq!(ledgers, vec![Some(ledger), None]);
+
+    let wasm = FullSnsWasm {
+        wasm: b"\0asm".to_vec(),
+        proposal_id: Some(7),
+        canister_type: 3,
+    };
+    let reply = FullGetWasmReply { wasm: Some(wasm) };
+    let reply: GetWasmReply = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    assert_eq!(reply.wasm.map(|wasm| wasm.canister_type), Some(3));
+    let reply = FullGetWasmReply { wasm: None };
+    let reply: GetWasmReply = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    assert!(reply.wasm.is_none());
+}
