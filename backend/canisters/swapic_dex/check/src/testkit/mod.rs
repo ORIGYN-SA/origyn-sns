@@ -45,6 +45,7 @@ use swapic_dex_core::types::{
 
 use crate::agent::SNS_W;
 use crate::hash::Hash256;
+use crate::pins::{CodeCheck, Pins};
 use crate::source::{CanisterInfo, DeployedSns, RootKey, SnsVersion, Source, SourceError};
 
 /// The time of the first event, in nanoseconds.
@@ -94,6 +95,18 @@ pub fn hash(byte: u8) -> Hash256 {
 /// The module hash the fake DEX runs.
 pub fn dex_hash() -> Hash256 {
     hash(0xDE)
+}
+
+/// The pins of a run with neither `--expect-module-hash` nor `--expect-tip`, on a DEX that
+/// runs `dex_hash()`.
+pub fn pins() -> Pins {
+    Pins {
+        code: CodeCheck {
+            found: Some(dex_hash()),
+            expected: None,
+        },
+        tip: None,
+    }
 }
 
 /// The test install: one fee tier, small pages so every listing takes several.
@@ -1131,7 +1144,7 @@ impl Source for FakeSource {
     /// that version first, then at most `limit` steps.
     async fn upgrade_steps(
         &self,
-        governance: Option<Principal>,
+        governance: Principal,
         starting_at: Option<SnsVersion>,
         limit: u32,
     ) -> Result<Vec<SnsVersion>, SourceError> {
@@ -1141,7 +1154,7 @@ impl Source for FakeSource {
         }
         let paths = self.upgrade_paths.borrow();
         let path: &[SnsVersion] = paths
-            .get(&governance)
+            .get(&Some(governance))
             .or_else(|| paths.get(&None))
             .map_or(&[], Vec::as_slice);
         let limit = usize::try_from(limit).unwrap();

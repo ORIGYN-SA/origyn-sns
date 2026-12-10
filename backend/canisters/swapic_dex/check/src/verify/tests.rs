@@ -6,8 +6,9 @@ use swapic_dex_core::store::{ApplyError, Changes, Store};
 use swapic_dex_core::types::{BuildVersion, EventId, PoolId, PositionId, TokenId, TransferId};
 
 use super::*;
+use crate::hash::Hash256;
 use crate::log::LogFailure;
-use crate::source::{CanisterInfo, SourceError};
+use crate::source::SourceError;
 use crate::testkit::{self, account, ledger, user, FakeDex, FakeSource};
 
 fn run<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -18,7 +19,7 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn outcome_with(source: &FakeSource, options: &VerifyOptions) -> VerifyOutcome {
-    run(verify(source, options)).unwrap()
+    run(verify(source, options, &testkit::pins())).unwrap()
 }
 
 fn outcome(source: &FakeSource) -> VerifyOutcome {
@@ -56,8 +57,8 @@ fn a_clean_session_passes() {
     let outcome = outcome(&source);
     let events = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
     assert!(outcome.passed());
-    assert_eq!(outcome.events, events);
-    assert_eq!(outcome.tip, Hash256(source.dex.borrow().tip));
+    assert_eq!(outcome.log.events, events);
+    assert_eq!(outcome.log.tip, Hash256(source.dex.borrow().tip));
     assert_eq!(outcome.rerun.events, usize::try_from(events).unwrap());
     // The deposits, the pool and the position run again.
     assert_eq!(outcome.rerun.rerun, 6);
@@ -80,7 +81,15 @@ fn a_clean_session_passes() {
         vec![
             format!(
                 "event log: {events} events, tip {}, certified by the IC (mainnet root key, built in) and chained from the first event",
-                outcome.tip
+                outcome.log.tip
+            ),
+            format!(
+                "module hash: {}; the code was not checked against an expected hash (--expect-module-hash)",
+                testkit::dex_hash()
+            ),
+            format!(
+                "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {events}:{}",
+                outcome.log.tip
             ),
             format!("rerun: 6 of {events} events run again, 0 divergences"),
             "invariants: none broken".to_owned(),
@@ -114,7 +123,7 @@ fn a_changed_block_fails_the_log() {
             }
         }
     }));
-    let error = run(verify(&source, &VerifyOptions::default())).unwrap_err();
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
     assert_eq!(
         error,
         CommandError::Log(LogFailure::Chain(ChainError::BrokenLink { index: 5 }))
@@ -126,7 +135,7 @@ fn a_changed_block_fails_the_log() {
 fn certified_data_other_than_the_tip_fails_the_log() {
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(vec![0; 32]);
-    let error = run(verify(&source, &VerifyOptions::default())).unwrap_err();
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
     assert!(matches!(
         error,
         CommandError::Log(LogFailure::NotCertified { .. })
@@ -293,6 +302,7 @@ fn a_tick_field_that_differs_is_named() {
 fn a_pool_whose_token_has_no_row_is_named() {
     let mut dex = FakeDex::session();
     let pool = dex.live.pool(PoolId(0)).unwrap();
+    let position = dex.live.position(PositionId(0)).unwrap();
     dex.commit(testkit::governance(), |ov, _| {
         let token = ov.alloc_token_id().unwrap();
         let id = ov.alloc_pool_id().unwrap();
@@ -306,21 +316,87 @@ fn a_pool_whose_token_has_no_row_is_named() {
                 ..pool
             },
         );
+        let in_it = ov.alloc_position_id().unwrap();
+        ov.set_position(
+            in_it,
+            Some(swapic_dex_core::types::PositionState {
+                pool: id,
+                liquidity: 0,
+                ..position
+            }),
+        );
         EventKind::PauseChanged {
             by: PauseBy::Sns,
             paused: Default::default(),
         }
     });
     let source = FakeSource::new(dex);
+    let outcome = outcome(&source);
+    assert!(!outcome.passed());
     assert_eq!(
-        differences(&source),
-        vec![difference(
-            "pool 1",
-            "tokens",
-            "token ids 0 and 2, one without a row",
-            "not asked"
-        )]
+        outcome.differences,
+        vec![
+            difference(
+                "pool 1",
+                "tokens",
+                "token ids 0 and 2, one without a row",
+                "not asked"
+            ),
+            difference(
+                "position 1",
+                "fields",
+                "could not compute its pool's key: a token of pool 1 has no row",
+                "not compared"
+            ),
+        ]
     );
+    // Neither the pool nor its position counts as compared.
+    assert_eq!(outcome.compared.pools, 1);
+    assert_eq!(outcome.compared.ticks, 2);
+    assert_eq!(outcome.compared.positions, 1);
+}
+
+#[test]
+fn a_position_whose_fields_cannot_be_computed_is_named() {
+    let mut dex = FakeDex::session();
+    let position = dex.live.position(PositionId(0)).unwrap();
+    dex.commit(testkit::governance(), |ov, _| {
+        let id = ov.alloc_position_id().unwrap();
+        ov.set_position(
+            id,
+            Some(swapic_dex_core::types::PositionState {
+                tick_lower: -900_000,
+                liquidity: 0,
+                ..position
+            }),
+        );
+        EventKind::PauseChanged {
+            by: PauseBy::Sns,
+            paused: Default::default(),
+        }
+    });
+    let source = FakeSource::new(dex);
+    let outcome = outcome(&source);
+    assert!(!outcome.passed());
+    let [difference] = outcome.differences.as_slice() else {
+        panic!("not one difference: {:?}", outcome.differences);
+    };
+    assert_eq!(
+        (difference.object.as_str(), difference.field.as_str()),
+        ("position 1", "fields")
+    );
+    assert!(
+        difference
+            .rebuilt
+            .starts_with("could not compute its amounts: tick -900000: "),
+        "{}",
+        difference.rebuilt
+    );
+    assert_eq!(difference.live, "not compared");
+    assert_eq!(outcome.compared.positions, 1);
+    assert!(outcome
+        .lines()
+        .contains(&format!("difference: {difference}")));
 }
 
 /// The key of the session's pool, as text.
@@ -757,7 +833,7 @@ fn events_that_do_not_apply_fail_the_rebuild() {
     dex.blocks.push(bytes);
     let event_id = EventId(u64::try_from(dex.blocks.len() - 1).unwrap());
     let source = FakeSource::new(dex);
-    let error = run(verify(&source, &VerifyOptions::default())).unwrap_err();
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
     assert_eq!(
         error,
         CommandError::Replay(replay::ReplayError::Apply {
@@ -768,59 +844,94 @@ fn events_that_do_not_apply_fail_the_rebuild() {
     assert_eq!(error.exit_code(), 1);
 }
 
-#[test]
-fn the_module_hash_is_checked_when_asked() {
-    let source = FakeSource::session();
-    let expected = VerifyOptions {
-        expect_module_hash: Some(testkit::dex_hash()),
-        ..VerifyOptions::default()
-    };
-    let outcome = outcome_with(&source, &expected);
-    assert!(outcome.passed());
-    assert!(outcome.lines().contains(&format!(
-        "module hash: {}, as expected",
-        testkit::dex_hash()
-    )));
-
-    let other = VerifyOptions {
-        expect_module_hash: Some(testkit::hash(1)),
-        ..VerifyOptions::default()
-    };
-    let outcome = outcome_with(&source, &other);
-    assert!(!outcome.passed());
-    assert!(outcome.lines().contains(&format!(
-        "module hash: expected {}, the certified state tree has {}: FAILED",
-        testkit::hash(1),
-        testkit::dex_hash()
-    )));
-
-    source.canisters.borrow_mut().insert(
-        testkit::dex_id(),
-        Some(CanisterInfo {
-            module_hash: None,
-            controllers: Vec::new(),
-        }),
-    );
-    let outcome = outcome_with(&source, &other);
-    assert!(!outcome.passed());
-    assert!(outcome.lines().contains(&format!(
-        "module hash: expected {}, the certified state tree has no code: FAILED",
-        testkit::hash(1)
-    )));
-    source
-        .canisters
-        .borrow_mut()
-        .insert(testkit::dex_id(), None);
-    let outcome = outcome_with(&source, &other);
-    assert_eq!(outcome.module_hash.unwrap().found, None);
+/// The pins of a run that expects `module_hash` from a DEX that runs `dex_hash()`.
+fn expecting(module_hash: Hash256) -> crate::pins::Pins {
+    crate::pins::Pins {
+        code: crate::pins::CodeCheck {
+            found: Some(testkit::dex_hash()),
+            expected: Some(module_hash),
+        },
+        tip: None,
+    }
 }
 
 #[test]
-fn the_module_hash_is_not_read_unless_asked() {
+fn the_module_hash_of_the_run_is_checked_and_named() {
     let source = FakeSource::session();
-    let outcome = outcome(&source);
-    assert_eq!(outcome.module_hash, None);
+    let options = VerifyOptions::default();
+    let outcome = run(verify(&source, &options, &expecting(testkit::dex_hash()))).unwrap();
+    assert!(outcome.passed());
+    assert_eq!(
+        outcome.lines()[1],
+        format!("module hash: {}, as expected", testkit::dex_hash())
+    );
+    // The run read the module hash before the command: verify reads no state tree.
     assert!(!source.called("read_state"));
+
+    let outcome = run(verify(&source, &options, &expecting(testkit::hash(1)))).unwrap();
+    assert!(!outcome.passed());
+    assert!(outcome.differences.is_empty());
+    assert_eq!(
+        outcome.lines()[1],
+        format!(
+            "module hash: expected {}, the certified state tree has {}: FAILED",
+            testkit::hash(1),
+            testkit::dex_hash()
+        )
+    );
+    assert_eq!(outcome.lines().last().unwrap(), "result: FAILED");
+}
+
+#[test]
+fn a_pinned_history_that_was_rewritten_fails() {
+    let earlier = FakeDex::session();
+    let pin = crate::pins::TipPin {
+        events: u64::try_from(earlier.blocks.len()).unwrap(),
+        tip: Hash256(earlier.tip),
+    };
+    let pins = crate::pins::Pins {
+        tip: Some(pin),
+        ..testkit::pins()
+    };
+    // Another history from the same install, longer than the pinned one: its first deposit
+    // is one unit more. Every check of its own passes; only the pin tells the two apart.
+    let mut dex = FakeDex::installed();
+    let a = dex.approve(1, swapic_dex_core::types::LedgerKind::Dfinity);
+    let b = dex.approve(2, swapic_dex_core::types::LedgerKind::Other);
+    dex.deposit(a, account(1, None), 1_000_001);
+    while dex.blocks.len() <= earlier.blocks.len() {
+        dex.deposit(b, account(1, None), 1_000);
+    }
+    let source = FakeSource::new(dex);
+    let options = VerifyOptions::default();
+    let outcome = run(verify(&source, &options, &pins)).unwrap();
+    assert!(outcome.differences.is_empty(), "{:?}", outcome.differences);
+    assert!(!outcome.passed());
+    let line = &outcome.lines()[2];
+    assert!(
+        line.starts_with(&format!(
+            "history: the first {} events chain to ",
+            pin.events
+        )),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(": the history was rewritten: FAILED"),
+        "{line}"
+    );
+
+    // The real history, grown since, passes the same pin.
+    let mut grown = earlier;
+    grown.deposit(TokenId(0), account(3, None), 5);
+    let outcome = run(verify(&FakeSource::new(grown), &options, &pins)).unwrap();
+    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert_eq!(
+        outcome.lines()[2],
+        format!(
+            "history: the first {} events chain to {}, as in the earlier run: the log only grew since",
+            pin.events, pin.tip
+        )
+    );
 }
 
 #[test]
@@ -993,7 +1104,7 @@ fn a_log_longer_than_the_cap_fails_the_check() {
         max_events: 3,
         ..VerifyOptions::default()
     };
-    let error = run(verify(&source, &options)).unwrap_err();
+    let error = run(verify(&source, &options, &testkit::pins())).unwrap_err();
     assert!(matches!(
         error,
         CommandError::Log(LogFailure::TooLong { max_events: 3, .. })
@@ -1008,14 +1119,14 @@ fn a_log_that_grows_once_is_read_again() {
     source.grow.set(1);
     let outcome = outcome(&source);
     assert!(outcome.passed(), "{:?}", outcome.differences);
-    assert_eq!(outcome.events, events + 1);
+    assert_eq!(outcome.log.events, events + 1);
 }
 
 #[test]
 fn a_log_that_keeps_growing_gives_up() {
     let source = FakeSource::session();
     source.grow.set(3);
-    let error = run(verify(&source, &VerifyOptions::default())).unwrap_err();
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
     assert_eq!(error, CommandError::KeptChanging { attempts: 3 });
     assert_eq!(error.exit_code(), 2);
 }
@@ -1032,23 +1143,13 @@ fn a_failed_read_stops_the_command() {
     ] {
         let source = open_session();
         source.failing.set(Some(method));
-        let error = run(verify(&source, &VerifyOptions::default())).unwrap_err();
+        let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
         assert!(
             matches!(&error, CommandError::Source(SourceError::Call { method: failed, .. }) if failed == method),
             "{method}: {error:?}"
         );
         assert_eq!(error.exit_code(), 2);
     }
-    let source = FakeSource::session();
-    source.failing.set(Some("read_state"));
-    let options = VerifyOptions {
-        expect_module_hash: Some(testkit::dex_hash()),
-        ..VerifyOptions::default()
-    };
-    assert!(matches!(
-        run(verify(&source, &options)),
-        Err(CommandError::Source(_))
-    ));
 }
 
 #[test]

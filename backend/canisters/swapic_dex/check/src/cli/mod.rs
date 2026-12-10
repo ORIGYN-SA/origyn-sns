@@ -14,6 +14,7 @@ use crate::hash::{Hash256, HashError};
 use crate::init_arg::{self, InitArgError};
 use crate::ledgers::{self, Ack};
 use crate::log::DEFAULT_MAX_EVENTS;
+use crate::pins::{self, CodeCheck, Pins, TipPin, TipPinError};
 use crate::reviewed::{self, Os, ReviewedError};
 use crate::solvency;
 use crate::source::{RootKey, Source};
@@ -28,6 +29,11 @@ const LONG_ABOUT: &str = "Checks a live Swapic DEX against its own certified eve
 
 It reads mainnet by default, through https://icp-api.io, and checks every answer with the
 IC's signature and mainnet's root key.
+
+The DEX certifies its own log, so a log that checks out proves only that the code running
+now stands behind it. Every command prints the DEX's module hash and its event log's tip:
+--expect-module-hash ties a run to known code, and --expect-tip with an earlier run's tip
+proves the log only grew since.
 
 Exit status: 0 when every check passes; 1 when a check fails, an answer whose certificate or
 signature does not verify included; 2 for a usage error or a network that does not answer.";
@@ -44,9 +50,19 @@ pub struct Cli {
     pub url: String,
 
     /// Ask the network for its root key instead of using mainnet's. Only for a local test
-    /// network on this machine: refused for any host but localhost, 127.0.0.0/8 and ::1
+    /// network on this machine, named by a loopback address (127.0.0.0/8 or ::1, not
+    /// localhost), and read with no proxy
     #[arg(long, global = true)]
     pub fetch_root_key: bool,
+
+    /// The module hash the DEX must run, as 64 hex digits
+    #[arg(long, global = true, value_name = "HEX")]
+    pub expect_module_hash: Option<String>,
+
+    /// The events and the tip of an earlier run's "event log" line: the log must start with
+    /// exactly those events, which proves it only grew since
+    #[arg(long, global = true, value_name = "N:HASH")]
+    pub expect_tip: Option<String>,
 
     /// The longest event log the tool reads. The whole log is kept in memory, a few hundred
     /// bytes per event; a DEX that states a longer log fails the check
@@ -73,10 +89,6 @@ pub enum Command {
         /// (variant { Init = record { ... } }): the installed config must equal it
         #[arg(long, value_name = "FILE")]
         expect_init: Option<PathBuf>,
-
-        /// The module hash the DEX must run, as 64 hex digits
-        #[arg(long, value_name = "HEX")]
-        expect_module_hash: Option<String>,
     },
 
     /// Compare each token's ledger balance with the DEX's books
@@ -91,10 +103,10 @@ pub enum Command {
     /// Check each approved ledger's code and controllers
     ///
     /// A ledger passes when it runs exactly the code and has exactly the controllers it was
-    /// approved with; when only its code changed, to a ledger wasm on SNS-W's upgrade path for
-    /// its SNS; or when a person reviewed exactly its current code and controllers and
-    /// recorded them with --ack. Anything else fails the check: it is a reason to pause the
-    /// token.
+    /// approved with; when only its code changed, to a ledger wasm that comes after the
+    /// approved one on SNS-W's upgrade path for its SNS; or when a person reviewed exactly its
+    /// current code and controllers and recorded them with --ack. Anything else fails the
+    /// check: it is a reason to pause the token.
     Ledgers {
         /// The file of reviewed ledger values [default: reviewed-ledgers.json in the
         /// swapic_dex_check folder of your config directory]
@@ -120,6 +132,17 @@ pub enum Task {
     Ledgers { reviewed: PathBuf, ack: Option<Ack> },
 }
 
+impl Task {
+    /// The command's name, as the JSON result gives it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Verify(_) => "verify",
+            Self::Solvency => "solvency",
+            Self::Ledgers { .. } => "ledgers",
+        }
+    }
+}
+
 /// Everything a run needs, read from the arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -127,6 +150,10 @@ pub struct Settings {
     pub dex: Principal,
     pub json: bool,
     pub max_events: u64,
+    /// `--expect-module-hash`.
+    pub expect_module_hash: Option<Hash256>,
+    /// `--expect-tip`.
+    pub expect_tip: Option<TipPin>,
     pub task: Task,
 }
 
@@ -147,6 +174,7 @@ pub enum UsageError {
         message: String,
     },
     InitArg(InitArgError),
+    Tip(TipPinError),
     Network(NetworkError),
     /// No `--reviewed` file, and no config directory to put it in.
     NoConfigDir,
@@ -162,6 +190,7 @@ impl fmt::Display for UsageError {
                 write!(f, "cannot read {}: {message}", path.display())
             }
             Self::InitArg(error) => write!(f, "--expect-init: {error}"),
+            Self::Tip(error) => write!(f, "--expect-tip: {error}"),
             Self::Network(error) => error.fmt(f),
             Self::NoConfigDir => f.write_str(
                 "no config directory is known (HOME is not set): name the file with --reviewed <FILE>",
@@ -204,15 +233,17 @@ impl Settings {
         };
         network.check().map_err(UsageError::Network)?;
         let dex = principal("--dex", &cli.dex.ok_or(UsageError::MissingDex)?)?;
+        let expect_module_hash = cli
+            .expect_module_hash
+            .map(|text| hash("--expect-module-hash", &text))
+            .transpose()?;
+        let expect_tip = cli
+            .expect_tip
+            .map(|text| text.parse().map_err(UsageError::Tip))
+            .transpose()?;
         let task = match cli.command {
-            Command::Verify {
-                expect_init,
-                expect_module_hash,
-            } => Task::Verify(VerifyOptions {
+            Command::Verify { expect_init } => Task::Verify(VerifyOptions {
                 expect_init: expect_init.map(|path| read_init(&path)).transpose()?,
-                expect_module_hash: expect_module_hash
-                    .map(|text| hash("--expect-module-hash", &text))
-                    .transpose()?,
                 max_events: cli.max_events,
             }),
             Command::Solvency => Task::Solvency,
@@ -242,6 +273,8 @@ impl Settings {
             dex,
             json: cli.json,
             max_events: cli.max_events,
+            expect_module_hash,
+            expect_tip,
             task,
         })
     }
@@ -270,34 +303,61 @@ struct JsonResult<'a, T> {
     result: &'a T,
 }
 
+/// What a result names once the tool has connected, besides its own lines: the root key that
+/// checks the answers, and the DEX's module hash once it was read.
+#[derive(Clone, Copy, Serialize)]
+struct Checked<'a> {
+    root_key: &'a RootKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module_hash: Option<&'a CodeCheck>,
+}
+
+impl Checked<'_> {
+    fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("answers are checked as {}", self.root_key)];
+        lines.extend(self.module_hash.map(CodeCheck::line));
+        lines
+    }
+}
+
 /// A check that failed before it could give its whole result.
 #[derive(Serialize)]
 struct JsonFailure<'a> {
     command: &'static str,
     passed: bool,
     failure: &'a str,
-    root_key: &'a RootKey,
+    #[serde(flatten)]
+    checked: Checked<'a>,
 }
 
 #[derive(Serialize)]
 struct JsonError<'a> {
     error: &'a str,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    checked: Option<Checked<'a>>,
 }
 
 impl Output {
-    fn error(json: bool, code: u8, message: &str) -> Self {
+    /// A usage or read error: `checked` once the tool has connected.
+    fn error(json: bool, code: u8, message: &str, checked: Option<Checked<'_>>) -> Self {
         let stdout = if json {
+            let error = JsonError {
+                error: message,
+                checked,
+            };
             format!(
                 "{}\n",
-                serde_json::to_string_pretty(&JsonError { error: message }).unwrap_or_default()
+                serde_json::to_string_pretty(&error).unwrap_or_default()
             )
         } else {
             String::new()
         };
+        let mut stderr = vec![format!("error: {message}")];
+        stderr.extend(checked.iter().flat_map(Checked::lines));
         Self {
             code,
             stdout,
-            stderr: format!("error: {message}\n"),
+            stderr: format!("{}\n", stderr.join("\n")),
         }
     }
 
@@ -326,23 +386,21 @@ impl Output {
     }
 
     /// A check that failed before it could give its whole result: printed as a result,
-    /// with the reason and the root key.
-    fn failure(json: bool, command: &'static str, root_key: &RootKey, failure: &str) -> Self {
+    /// with the reason, the root key and the module hash once it was read.
+    fn failure(json: bool, command: &'static str, checked: Checked<'_>, failure: &str) -> Self {
         let stdout = if json {
             let result = JsonFailure {
                 command,
                 passed: false,
                 failure,
-                root_key,
+                checked,
             };
             serde_json::to_string_pretty(&result).unwrap_or_default()
         } else {
-            [
-                format!("FAILED: {failure}"),
-                format!("answers are checked as {root_key}"),
-                "result: FAILED".to_owned(),
-            ]
-            .join("\n")
+            let mut lines = vec![format!("FAILED: {failure}")];
+            lines.extend(checked.lines());
+            lines.push("result: FAILED".to_owned());
+            lines.join("\n")
         };
         Self {
             code: EXIT_FAILED,
@@ -384,11 +442,11 @@ where
     let json = cli.json;
     let settings = match Settings::from_cli(cli, |name| std::env::var_os(name)) {
         Ok(settings) => settings,
-        Err(error) => return Output::error(json, EXIT_ERROR, &error.to_string()),
+        Err(error) => return Output::error(json, EXIT_ERROR, &error.to_string(), None),
     };
     match AgentSource::connect(&settings.network, settings.dex).await {
         Ok(source) => execute(&source, settings).await,
-        Err(error) => Output::error(json, EXIT_ERROR, &error.to_string()),
+        Err(error) => Output::error(json, EXIT_ERROR, &error.to_string(), None),
     }
 }
 
@@ -399,71 +457,102 @@ pub fn run_blocking(args: impl IntoIterator<Item = OsString>) -> Output {
         .build()
     {
         Ok(runtime) => runtime.block_on(run(args)),
-        Err(error) => Output::error(false, EXIT_ERROR, &format!("cannot start: {error}")),
+        Err(error) => Output::error(false, EXIT_ERROR, &format!("cannot start: {error}"), None),
     }
 }
 
-/// Runs the task of `settings` on `source`.
+/// Runs the task of `settings` on `source`: reads the DEX's module hash first, with one
+/// certified read of the state tree, then runs the command.
 pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
     let json = settings.json;
+    let command = settings.task.name();
+    let root_key = source.root_key();
+    let code = match pins::read_code(source, settings.expect_module_hash).await {
+        Ok(code) => code,
+        Err(error) => {
+            let checked = Checked {
+                root_key: &root_key,
+                module_hash: None,
+            };
+            return stopped(json, command, checked, &CommandError::Source(error));
+        }
+    };
+    let checked = Checked {
+        root_key: &root_key,
+        module_hash: Some(&code),
+    };
+    let pins = Pins {
+        code: code.clone(),
+        tip: settings.expect_tip,
+    };
     match settings.task {
-        Task::Verify(options) => match verify::verify(source, &options).await {
+        Task::Verify(options) => match verify::verify(source, &options, &pins).await {
             Ok(outcome) => {
-                Output::outcome(json, "verify", outcome.passed(), outcome.lines(), &outcome)
+                Output::outcome(json, command, outcome.passed(), outcome.lines(), &outcome)
             }
-            Err(error) => command_error(source, json, "verify", &error),
+            Err(error) => stopped(json, command, checked, &error),
         },
-        Task::Solvency => match solvency::solvency(source, settings.max_events).await {
-            Ok(outcome) => Output::outcome(
-                json,
-                "solvency",
-                outcome.passed(),
-                outcome.lines(),
-                &outcome,
-            ),
-            Err(error) => command_error(source, json, "solvency", &error),
+        Task::Solvency => match solvency::solvency(source, settings.max_events, &pins).await {
+            Ok(outcome) => {
+                Output::outcome(json, command, outcome.passed(), outcome.lines(), &outcome)
+            }
+            Err(error) => stopped(json, command, checked, &error),
         },
         Task::Ledgers { reviewed, ack } => {
-            run_ledgers(source, json, &reviewed, ack, settings.max_events).await
+            let run = LedgersRun {
+                path: &reviewed,
+                ack,
+                max_events: settings.max_events,
+                pins: &pins,
+            };
+            run_ledgers(source, json, checked, run).await
         }
     }
 }
 
-/// A failed check (exit 1) prints as a result; a read or usage error (exit 2) as an error.
-fn command_error<S: Source>(
-    source: &S,
+/// A command that stopped before its result: a failed check (exit 1) prints as a result,
+/// a read or usage error (exit 2) as an error. Both name what `checked` holds.
+fn stopped(
     json: bool,
     command: &'static str,
+    checked: Checked<'_>,
     error: &CommandError,
 ) -> Output {
     match error.exit_code() {
-        EXIT_FAILED => Output::failure(json, command, &source.root_key(), &error.to_string()),
-        code => Output::error(json, code, &error.to_string()),
+        EXIT_FAILED => Output::failure(json, command, checked, &error.to_string()),
+        code => Output::error(json, code, &error.to_string(), Some(checked)),
     }
 }
 
-fn reviewed_error(json: bool, error: &ReviewedError) -> Output {
-    Output::error(json, EXIT_ERROR, &error.to_string())
+/// What `ledgers` runs with.
+struct LedgersRun<'a> {
+    /// The file of reviewed ledger values.
+    path: &'a Path,
+    ack: Option<Ack>,
+    max_events: u64,
+    pins: &'a Pins,
 }
 
 async fn run_ledgers<S: Source>(
     source: &S,
     json: bool,
-    path: &Path,
-    ack: Option<Ack>,
-    max_events: u64,
+    checked: Checked<'_>,
+    run: LedgersRun<'_>,
 ) -> Output {
-    let mut reviewed = match reviewed::load(path) {
+    let reviewed_error =
+        |error: &ReviewedError| Output::error(json, EXIT_ERROR, &error.to_string(), Some(checked));
+    let mut reviewed = match reviewed::load(run.path) {
         Ok(reviewed) => reviewed,
-        Err(error) => return reviewed_error(json, &error),
+        Err(error) => return reviewed_error(&error),
     };
-    let outcome = match ledgers::ledgers(source, &mut reviewed, ack, max_events).await {
-        Ok(outcome) => outcome,
-        Err(error) => return command_error(source, json, "ledgers", &error),
-    };
+    let outcome =
+        match ledgers::ledgers(source, &mut reviewed, run.ack, run.max_events, run.pins).await {
+            Ok(outcome) => outcome,
+            Err(error) => return stopped(json, "ledgers", checked, &error),
+        };
     if outcome.acked.is_some() {
-        if let Err(error) = reviewed::save(path, &reviewed) {
-            return reviewed_error(json, &error);
+        if let Err(error) = reviewed::save(run.path, &reviewed) {
+            return reviewed_error(&error);
         }
     }
     Output::outcome(json, "ledgers", outcome.passed(), outcome.lines(), &outcome)

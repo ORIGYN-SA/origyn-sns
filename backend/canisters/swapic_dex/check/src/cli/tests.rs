@@ -50,6 +50,8 @@ fn verify_reads_mainnet_by_default() {
             dex: testkit::dex_id(),
             json: false,
             max_events: DEFAULT_MAX_EVENTS,
+            expect_module_hash: None,
+            expect_tip: None,
             task: Task::Verify(VerifyOptions::default()),
         }
     );
@@ -86,7 +88,7 @@ fn global_options_go_before_or_after_the_command() {
         "--dex",
         &dex(),
         "--url",
-        "http://localhost:4943",
+        "http://127.0.0.1:4943",
         "--fetch-root-key",
         "--json",
         "solvency",
@@ -97,7 +99,7 @@ fn global_options_go_before_or_after_the_command() {
         "--dex",
         &dex(),
         "--url",
-        "http://localhost:4943",
+        "http://127.0.0.1:4943",
         "--fetch-root-key",
         "--json",
     ])
@@ -108,7 +110,7 @@ fn global_options_go_before_or_after_the_command() {
     assert_eq!(
         before.network,
         Network {
-            url: "http://localhost:4943".to_owned(),
+            url: "http://127.0.0.1:4943".to_owned(),
             fetch_root_key: true
         }
     );
@@ -143,7 +145,11 @@ fn a_root_key_fetch_from_another_machine_is_refused() {
     assert!(error
         .to_string()
         .starts_with("--fetch-root-key is refused for icp-api.io: "));
-    for url in ["https://ic0.app", "http://192.168.1.10:4943"] {
+    for url in [
+        "https://ic0.app",
+        "http://192.168.1.10:4943",
+        "http://localhost:4943",
+    ] {
         let error =
             settings(&["verify", "--dex", &dex(), "--url", url, "--fetch-root-key"]).unwrap_err();
         assert!(matches!(
@@ -172,16 +178,14 @@ fn a_root_key_fetch_from_another_machine_is_refused() {
 }
 
 #[test]
-fn the_expected_module_hash_is_read() {
+fn the_expected_module_hash_is_read_for_every_command() {
     let text = hash(0xAB).to_string();
-    let settings = settings(&["verify", "--dex", &dex(), "--expect-module-hash", &text]).unwrap();
-    assert_eq!(
-        settings.task,
-        Task::Verify(VerifyOptions {
-            expect_module_hash: Some(hash(0xAB)),
-            ..VerifyOptions::default()
-        })
-    );
+    for command in ["verify", "solvency", "ledgers"] {
+        let after = settings(&[command, "--dex", &dex(), "--expect-module-hash", &text]).unwrap();
+        assert_eq!(after.expect_module_hash, Some(hash(0xAB)), "{command}");
+        let before = settings(&["--expect-module-hash", &text, command, "--dex", &dex()]).unwrap();
+        assert_eq!(before, after);
+    }
     let error =
         self::settings(&["verify", "--dex", &dex(), "--expect-module-hash", "ab"]).unwrap_err();
     assert_eq!(
@@ -194,6 +198,36 @@ fn the_expected_module_hash_is_read() {
     assert_eq!(
         error.to_string(),
         "--expect-module-hash: a hash has 32 bytes, not 1"
+    );
+}
+
+#[test]
+fn the_expected_tip_is_read_for_every_command() {
+    let pin = format!("57:{}", hash(0xAB));
+    for command in ["verify", "solvency", "ledgers"] {
+        let settings = settings(&[command, "--dex", &dex(), "--expect-tip", &pin]).unwrap();
+        assert_eq!(
+            settings.expect_tip,
+            Some(TipPin {
+                events: 57,
+                tip: hash(0xAB)
+            }),
+            "{command}"
+        );
+    }
+    let error = settings(&["verify", "--dex", &dex(), "--expect-tip", "57"]).unwrap_err();
+    assert!(matches!(
+        error,
+        UsageError::Tip(TipPinError::NoColon { .. })
+    ));
+    assert_eq!(
+        error.to_string(),
+        "--expect-tip: \"57\" is not N:HASH, the events and the tip of an earlier run's \"event log\" line"
+    );
+    let error = settings(&["verify", "--dex", &dex(), "--expect-tip", "57:ab"]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "--expect-tip: a hash has 32 bytes, not 1"
     );
 }
 
@@ -434,8 +468,11 @@ fn a_network_that_does_not_answer_is_an_error_with_exit_code_2() {
         &closed_port(),
     ]));
     assert_eq!(output.code, 2);
-    let first_read = format!("error: the call get_event_bytes to {} failed: ", dex());
+    let first_read = format!("error: the state tree read of {} failed: ", dex());
     assert!(output.stderr.starts_with(&first_read), "{}", output.stderr);
+    assert!(output
+        .stderr
+        .ends_with("\nanswers are checked as certified by the IC (mainnet root key, built in)\n"));
 }
 
 #[test]
@@ -448,14 +485,167 @@ fn run_blocking_runs_on_its_own_runtime() {
 fn task_settings(task: Task, json: bool) -> Settings {
     Settings {
         network: Network {
-            url: "http://localhost:4943".to_owned(),
+            url: "http://127.0.0.1:4943".to_owned(),
             fetch_root_key: true,
         },
         dex: testkit::dex_id(),
         json,
         max_events: DEFAULT_MAX_EVENTS,
+        expect_module_hash: None,
+        expect_tip: None,
         task,
     }
+}
+
+/// The three commands, ledgers with a reviewed file in `dir`.
+fn every_task(dir: &TempDir) -> [Task; 3] {
+    [
+        Task::Verify(VerifyOptions::default()),
+        Task::Solvency,
+        Task::Ledgers {
+            reviewed: dir.path.join("reviewed.json"),
+            ack: None,
+        },
+    ]
+}
+
+/// The line of `--expect-module-hash` not given, for a DEX that runs `dex_hash()`.
+fn unchecked_code_line() -> String {
+    format!(
+        "module hash: {}; the code was not checked against an expected hash (--expect-module-hash)",
+        testkit::dex_hash()
+    )
+}
+
+#[test]
+fn every_command_reads_the_module_hash_once_and_names_it() {
+    let dir = TempDir::new("cli_code");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let source = FakeSource::session();
+        let output = run_now(execute(&source, task_settings(task, false)));
+        assert_eq!(output.code, 0, "{name}: {}", output.stdout);
+        let lines: Vec<&str> = output.stdout.lines().collect();
+        assert_eq!(lines[1], unchecked_code_line(), "{name}");
+        assert!(lines[2].starts_with("history: not pinned to an earlier run; "));
+        let reads = source
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == "read_state")
+            .count();
+        // Ledgers reads each ledger's state tree too.
+        assert_eq!(reads, if name == "ledgers" { 3 } else { 1 }, "{name}");
+        assert_eq!(source.calls.borrow()[0], "read_state", "{name}");
+    }
+}
+
+#[test]
+fn an_unexpected_module_hash_fails_every_command() {
+    let dir = TempDir::new("cli_unexpected_code");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let mut settings = task_settings(task, false);
+        settings.expect_module_hash = Some(hash(0x55));
+        let output = run_now(execute(&FakeSource::session(), settings));
+        assert_eq!(output.code, 1, "{name}: {}", output.stdout);
+        let lines: Vec<&str> = output.stdout.lines().collect();
+        assert_eq!(
+            lines[1],
+            format!(
+                "module hash: expected {}, the certified state tree has {}: FAILED",
+                hash(0x55),
+                testkit::dex_hash()
+            ),
+            "{name}"
+        );
+        assert_eq!(lines.last(), Some(&"result: FAILED"), "{name}");
+    }
+    let mut settings = task_settings(Task::Solvency, true);
+    settings.expect_module_hash = Some(testkit::dex_hash());
+    let output = run_now(execute(&FakeSource::session(), settings));
+    assert_eq!(output.code, 0);
+    let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(
+        json["result"]["module_hash"]["expected"],
+        testkit::dex_hash().to_string()
+    );
+}
+
+#[test]
+fn a_pinned_tip_reaches_every_command() {
+    let dir = TempDir::new("cli_tip");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let source = FakeSource::session();
+        let pin = TipPin {
+            events: u64::try_from(source.dex.borrow().blocks.len()).unwrap(),
+            tip: Hash256(source.dex.borrow().tip),
+        };
+        source.dex.borrow_mut().deposit(
+            swapic_dex_core::types::TokenId(0),
+            testkit::account(4, None),
+            9,
+        );
+        let mut settings = task_settings(task.clone(), false);
+        settings.expect_tip = Some(pin);
+        let output = run_now(execute(&source, settings));
+        assert_eq!(output.code, 0, "{name}: {}", output.stdout);
+        assert_eq!(
+            output.stdout.lines().nth(2),
+            Some(
+                format!(
+                    "history: the first {} events chain to {}, as in the earlier run: the log only grew since",
+                    pin.events, pin.tip
+                )
+                .as_str()
+            ),
+            "{name}"
+        );
+
+        // The same count with another tip: the history was rewritten.
+        let mut settings = task_settings(task, true);
+        settings.expect_tip = Some(TipPin {
+            tip: hash(0x99),
+            ..pin
+        });
+        let output = run_now(execute(&source, settings));
+        assert_eq!(output.code, 1, "{name}");
+        let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(json["passed"], false);
+        assert_eq!(json["result"]["history"]["status"], "rewritten", "{name}");
+    }
+}
+
+#[test]
+fn a_module_hash_that_cannot_be_read_stops_the_run() {
+    let source = FakeSource::session();
+    source.failing.set(Some("read_state"));
+    let output = run_now(execute(&source, task_settings(Task::Solvency, false)));
+    assert_eq!(
+        output,
+        Output {
+            code: 2,
+            stdout: String::new(),
+            stderr: format!(
+                "error: the call read_state to {} failed: the fake network refused\nanswers are checked as certified by the IC (mainnet root key, built in)\n",
+                testkit::dex_id()
+            ),
+        }
+    );
+    assert_eq!(*source.calls.borrow(), vec!["read_state"]);
+
+    let source = FakeSource::session();
+    source.untrusted.set(Some("read_state"));
+    let output = run_now(execute(&source, task_settings(Task::Solvency, true)));
+    assert_eq!(output.code, 1);
+    let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(json["passed"], false);
+    assert!(json.get("module_hash").is_none());
+    assert_eq!(
+        json["root_key"],
+        "certified by the IC (mainnet root key, built in)"
+    );
 }
 
 #[test]
@@ -518,9 +708,31 @@ fn a_command_error_prints_its_reason() {
         Output {
             code: 2,
             stdout: String::new(),
-            stderr: "error: the DEX wrote new events while the tool read it, 3 times in a row; run the command again\n".to_owned(),
+            stderr: format!(
+                "error: the DEX wrote new events while the tool read it, 3 times in a row; run the command again\nanswers are checked as certified by the IC (mainnet root key, built in)\n{}\n",
+                unchecked_code_line()
+            ),
         }
     );
+
+    // As JSON, an error after connecting names the root key and the module hash too.
+    let source = FakeSource::session();
+    source.grow.set(3);
+    let output = run_now(execute(&source, task_settings(Task::Solvency, true)));
+    assert_eq!(output.code, 2);
+    let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(
+        json["root_key"],
+        "certified by the IC (mainnet root key, built in)"
+    );
+    assert_eq!(
+        json["module_hash"]["found"],
+        testkit::dex_hash().to_string()
+    );
+    assert!(json["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("the DEX wrote new events"));
 
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(Vec::new());
@@ -536,6 +748,10 @@ fn a_command_error_prints_its_reason() {
     assert_eq!(
         json["root_key"],
         "certified by the IC (mainnet root key, built in)"
+    );
+    assert_eq!(
+        json["module_hash"]["found"],
+        testkit::dex_hash().to_string()
     );
     assert!(json["failure"]
         .as_str()
@@ -556,8 +772,9 @@ fn a_failed_check_without_a_result_prints_its_reason_and_the_root_key() {
         Output {
             code: 1,
             stdout: format!(
-                "FAILED: the reply of icrc1_balance_of from {} fails its check: its certificate is more than 300s old: check this computer's clock\nanswers are checked as certified by the root key fetched from http://127.0.0.1:8080 (a local test network, not mainnet)\nresult: FAILED\n",
-                ledger(1)
+                "FAILED: the reply of icrc1_balance_of from {} fails its check: its certificate is more than 300s old: check this computer's clock\nanswers are checked as certified by the root key fetched from http://127.0.0.1:8080 (a local test network, not mainnet)\n{}\nresult: FAILED\n",
+                ledger(1),
+                unchecked_code_line()
             ),
             stderr: String::new(),
         }
@@ -672,6 +889,10 @@ fn ledgers_stops_on_a_reviewed_file_it_cannot_read() {
     assert!(output
         .stderr
         .starts_with(&format!("error: cannot read {}: ", dir.path.display())));
+    assert!(output.stderr.ends_with(&format!(
+        "\nanswers are checked as certified by the IC (mainnet root key, built in)\n{}\n",
+        unchecked_code_line()
+    )));
 }
 
 #[cfg(unix)]
@@ -730,6 +951,10 @@ fn ledgers_stops_on_a_refused_ack() {
     assert_eq!(output.code, 2);
     assert_eq!(
         output.stderr,
-        format!("error: {} is not an approved token's ledger\n", ledger(9))
+        format!(
+            "error: {} is not an approved token's ledger\nanswers are checked as certified by the IC (mainnet root key, built in)\n{}\n",
+            ledger(9),
+            unchecked_code_line()
+        )
     );
 }

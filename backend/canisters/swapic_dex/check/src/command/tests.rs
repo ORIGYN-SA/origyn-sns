@@ -3,6 +3,7 @@ use swapic_dex_core::types::{EventId, TokenId};
 
 use super::*;
 use crate::hash::Hash256;
+use crate::ledgers::ApprovalFailure;
 
 fn ledger() -> Principal {
     Principal::from_slice(&[0x1E, 1])
@@ -40,6 +41,11 @@ fn every_error() -> Vec<CommandError> {
             error: ApplyError::TokenLedgerChanged(TokenId(9)),
         }),
         CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(1) }),
+        CommandError::Approvals(ApprovalFailure::Twice {
+            ledger: ledger(),
+            first: 1,
+            second: 9,
+        }),
         CommandError::KeptChanging { attempts: 3 },
         CommandError::BalanceTooLarge {
             ledger: ledger(),
@@ -62,7 +68,7 @@ fn every_error() -> Vec<CommandError> {
 #[test]
 fn a_failed_check_exits_1_and_a_read_or_usage_error_exits_2() {
     let codes: Vec<u8> = every_error().iter().map(CommandError::exit_code).collect();
-    assert_eq!(codes, vec![1, 2, 2, 1, 1, 1, 2, 1, 2, 2, 2]);
+    assert_eq!(codes, vec![1, 2, 2, 1, 1, 1, 1, 2, 1, 2, 2, 2]);
 }
 
 #[test]
@@ -80,6 +86,10 @@ fn every_error_reads_as_one_plain_sentence() {
             "the events do not rebuild a state: the changes of event 4 do not apply: TokenLedgerChanged(TokenId(9))".to_owned(),
             "the books do not add up within 128 bits: HoldingsOverflow { token: TokenId(1) }"
                 .to_owned(),
+            format!(
+                "the approvals in the event log fail their check: the ledger {} is approved twice, by events 1 and 9",
+                ledger()
+            ),
             "the DEX wrote new events while the tool read it, 3 times in a row; run the command again".to_owned(),
             format!(
                 "the ledger {} answered a balance of {}, which does not fit 128 bits",

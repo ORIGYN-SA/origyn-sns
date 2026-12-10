@@ -19,9 +19,9 @@ use swapic_dex_core::store::{MemStore, StoreScan};
 use swapic_dex_core::types::TokenId;
 
 use crate::command::{dex_account, token_name, CommandError, ATTEMPTS};
-use crate::hash::Hash256;
 use crate::log;
-use crate::source::{RootKey, Source};
+use crate::pins::{LogReport, Pins};
+use crate::source::Source;
 
 #[cfg(test)]
 mod tests;
@@ -58,9 +58,8 @@ pub struct TokenSolvency {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SolvencyOutcome {
-    pub root_key: RootKey,
-    pub events: u64,
-    pub tip: Hash256,
+    #[serde(flatten)]
+    pub log: LogReport,
     pub tokens: Vec<TokenSolvency>,
 }
 
@@ -77,6 +76,7 @@ struct Open {
 pub async fn solvency<S: Source>(
     source: &S,
     max_events: u64,
+    pins: &Pins,
 ) -> Result<SolvencyOutcome, CommandError> {
     let mut known = Vec::new();
     for _ in 0..ATTEMPTS {
@@ -111,9 +111,7 @@ pub async fn solvency<S: Source>(
             continue;
         }
         return Ok(SolvencyOutcome {
-            root_key: source.root_key(),
-            events,
-            tip: log.tip,
+            log: LogReport::new(source.root_key(), &log, pins),
             tokens,
         });
     }
@@ -225,17 +223,15 @@ impl SolvencyOutcome {
     }
 
     pub fn passed(&self) -> bool {
-        self.shortfalls() == 0
+        self.log.passed() && self.shortfalls() == 0
     }
 
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "event log: {} events, tip {}, {} and chained from the first event",
-            self.events, self.tip, self.root_key
-        )];
+        let mut lines = self.log.lines();
         lines.extend(self.tokens.iter().map(TokenSolvency::line));
         lines.push(match self.shortfalls() {
-            0 => "result: ok".to_owned(),
+            0 if self.passed() => "result: ok".to_owned(),
+            0 => "result: FAILED".to_owned(),
             count => format!("result: FAILED, {count} tokens short"),
         });
         lines

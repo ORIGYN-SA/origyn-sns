@@ -8,7 +8,7 @@ use swapic_dex_api_canister::Account;
 use swapic_dex_core::invariants::Violation;
 use swapic_dex_core::replay::ReplayError;
 
-use crate::ledgers::LedgerValues;
+use crate::ledgers::{ApprovalFailure, LedgerValues};
 use crate::log::{LogError, LogFailure};
 use crate::source::SourceError;
 
@@ -37,6 +37,8 @@ pub enum CommandError {
     Replay(ReplayError),
     /// The books do not add up within 128 bits.
     Holdings(Violation),
+    /// An approval in the log disagrees with the token rows the events write.
+    Approvals(ApprovalFailure),
     /// The DEX wrote new events during every attempt, so no attempt read one state.
     KeptChanging { attempts: u32 },
     /// A ledger answered a balance past 128 bits.
@@ -60,6 +62,7 @@ impl CommandError {
             Self::Log(_)
             | Self::Replay(_)
             | Self::Holdings(_)
+            | Self::Approvals(_)
             | Self::BalanceTooLarge { .. }
             | Self::Source(SourceError::Untrusted { .. }) => EXIT_FAILED,
             Self::Source(SourceError::Call { .. } | SourceError::StateTree { .. })
@@ -103,6 +106,9 @@ impl fmt::Display for CommandError {
             ),
             Self::Holdings(violation) => {
                 write!(f, "the books do not add up within 128 bits: {violation:?}")
+            }
+            Self::Approvals(failure) => {
+                write!(f, "the approvals in the event log fail their check: {failure}")
             }
             Self::KeptChanging { attempts } => write!(
                 f,

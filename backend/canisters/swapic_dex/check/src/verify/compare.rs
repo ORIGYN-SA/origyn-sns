@@ -44,7 +44,8 @@ impl fmt::Display for Difference {
     }
 }
 
-/// How much was compared: the rows of the rebuilt state.
+/// How much was compared: the rows of the rebuilt state whose fields were compared with the
+/// live answers. A row the tool could not ask about or compute is a difference instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Compared {
     pub tokens: usize,
@@ -82,8 +83,8 @@ pub async fn live_state<S: Source>(
     config(source, rebuilt, event_count, &mut out).await?;
     tokens(source, rebuilt, page, &mut out).await?;
     pools(source, &keyed, page, &mut out).await?;
-    ticks(source, rebuilt, &keyed, page, &mut out).await?;
-    positions(
+    let ticks = ticks(source, rebuilt, &keyed, page, &mut out).await?;
+    let positions = positions(
         source,
         rebuilt,
         &keyed,
@@ -98,9 +99,9 @@ pub async fn live_state<S: Source>(
     transfers(source, rebuilt, &ledgers, page, &mut out).await?;
     let compared = Compared {
         tokens: ledgers.len(),
-        pools: rebuilt.scan_pools().len(),
-        ticks: rebuilt.scan_ticks().len(),
-        positions: rebuilt.scan_positions().len(),
+        pools: keyed.len(),
+        ticks,
+        positions,
         owners: asked.owners.len(),
         transfers: rebuilt.scan_transfers().len(),
     };
@@ -204,10 +205,8 @@ async fn pools<S: Source>(
     let mut expected: BTreeMap<u32, Fields> = BTreeMap::new();
     for (id, (pool, key)) in keyed {
         let fields = fields::pool_rebuilt(*id, pool, key);
-        if let Some(fields) = &fields {
-            expected.insert(id.0, fields.clone());
-        }
-        by_key.insert((key.token0, key.token1, key.fee), (*key, fields));
+        expected.insert(id.0, fields.clone());
+        by_key.insert((key.token0, key.token1, key.fee), (*key, Some(fields)));
     }
     let listing = pages(
         |start_after| {
@@ -245,20 +244,24 @@ async fn pools<S: Source>(
     Ok(())
 }
 
+/// The ticks of every pool with a key, listed per pool; returns how many rebuilt ticks were
+/// compared.
 async fn ticks<S: Source>(
     source: &S,
     rebuilt: &MemStore,
     keyed: &BTreeMap<PoolId, (PoolState, PoolKey)>,
     page: u32,
     out: &mut Vec<Difference>,
-) -> Result<(), SourceError> {
+) -> Result<usize, SourceError> {
     let all_ticks = rebuilt.scan_ticks();
+    let mut compared: usize = 0;
     for (id, (_, key)) in keyed {
         let expected: BTreeMap<i32, Fields> = all_ticks
             .iter()
             .filter(|(pool_id, _, _)| pool_id == id)
             .map(|(_, tick, info)| (*tick, fields::tick_rebuilt(info)))
             .collect();
+        compared = compared.saturating_add(expected.len());
         let listing = pages(
             |start_after| {
                 source.ticks(GetTicksArgs {
@@ -281,12 +284,14 @@ async fn ticks<S: Source>(
             |tick: &i32| format!("tick {tick} of pool {} ({})", id.0, fields::pool_key(key));
         compare_rows(label, expected, live, out);
     }
-    Ok(())
+    Ok(compared)
 }
 
 /// The positions: `get_positions` listed for every account in `accounts`, and
 /// `get_position` asked for every open position, every number a live listing shows, and the
-/// next number, which no position may have yet.
+/// next number, which no position may have yet. A position whose fields cannot be computed
+/// is a difference, and the live answers about it are not compared. Returns how many
+/// rebuilt positions were compared.
 async fn positions<S: Source>(
     source: &S,
     rebuilt: &MemStore,
@@ -294,26 +299,44 @@ async fn positions<S: Source>(
     accounts: &BTreeSet<Account>,
     page: u32,
     out: &mut Vec<Difference>,
-) -> Result<(), SourceError> {
-    let expected: BTreeMap<u64, (Account, Fields)> = rebuilt
-        .scan_positions()
-        .into_iter()
-        .filter_map(|(id, position)| {
-            let (pool, key) = keyed.get(&position.pool)?;
-            let ticks = (
-                rebuilt.tick(position.pool, position.tick_lower),
-                rebuilt.tick(position.pool, position.tick_upper),
-            );
-            let fields = fields::position_rebuilt(
-                id,
-                &position,
-                pool,
-                key,
-                (ticks.0.as_ref(), ticks.1.as_ref()),
-            )?;
-            Some((id.0, (position.owner, fields)))
-        })
-        .collect();
+) -> Result<usize, SourceError> {
+    let mut expected: BTreeMap<u64, (Account, Fields)> = BTreeMap::new();
+    let mut uncomputed: BTreeSet<u64> = BTreeSet::new();
+    for (id, position) in rebuilt.scan_positions() {
+        let fields = match keyed.get(&position.pool) {
+            None => Err(format!(
+                "its pool's key: a token of pool {} has no row",
+                position.pool.0
+            )),
+            Some((pool, key)) => {
+                let ticks = (
+                    rebuilt.tick(position.pool, position.tick_lower),
+                    rebuilt.tick(position.pool, position.tick_upper),
+                );
+                fields::position_rebuilt(
+                    id,
+                    &position,
+                    pool,
+                    key,
+                    (ticks.0.as_ref(), ticks.1.as_ref()),
+                )
+            }
+        };
+        match fields {
+            Ok(fields) => {
+                expected.insert(id.0, (position.owner, fields));
+            }
+            Err(reason) => {
+                out.push(Difference {
+                    object: format!("position {}", id.0),
+                    field: "fields".to_owned(),
+                    rebuilt: format!("could not compute {reason}"),
+                    live: "not compared".to_owned(),
+                });
+                uncomputed.insert(id.0);
+            }
+        }
+    }
     let mut ids: BTreeSet<u64> = expected.keys().copied().collect();
     ids.insert(rebuilt.counters().next_position_id.0);
     for account in accounts {
@@ -341,11 +364,12 @@ async fn positions<S: Source>(
         let live = listing
             .rows
             .iter()
+            .filter(|view| !uncomputed.contains(&view.position_id))
             .map(|view| (view.position_id, fields::position_live(view)))
             .collect();
         compare_rows(|id| format!("position {id} of {name}"), mine, live, out);
     }
-    for id in ids {
+    for id in ids.difference(&uncomputed).copied() {
         let live = source
             .position(id)
             .await?
@@ -357,7 +381,7 @@ async fn positions<S: Source>(
             out,
         );
     }
-    Ok(())
+    Ok(expected.len())
 }
 
 /// `account` as the DEX's queries take it: no subaccount for the default one.

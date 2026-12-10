@@ -27,9 +27,13 @@ fn mainnet_needs_no_root_key_fetch() {
 }
 
 #[test]
-fn a_root_key_fetch_is_refused_for_every_host_but_this_machine() {
+fn a_root_key_fetch_is_refused_for_every_host_but_a_loopback_address() {
     for (url, host) in [
         ("https://icp-api.io", "icp-api.io"),
+        ("http://localhost:4943", "localhost"),
+        ("http://LOCALHOST:4943", "localhost"),
+        ("http://localhost.:4943", "localhost."),
+        ("http://foo.localhost:4943", "foo.localhost"),
         ("https://ic0.app", "ic0.app"),
         ("https://boundary.ic0.app/", "boundary.ic0.app"),
         ("https://ICP-API.IO", "icp-api.io"),
@@ -54,16 +58,15 @@ fn a_root_key_fetch_is_refused_for_every_host_but_this_machine() {
     };
     assert_eq!(
         error.to_string(),
-        "--fetch-root-key is refused for icp-api.io: it is only for a local test network on this machine (localhost, 127.0.0.0/8 or ::1); mainnet's root key is built in, and a key read from the network it checks proves nothing"
+        "--fetch-root-key is refused for icp-api.io: it is only for a local test network on this machine, named by a loopback address (127.0.0.0/8 or ::1, not a name such as localhost); mainnet's root key is built in, and a key read from the network it checks proves nothing"
     );
 }
 
 #[test]
-fn a_root_key_fetch_is_allowed_for_this_machine() {
+fn a_root_key_fetch_is_allowed_for_a_loopback_address() {
     for url in [
-        "http://localhost:4943",
-        "http://LOCALHOST:4943",
         "http://127.0.0.1:8080",
+        "http://0x7f.0.0.1:8080",
         "http://127.8.9.10",
         "http://[::1]:8080",
     ] {
@@ -236,8 +239,8 @@ async fn a_certificate_that_does_not_verify_fails_the_check() {
 /// One request a local server received: its first line and its body.
 type Request = (String, Vec<u8>);
 
-/// The URL of a local server that records every request and answers 400 Bad Request.
-fn recording_server() -> (String, Arc<Mutex<Vec<Request>>>) {
+/// The URL of a local server that records every request and answers `answer`.
+fn answering_server(answer: Vec<u8>) -> (String, Arc<Mutex<Vec<Request>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -246,12 +249,94 @@ fn recording_server() -> (String, Arc<Mutex<Vec<Request>>>) {
         for mut stream in listener.incoming().flatten() {
             let request = read_request(&mut stream);
             seen.lock().unwrap().push(request);
-            let _ = stream.write_all(
-                b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-            );
+            let _ = stream.write_all(&answer);
         }
     });
     (url, requests)
+}
+
+/// The URL of a local server that records every request and answers 400 Bad Request.
+fn recording_server() -> (String, Arc<Mutex<Vec<Request>>>) {
+    answering_server(
+        b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec(),
+    )
+}
+
+/// An HTTP answer 200 with `body`; without `content-length` when `sized` is false, so the
+/// body runs until the connection closes.
+fn ok_answer(body: &[u8], sized: bool) -> Vec<u8> {
+    let length = if sized {
+        format!("content-length: {}\r\n", body.len())
+    } else {
+        String::new()
+    };
+    let mut answer = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/cbor\r\n{length}connection: close\r\n\r\n"
+    )
+    .into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
+#[tokio::test]
+async fn a_reply_past_the_size_cap_is_refused_before_it_is_read_whole() {
+    let body = vec![0xA0; MAX_REPLY_BYTES + 1];
+    for sized in [true, false] {
+        let (url, _) = answering_server(ok_answer(&body, sized));
+        let source = AgentSource::connect_with_timeout(
+            &network(&url, false),
+            dex(),
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            source.config().await,
+            Err(SourceError::Call {
+                canister: dex(),
+                method: "get_config".to_owned(),
+                message: AgentError::ResponseSizeExceededLimit().to_string(),
+            }),
+            "sized {sized}"
+        );
+    }
+    // The cap is above the IC's largest reply, a 3 MiB query, and its envelope.
+    assert_eq!(MAX_REPLY_BYTES, 4 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_cbor_fails_the_check() {
+    let (url, _) = answering_server(ok_answer(b"not cbor", true));
+    let source =
+        AgentSource::connect_with_timeout(&network(&url, false), dex(), Duration::from_secs(10))
+            .await
+            .unwrap();
+    let Err(SourceError::Untrusted { answer, reason }) = source.config().await else {
+        panic!("a reply that is not CBOR did not fail the check");
+    };
+    assert_eq!(answer, format!("the reply of get_config from {}", dex()));
+    assert!(reason.starts_with("Invalid CBOR data"), "{reason}");
+}
+
+#[test]
+fn a_certified_reply_that_does_not_decode_fails_the_check() {
+    let ledger = Principal::from_slice(&[0x1E, 1]);
+    let reply = candid::encode_one("not a nat").unwrap();
+    let Err(SourceError::Untrusted { answer, reason }) =
+        certified_reply::<Nat>(ledger, "icrc1_balance_of", &reply)
+    else {
+        panic!("a reply that does not decode passed");
+    };
+    assert_eq!(
+        answer,
+        format!("the reply of icrc1_balance_of from {ledger}")
+    );
+    assert!(reason.starts_with("it does not decode: "), "{reason}");
+    let reply = candid::encode_one(Nat::from(7_u8)).unwrap();
+    assert_eq!(
+        certified_reply::<Nat>(ledger, "icrc1_balance_of", &reply),
+        Ok(Nat::from(7_u8))
+    );
 }
 
 fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
@@ -306,7 +391,7 @@ async fn money_reads_are_update_calls_and_one_state_tree_read_asks_both_paths() 
     };
     assert!(source.ledger_balance(ledger, account).await.is_err());
     assert!(source.deployed_snses().await.is_err());
-    assert!(source.upgrade_steps(None, None, 200).await.is_err());
+    assert!(source.upgrade_steps(dex(), None, 200).await.is_err());
     assert!(source.config().await.is_err());
     assert!(matches!(
         source.canister_info(ledger).await,
@@ -423,7 +508,7 @@ async fn every_read_names_its_canister_and_method_when_it_fails() {
             "list_deployed_snses",
         ),
         (
-            source.upgrade_steps(None, None, 200).await.err(),
+            source.upgrade_steps(dex(), None, 200).await.err(),
             SNS_W,
             "list_upgrade_steps",
         ),
@@ -620,13 +705,22 @@ fn every_answer_that_does_not_verify_fails_the_check_and_only_those() {
     for error in untrusted {
         assert_eq!(untrusted_reason(&error), Some(error.to_string()));
     }
+    // A certificate or reply that does not decode, a path an honest certificate holds that
+    // it proves absent, a request status that is no status, and a time that does not read.
+    for error in [
+        AgentError::InvalidCborData(serde::de::Error::custom("not cbor")),
+        AgentError::LookupPathAbsent(path.clone()),
+        AgentError::InvalidRequestStatus(path, "lost".to_owned()),
+        AgentError::Leb128ReadError(std::io::Error::other("cut short").into()),
+    ] {
+        assert_eq!(untrusted_reason(&error), Some(error.to_string()), "{error}");
+    }
     assert_eq!(
         untrusted_reason(&AgentError::CertificateOutdated(Duration::from_secs(300))),
         Some("its certificate is more than 300s old: check this computer's clock".to_owned())
     );
     for error in [
         AgentError::TimeoutWaitingForResponse(),
-        AgentError::LookupPathAbsent(path),
         AgentError::InvalidReplicaUrl("x".to_owned()),
         AgentError::ResponseSizeExceededLimit(),
     ] {

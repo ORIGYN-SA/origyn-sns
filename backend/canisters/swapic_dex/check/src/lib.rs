@@ -34,6 +34,7 @@ pub mod hash;
 pub mod init_arg;
 pub mod ledgers;
 pub mod log;
+pub mod pins;
 pub mod render;
 pub mod reviewed;
 pub mod solvency;

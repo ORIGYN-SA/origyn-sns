@@ -2,8 +2,9 @@ use candid::Nat;
 
 use super::*;
 use crate::log::DEFAULT_MAX_EVENTS;
+use crate::pins::{CodeCheck, Pins};
 use crate::source::SourceError;
-use crate::testkit::{account, ledger, FakeDex, FakeSource};
+use crate::testkit::{account, dex_hash, hash, ledger, pins, FakeDex, FakeSource};
 
 fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -13,7 +14,7 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn outcome(source: &FakeSource) -> SolvencyOutcome {
-    run(solvency(source, DEFAULT_MAX_EVENTS)).unwrap()
+    run(solvency(source, DEFAULT_MAX_EVENTS, &pins())).unwrap()
 }
 
 /// The result of token `n` (ledger `n`).
@@ -40,7 +41,7 @@ fn a_ledger_that_holds_the_books_is_exact() {
     let outcome = outcome(&source);
     assert!(outcome.passed());
     let events = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
-    assert_eq!(outcome.events, events);
+    assert_eq!(outcome.log.events, events);
     let books = source.dex.borrow().books(TokenId(0));
     let books2 = source.dex.borrow().books(TokenId(1));
     let token = token_of(&outcome, 1);
@@ -63,7 +64,15 @@ fn a_ledger_that_holds_the_books_is_exact() {
         vec![
             format!(
                 "event log: {events} events, tip {}, certified by the IC (mainnet root key, built in) and chained from the first event",
-                outcome.tip
+                outcome.log.tip
+            ),
+            format!(
+                "module hash: {}; the code was not checked against an expected hash (--expect-module-hash)",
+                dex_hash()
+            ),
+            format!(
+                "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {events}:{}",
+                outcome.log.tip
             ),
             format!(
                 "TOK1 ({}): ledger {books}, books {books}, no open transfer: exact",
@@ -304,7 +313,7 @@ fn a_balance_past_128_bits_fails() {
         .ledger_balances
         .borrow_mut()
         .insert(ledger(1), balance.clone());
-    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
     assert_eq!(
         error,
         CommandError::BalanceTooLarge {
@@ -319,7 +328,7 @@ fn a_balance_past_128_bits_fails() {
 fn books_past_128_bits_fail() {
     let mut dex = FakeDex::session();
     dex.deposit(TokenId(0), account(6, None), u128::MAX);
-    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
     assert_eq!(
         error,
         CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(0) })
@@ -334,7 +343,7 @@ fn books_and_open_deposits_past_128_bits_fail() {
     let books = dex.books(TokenId(0));
     dex.deposit(TokenId(0), account(6, None), u128::MAX - books);
     dex.deposit_lost(TokenId(0), account(7, None), 100);
-    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(solvency(&FakeSource::new(dex), DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
     assert_eq!(
         error,
         CommandError::Holdings(Violation::HoldingsOverflow { token: TokenId(0) })
@@ -385,7 +394,7 @@ fn a_log_that_grows_once_is_read_again() {
     let events = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
     source.grow.set(1);
     let outcome = outcome(&source);
-    assert_eq!(outcome.events, events + 1);
+    assert_eq!(outcome.log.events, events + 1);
     assert!(outcome.passed());
 }
 
@@ -394,7 +403,7 @@ fn a_log_that_keeps_growing_gives_up() {
     let source = FakeSource::session();
     source.grow.set(3);
     assert_eq!(
-        run(solvency(&source, DEFAULT_MAX_EVENTS)),
+        run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())),
         Err(CommandError::KeptChanging { attempts: 3 })
     );
 }
@@ -403,7 +412,7 @@ fn a_log_that_keeps_growing_gives_up() {
 fn a_failed_ledger_read_stops_the_command() {
     let source = FakeSource::session();
     source.failing.set(Some("icrc1_balance_of"));
-    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
     assert!(matches!(
         &error,
         CommandError::Source(SourceError::Call { canister, .. }) if *canister == ledger(1)
@@ -415,7 +424,7 @@ fn a_failed_ledger_read_stops_the_command() {
 fn a_ledger_reply_that_does_not_verify_fails_the_check() {
     let source = FakeSource::session();
     source.untrusted.set(Some("icrc1_balance_of"));
-    let error = run(solvency(&source, DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
     assert!(matches!(
         &error,
         CommandError::Source(SourceError::Untrusted { answer, .. })
@@ -429,9 +438,26 @@ fn a_failed_log_read_stops_the_command() {
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(Vec::new());
     assert!(matches!(
-        run(solvency(&source, DEFAULT_MAX_EVENTS)),
+        run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())),
         Err(CommandError::Log(_))
     ));
+}
+
+#[test]
+fn a_failed_pin_fails_solvency_without_a_shortfall() {
+    let source = FakeSource::session();
+    let pins = Pins {
+        code: CodeCheck {
+            found: Some(dex_hash()),
+            expected: Some(hash(0x55)),
+        },
+        tip: None,
+    };
+    let outcome = run(solvency(&source, DEFAULT_MAX_EVENTS, &pins)).unwrap();
+    assert!(!outcome.passed());
+    let lines = outcome.lines();
+    assert!(lines[1].ends_with(": FAILED"), "{}", lines[1]);
+    assert_eq!(lines.last().unwrap(), "result: FAILED");
 }
 
 #[test]
@@ -442,6 +468,8 @@ fn the_outcome_serializes_for_json() {
         value["root_key"],
         "certified by the IC (mainnet root key, built in)"
     );
+    assert_eq!(value["module_hash"]["found"], dex_hash().to_string());
+    assert_eq!(value["history"]["status"], "not_pinned");
     let token = &value["tokens"][0];
     assert_eq!(token["ledger"], ledger(1).to_text().as_str());
     assert_eq!(token["standing"]["status"], "within_bounds");

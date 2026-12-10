@@ -316,12 +316,15 @@ pub fn pool_key(key: &PoolKey) -> String {
 }
 
 /// The fields `get_pool` and `get_pools` must show for pool `id`, whose tokens' ledgers make
-/// `key`; `None` when the DEX shows no view of it, as for a tick spacing without a
-/// liquidity cap, which the engine never allows.
-pub fn pool_rebuilt(id: PoolId, pool: &PoolState, key: &PoolKey) -> Option<Fields> {
+/// `key`. Every pool has them: the liquidity cap fails only for a tick spacing the event
+/// decoder refuses, and then its field says so and differs from any live answer.
+pub fn pool_rebuilt(id: PoolId, pool: &PoolState, key: &PoolKey) -> Fields {
     let spacing = pool.tick_spacing.get();
-    let max_liquidity = max_liquidity_per_tick(spacing).ok()?;
-    Some(vec![
+    let max_liquidity = max_liquidity_per_tick(spacing).map_or_else(
+        |error| format!("could not compute: {error:?}"),
+        |max| max.to_string(),
+    );
+    vec![
         ("pool_id", id.0.to_string()),
         ("pool", pool_key(key)),
         ("tick_spacing", spacing.to_string()),
@@ -338,9 +341,9 @@ pub fn pool_rebuilt(id: PoolId, pool: &PoolState, key: &PoolKey) -> Option<Field
         ),
         ("reserve0", pool.reserve0.to_string()),
         ("reserve1", pool.reserve1.to_string()),
-        ("max_liquidity_per_tick", max_liquidity.to_string()),
+        ("max_liquidity_per_tick", max_liquidity),
         ("created_event", pool.created_event.0.to_string()),
-    ])
+    ]
 }
 
 pub fn pool_live(view: &PoolView) -> Fields {
@@ -374,15 +377,15 @@ pub fn pool_live(view: &PoolView) -> Fields {
 /// computes two of them now, and so does this: the unclaimed fees are the stored ones plus
 /// what the position earned since its last update (Uniswap's `PositionValue.fees`), and the
 /// amounts are what its liquidity holds at the pool's current price
-/// (`PositionValue.principal`). `None` when the DEX shows no view of it, as when that math
-/// fails, which the engine never allows.
+/// (`PositionValue.principal`). When that math fails, which the engine never allows, the
+/// error says which part could not be computed.
 pub fn position_rebuilt(
     id: PositionId,
     position: &PositionState,
     pool: &PoolState,
     key: &PoolKey,
     (lower, upper): (Option<&TickInfo>, Option<&TickInfo>),
-) -> Option<Fields> {
+) -> Result<Fields, String> {
     let (tick_lower, tick_upper) = (position.tick_lower, position.tick_upper);
     let global = FeeGrowth {
         token0: pool.fee_growth_global0_x128,
@@ -393,16 +396,22 @@ pub fn position_rebuilt(
         Ok((updated, _)) => updated,
         // Without liquidity it earns nothing.
         Err(PositionError::EmptyPosition) => *position,
-        Err(_) => return None,
+        Err(error) => return Err(format!("its fees owed: {error:?}")),
+    };
+    let amounts = |error: String| format!("its amounts: {error}");
+    let price = to_u160(pool.sqrt_price_x96)
+        .map_err(|error| amounts(format!("the pool's price: {error:?}")))?;
+    let at_tick = |tick: i32| {
+        get_sqrt_price_at_tick(tick).map_err(|error| amounts(format!("tick {tick}: {error:?}")))
     };
     let (amount0, amount1) = get_amounts_for_liquidity(
-        to_u160(pool.sqrt_price_x96).ok()?,
-        get_sqrt_price_at_tick(tick_lower).ok()?,
-        get_sqrt_price_at_tick(tick_upper).ok()?,
+        price,
+        at_tick(tick_lower)?,
+        at_tick(tick_upper)?,
         position.liquidity,
     )
-    .ok()?;
-    Some(vec![
+    .map_err(|error| amounts(format!("{error:?}")))?;
+    Ok(vec![
         ("position_id", id.0.to_string()),
         ("owner", render::core_account(&position.owner)),
         ("pool", pool_key(key)),

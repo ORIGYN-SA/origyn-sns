@@ -1,9 +1,9 @@
 //! The check tool on a live DEX, through PocketIC's HTTP gateway and the tool's real ic-agent
 //! source, run the way its binary runs: verify, solvency and ledgers pass after a session of
-//! custody, pools, a position's whole life and swaps of every length, and an upgrade;
-//! solvency holds on both bounds of an open withdrawal and is exact once it settles; and
-//! ledgers flags a ledger whose code or controllers changed until a person reviews exactly
-//! that pair, and a ledger with no code.
+//! custody, pools, a position's whole life and swaps of every length, and an upgrade, and
+//! pass again pinned to that run's tip once the log grew; solvency holds on both bounds of an
+//! open withdrawal and is exact once it settles; and ledgers flags a ledger whose code or
+//! controllers changed until a person reviews exactly that pair, and a ledger with no code.
 
 use bity_ic_types::BuildVersion;
 use candid::{encode_one, Nat};
@@ -25,6 +25,16 @@ use crate::swapic_dex_suite::setup::{guardian, init_args, upgrade_args, wasm_has
 
 /// What every line of a run on PocketIC says about its certificates.
 const LOCAL_ROOT_KEY: &str = "certified by the root key fetched from http://";
+
+/// The `N:HASH` of a run's first line, "event log: N events, tip HASH, ...", as
+/// `--expect-tip` takes it.
+fn tip_of(stdout: &str) -> String {
+    let first = stdout.lines().next().unwrap();
+    let rest = first.strip_prefix("event log: ").unwrap();
+    let (events, rest) = rest.split_once(" events, tip ").unwrap();
+    let (tip, _) = rest.split_once(", ").unwrap();
+    format!("{events}:{tip}")
+}
 
 /// The tool's line for the ledger `ledger`, from its output.
 fn line_of(stdout: &str, ledger: candid::Principal) -> String {
@@ -207,6 +217,68 @@ fn verify_solvency_and_ledgers_pass_after_a_session() {
             .as_str()
             .unwrap()
             .starts_with(LOCAL_ROOT_KEY));
+        assert_eq!(value["result"]["module_hash"]["found"], hash.as_str());
+        assert_eq!(value["result"]["history"]["status"], "not_pinned");
+
+        // Without --expect-module-hash or --expect-tip, each run says what it did not check,
+        // and how a later run pins this one.
+        let pin = tip_of(&verify.stdout);
+        let unchecked = format!(
+            "module hash: {hash}; the code was not checked against an expected hash (--expect-module-hash)\n"
+        );
+        let not_pinned = format!(
+            "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {pin}\n"
+        );
+        for run in [&solvency, &ledgers] {
+            assert!(run.stdout.contains(&unchecked), "{}", run.stdout);
+            assert!(run.stdout.contains(&not_pinned), "{}", run.stdout);
+        }
+
+        // The log grows; the runs pinned to the tip of the first one pass, and name the pin.
+        c.deposit_ok(c.icrc, alice(), 1_000);
+        c.deposit_ok(c.fake, bob(), 2_000);
+        let (events, tip) = pin.split_once(':').unwrap();
+        let other_tip = format!("{events}:{}", "ab".repeat(32));
+        assert_ne!(other_tip, pin);
+        let url = c.dex.open_gateway();
+        let pinned = [
+            c.dex.check_tool(
+                &url,
+                &[
+                    "verify",
+                    "--expect-tip",
+                    &pin,
+                    "--expect-module-hash",
+                    &hash,
+                ],
+            ),
+            c.dex.check_tool(&url, &["solvency", "--expect-tip", &pin]),
+            c.dex.check_tool(
+                &url,
+                &["ledgers", "--reviewed", reviewed, "--expect-tip", &pin],
+            ),
+        ];
+        let rewritten = c
+            .dex
+            .check_tool(&url, &["solvency", "--expect-tip", &other_tip]);
+        c.dex.close_gateway();
+        let grew = format!(
+            "history: the first {events} events chain to {tip}, as in the earlier run: the log only grew since\n"
+        );
+        for run in &pinned {
+            assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+            assert!(run.stdout.contains(&grew), "{}", run.stdout);
+            assert_ne!(tip_of(&run.stdout), pin);
+        }
+        assert!(pinned[0]
+            .stdout
+            .contains(&format!("module hash: {hash}, as expected\n")));
+        assert_eq!(rewritten.code, 1, "{}", rewritten.stdout);
+        assert!(rewritten.stdout.contains(&format!(
+            "history: the first {events} events chain to {tip}, the earlier run saw {}: the history was rewritten: FAILED\n",
+            "ab".repeat(32)
+        )));
+        assert!(rewritten.stdout.ends_with("result: FAILED\n"));
     });
 }
 
@@ -391,9 +463,26 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
             "{}",
             wrong_controllers.stderr
         );
-        assert!(wrong_controllers.stderr.ends_with(&format!(
-            ", not module hash {approved_hash}, controllers [{minter}]; nothing was recorded\n"
-        )));
+        let mut stderr = wrong_controllers.stderr.lines();
+        let refusal = stderr.next().unwrap();
+        assert!(
+            refusal.ends_with(&format!(
+                ", not module hash {approved_hash}, controllers [{minter}]; nothing was recorded"
+            )),
+            "{refusal}"
+        );
+        // An error after the tool connected names the root key and the DEX's code too.
+        let root_key = stderr.next().unwrap();
+        assert!(
+            root_key.starts_with(&format!("answers are checked as {LOCAL_ROOT_KEY}")),
+            "{root_key}"
+        );
+        let code_line = format!(
+            "module hash: {}; the code was not checked",
+            hex::encode(wasm_hash())
+        );
+        assert!(stderr.next().unwrap().starts_with(&code_line));
+        assert_eq!(stderr.next(), None);
 
         assert_eq!(code_acked.code, 1);
         assert!(line_of(&code_acked.stdout, c.fake.ledger).contains(": changed and reviewed: "));

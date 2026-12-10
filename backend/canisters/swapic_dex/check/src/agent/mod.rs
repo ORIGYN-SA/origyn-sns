@@ -5,6 +5,11 @@
 //! against the root key (mainnet's, built in, unless `--fetch-root-key` asks a local network
 //! for its own). An answer that fails those checks fails the check; a call that gets no
 //! answer is a read error.
+//!
+//! With `--fetch-root-key` the tool talks only to a loopback address, and with no proxy:
+//! ic-agent's own HTTP client would send every request through `HTTP_PROXY`, `HTTPS_PROXY`
+//! or `ALL_PROXY` when one is set, and a proxy that answers the root key request answers
+//! every check.
 
 use std::fmt;
 use std::future::Future;
@@ -14,7 +19,7 @@ use std::time::Duration;
 use candid::utils::ArgumentEncoder;
 use candid::{CandidType, Nat, Principal};
 use ic_agent::agent_error::AgentError;
-use ic_agent::export::reqwest::Url;
+use ic_agent::export::reqwest::{self, Url};
 use ic_agent::hash_tree::{Label, LookupResult};
 use ic_agent::{Agent, Certificate};
 use ic_cbor::{CborValue, CertificateToCbor};
@@ -45,6 +50,12 @@ pub const MAINNET_URL: &str = "https://icp-api.io";
 /// error.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The largest reply body the tool reads: 4 MiB. The IC caps a reply at 2 MiB for an update
+/// call and 3 MiB for a query; the envelope, the signatures and the certificate around it add
+/// a few KiB. A body past 4 MiB is not from the IC, and the cap stops one that would fill
+/// memory.
+pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
+
 /// SNS-W, the NNS canister that deploys SNSes and keeps their blessed wasms:
 /// `qaa6y-5yaaa-aaaaa-aaafa-cai`.
 pub const SNS_W: Principal = Principal::from_slice(&[0, 0, 0, 0, 0, 0, 0, 10, 1, 1]);
@@ -64,7 +75,7 @@ pub enum NetworkError {
         url: String,
         message: String,
     },
-    /// `--fetch-root-key` for a host that is not this machine: a root key read from the
+    /// `--fetch-root-key` for a host that is not a loopback address: a root key read from the
     /// network it is meant to check would let a fake network pass every check.
     NotLocal {
         host: String,
@@ -75,8 +86,9 @@ pub enum NetworkError {
 }
 
 impl Network {
-    /// Refuses a URL that does not parse, and a root key fetch from any host but this
-    /// machine: `localhost`, `127.0.0.0/8` or `::1`.
+    /// Refuses a URL that does not parse, and a root key fetch from any host but a loopback
+    /// address written as one: `127.0.0.0/8` or `::1`. A name such as `localhost` is refused:
+    /// what it resolves to is up to the resolver and the hosts file.
     pub fn check(&self) -> Result<(), NetworkError> {
         let url = Url::parse(&self.url).map_err(|error| NetworkError::BadUrl {
             url: self.url.clone(),
@@ -102,18 +114,15 @@ impl Network {
     }
 }
 
-/// Whether `url` names this machine. The URL parser has already lowercased the host and
-/// written an IP address in its plain form; an IPv6 host keeps its brackets.
+/// Whether the host of `url` is a loopback IP address. The URL parser has already written
+/// an IP address in its plain form; an IPv6 host keeps its brackets. A name is never one.
 fn is_loopback(url: &Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
+    url.host_str().is_some_and(|host| {
+        host.trim_start_matches('[')
             .trim_end_matches(']')
             .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()),
-        None => false,
-    }
+            .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 impl fmt::Display for NetworkError {
@@ -122,7 +131,7 @@ impl fmt::Display for NetworkError {
             Self::BadUrl { url, message } => write!(f, "{url:?} is not a URL: {message}"),
             Self::NotLocal { host } => write!(
                 f,
-                "--fetch-root-key is refused for {host}: it is only for a local test network on this machine (localhost, 127.0.0.0/8 or ::1); mainnet's root key is built in, and a key read from the network it checks proves nothing"
+                "--fetch-root-key is refused for {host}: it is only for a local test network on this machine, named by a loopback address (127.0.0.0/8 or ::1, not a name such as localhost); mainnet's root key is built in, and a key read from the network it checks proves nothing"
             ),
             Self::Agent { message } => write!(f, "cannot reach the network: {message}"),
         }
@@ -137,8 +146,14 @@ async fn within<T>(timeout: Duration, future: impl Future<Output = T>) -> Result
 }
 
 /// Why an answer is not to be trusted, when ic-agent refused it because its certificate or
-/// signature does not verify, or its certificate does not answer what was asked. `None` for
-/// every other error: those are failed reads.
+/// signature does not verify, it does not decode, or its certificate does not answer what
+/// was asked or holds a value that does not read. `None` for every other error: those are
+/// failed reads.
+///
+/// A path the certificate proves absent is one of those: ic-agent looks up only paths an
+/// honest certificate holds, such as the time, the request status and the subnet's key. The
+/// state tree read of a canister looks up its own paths, so a canister that does not exist
+/// is a result there, not an error.
 fn untrusted_reason(error: &AgentError) -> Option<String> {
     match error {
         AgentError::CertificateOutdated(age) => Some(format!(
@@ -154,8 +169,12 @@ fn untrusted_reason(error: &AgentError) -> Option<String> {
         | AgentError::TooManySignatures { .. }
         | AgentError::DerKeyLengthMismatch { .. }
         | AgentError::DerPrefixMismatch { .. }
+        | AgentError::InvalidCborData(_)
+        | AgentError::LookupPathAbsent(_)
         | AgentError::LookupPathUnknown(_)
-        | AgentError::LookupPathError(_) => Some(error.to_string()),
+        | AgentError::LookupPathError(_)
+        | AgentError::InvalidRequestStatus(..)
+        | AgentError::Leb128ReadError(_) => Some(error.to_string()),
         _ => None,
     }
 }
@@ -266,8 +285,13 @@ impl AgentSource {
     ) -> Result<Self, NetworkError> {
         network.check()?;
         let agent_error = |message: String| NetworkError::Agent { message };
-        let agent = Agent::builder()
+        let mut builder = Agent::builder()
             .with_url(network.url.as_str())
+            .with_max_response_body_size(MAX_REPLY_BYTES);
+        if network.fetch_root_key {
+            builder = builder.with_http_client(local_client().map_err(agent_error)?);
+        }
+        let agent = builder
             .build()
             .map_err(|error| agent_error(error.to_string()))?;
         if network.fetch_root_key {
@@ -339,8 +363,32 @@ impl AgentSource {
                     call_error,
                 )
             })?;
-        candid::decode_one(&reply).map_err(|error| call_error(error.to_string()))
+        certified_reply(canister, method, &reply)
     }
+}
+
+/// The HTTP client of a local test network: ic-agent's own, without proxies. Each request
+/// goes straight to the loopback address of the URL, whatever `HTTP_PROXY`, `HTTPS_PROXY`,
+/// `ALL_PROXY` or the system's proxy settings say.
+fn local_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+/// An update call's reply as `R`. The subnet certified the reply, so one that does not
+/// decode fails the check: the canister itself answered something no honest one does.
+fn certified_reply<R: CandidType + DeserializeOwned>(
+    canister: Principal,
+    method: &str,
+    reply: &[u8],
+) -> Result<R, SourceError> {
+    candid::decode_one(reply).map_err(|error| SourceError::Untrusted {
+        answer: format!("the reply of {method} from {canister}"),
+        reason: format!("it does not decode: {error}"),
+    })
 }
 
 /// SNS-W's `list_deployed_snses` argument: an empty record.
@@ -506,14 +554,14 @@ impl Source for AgentSource {
 
     async fn upgrade_steps(
         &self,
-        governance: Option<Principal>,
+        governance: Principal,
         starting_at: Option<SnsVersion>,
         limit: u32,
     ) -> Result<Vec<SnsVersion>, SourceError> {
         let args = ListUpgradeSteps {
             limit,
             starting_at,
-            sns_governance_canister_id: governance,
+            sns_governance_canister_id: Some(governance),
         };
         let reply: UpgradeSteps = self.update(SNS_W, "list_upgrade_steps", (args,)).await?;
         Ok(reply

@@ -23,11 +23,14 @@ impl DexEnv {
         }
     }
 
-    /// Opens PocketIC's HTTP gateway and returns its URL. The clock catches up with the real
-    /// time first, which PocketIC then follows.
+    /// Opens PocketIC's HTTP gateway and returns its URL, named by its loopback address as
+    /// `--fetch-root-key` requires: PocketIC names it localhost. The clock catches up with the
+    /// real time first, which PocketIC then follows.
     pub fn open_gateway(&self) -> String {
         self.catch_up_clock();
-        self.pic.borrow_mut().make_live(None).to_string()
+        let mut url = self.pic.borrow_mut().make_live(None);
+        url.set_host(Some("127.0.0.1")).unwrap();
+        url.to_string()
     }
 
     /// Closes the gateway: rounds run only when the test asks for them again.

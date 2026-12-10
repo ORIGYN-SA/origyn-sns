@@ -14,10 +14,10 @@ use swapic_dex_core::store::{MemStore, StoreScan};
 use swapic_dex_core::types::{Account, Config};
 
 use crate::command::{CommandError, ATTEMPTS};
-use crate::hash::Hash256;
 use crate::init_arg::{self, InitCheck};
 use crate::log::{self, DEFAULT_MAX_EVENTS};
-use crate::source::{RootKey, Source};
+use crate::pins::{LogReport, Pins};
+use crate::source::Source;
 
 pub mod compare;
 pub mod fields;
@@ -33,8 +33,6 @@ pub struct VerifyOptions {
     /// The Init argument the DEX was installed with: the config of its install event must
     /// equal it.
     pub expect_init: Option<InitArgs>,
-    /// The module hash the DEX must run.
-    pub expect_module_hash: Option<Hash256>,
     /// The longest log the tool reads.
     pub max_events: u64,
 }
@@ -43,7 +41,6 @@ impl Default for VerifyOptions {
     fn default() -> Self {
         Self {
             expect_init: None,
-            expect_module_hash: None,
             max_events: DEFAULT_MAX_EVENTS,
         }
     }
@@ -60,24 +57,15 @@ pub struct RerunSummary {
     pub divergences: Vec<String>,
 }
 
-/// The module hash in the certified state tree against the one expected.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct HashCheck {
-    pub expected: Hash256,
-    pub found: Option<Hash256>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VerifyOutcome {
-    pub root_key: RootKey,
-    pub events: u64,
-    pub tip: Hash256,
+    #[serde(flatten)]
+    pub log: LogReport,
     pub rerun: RerunSummary,
     /// Invariants the rebuilt state breaks.
     pub broken_invariants: Vec<String>,
     pub compared: Compared,
     pub differences: Vec<Difference>,
-    pub module_hash: Option<HashCheck>,
     pub init: Option<InitCheck>,
 }
 
@@ -87,6 +75,7 @@ pub struct VerifyOutcome {
 pub async fn verify<S: Source>(
     source: &S,
     options: &VerifyOptions,
+    pins: &Pins,
 ) -> Result<VerifyOutcome, CommandError> {
     let mut known = Vec::new();
     for _ in 0..ATTEMPTS {
@@ -103,20 +92,8 @@ pub async fn verify<S: Source>(
             known = log.blocks;
             continue;
         }
-        let module_hash = match options.expect_module_hash {
-            Some(expected) => Some(HashCheck {
-                expected,
-                found: source
-                    .canister_info(source.dex())
-                    .await?
-                    .and_then(|info| info.module_hash),
-            }),
-            None => None,
-        };
         return Ok(VerifyOutcome {
-            root_key: source.root_key(),
-            events,
-            tip: log.tip,
+            log: LogReport::new(source.root_key(), &log, pins),
             rerun: RerunSummary {
                 events: rerun.events,
                 rerun: rerun.rerun,
@@ -125,7 +102,6 @@ pub async fn verify<S: Source>(
             broken_invariants: broken_invariants(&rebuilt),
             compared,
             differences,
-            module_hash,
             init: options
                 .expect_init
                 .as_ref()
@@ -219,30 +195,22 @@ fn divergence(divergence: &Divergence) -> String {
 
 impl VerifyOutcome {
     pub fn passed(&self) -> bool {
-        self.rerun.divergences.is_empty()
+        self.log.passed()
+            && self.rerun.divergences.is_empty()
             && self.broken_invariants.is_empty()
             && self.differences.is_empty()
-            && self
-                .module_hash
-                .as_ref()
-                .is_none_or(|check| check.found == Some(check.expected))
             && self.init.as_ref().is_none_or(InitCheck::passed)
     }
 
     /// The result as lines a person reads.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![
-            format!(
-                "event log: {} events, tip {}, {} and chained from the first event",
-                self.events, self.tip, self.root_key
-            ),
-            format!(
-                "rerun: {} of {} events run again, {} divergences",
-                self.rerun.rerun,
-                self.rerun.events,
-                self.rerun.divergences.len()
-            ),
-        ];
+        let mut lines = self.log.lines();
+        lines.push(format!(
+            "rerun: {} of {} events run again, {} divergences",
+            self.rerun.rerun,
+            self.rerun.events,
+            self.rerun.divergences.len()
+        ));
         lines.extend(
             self.rerun
                 .divergences
@@ -273,18 +241,6 @@ impl VerifyOutcome {
                 .iter()
                 .map(|difference| format!("difference: {difference}")),
         );
-        if let Some(check) = &self.module_hash {
-            lines.push(match check.found {
-                Some(found) if found == check.expected => {
-                    format!("module hash: {found}, as expected")
-                }
-                found => format!(
-                    "module hash: expected {}, the certified state tree has {}: FAILED",
-                    check.expected,
-                    found.map_or_else(|| "no code".to_owned(), |hash| hash.to_string())
-                ),
-            });
-        }
         if let Some(init) = &self.init {
             lines.extend(init.lines());
         }

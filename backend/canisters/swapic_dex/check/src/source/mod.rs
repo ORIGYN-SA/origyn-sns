@@ -188,12 +188,12 @@ pub trait Source {
     fn deployed_snses(&self) -> impl Future<Output = Result<Vec<DeployedSns>, SourceError>>;
 
     /// One page of SNS-W's `list_upgrade_steps`, as an update call: the complete versions on
-    /// the upgrade path of the SNS whose governance canister is `governance` (the main path
-    /// when `None`), from `starting_at` (the first version when `None`, else that version
-    /// first) and at most `limit` steps after it.
+    /// the upgrade path of the SNS whose governance canister is `governance` (SNS-W's main
+    /// path, unless that SNS has a path of its own), from `starting_at` (the first version
+    /// when `None`, else that version first) and at most `limit` steps after it.
     fn upgrade_steps(
         &self,
-        governance: Option<Principal>,
+        governance: Principal,
         starting_at: Option<SnsVersion>,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<SnsVersion>, SourceError>>;
