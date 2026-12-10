@@ -14,6 +14,7 @@ mod get_tokens;
 mod get_transfer;
 mod get_transfers;
 mod http_request;
+mod icrc10_supported_standards;
 mod quote;
 mod quote_many;
 
@@ -29,5 +30,6 @@ pub use get_ticks::*;
 pub use get_tokens::*;
 pub use get_transfer::*;
 pub use get_transfers::*;
+pub use icrc10_supported_standards::*;
 pub use quote::*;
 pub use quote_many::*;

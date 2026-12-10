@@ -154,6 +154,27 @@ type ConfigView = record {
   limits : Limits;
   paused : PauseState;
 };
+type ConsentInfo = record {
+  metadata : ConsentMessageMetadata;
+  consent_message : ConsentMessage;
+};
+type ConsentMessage = variant {
+  FieldsDisplayMessage : FieldsDisplay;
+  GenericDisplayMessage : text;
+};
+type ConsentMessageMetadata = record {
+  utc_offset_minutes : opt int16;
+  language : text;
+};
+type ConsentMessageRequest = record {
+  arg : blob;
+  method : text;
+  user_preferences : ConsentMessageSpec;
+};
+type ConsentMessageSpec = record {
+  metadata : ConsentMessageMetadata;
+  device_spec : opt DisplayMessageType;
+};
 type CreatePoolArgs = record {
   // Square root of the starting price (token1 per token0), Q64.96.
   sqrt_price_x96 : nat;
@@ -245,6 +266,8 @@ type Destination = variant {
   DexBalance : record { account : opt Account };
   Wallet : record { account : opt Account };
 };
+type DisplayMessageType = variant { GenericDisplay; FieldsDisplay };
+type ErrorInfo = record { description : text };
 // What an event did. It mirrors the stored kind field by field, with token ids shown as
 // ledger principals, pool ids as pool keys, and amounts as `nat`.
 type EventKindView = variant {
@@ -400,6 +423,10 @@ type FeesCollectedRecord = record {
   fees0 : nat;
   fees1 : nat;
 };
+type FieldsDisplay = record {
+  fields : vec record { text; Value };
+  intent : text;
+};
 type GetBalancesArgs = record {
   owner : principal;
   start_after : opt BalanceCursor;
@@ -477,6 +504,12 @@ type HopResult = record {
   token_out : principal;
   protocol_fee : nat;
   lp_fee : nat;
+};
+type Icrc21Error = variant {
+  GenericError : record { description : text; error_code : nat };
+  InsufficientPayment : ErrorInfo;
+  UnsupportedCanisterCall : ErrorInfo;
+  ConsentMessageUnavailable : ErrorInfo;
 };
 // The argument of the first install.
 type InitArgs = record {
@@ -795,14 +828,15 @@ type RemoveLiquidityOk = record {
 };
 type Result = variant { Ok : AddLiquidityOk; Err : AddLiquidityError };
 type Result_1 = variant { Ok : CollectFeesOk; Err : LiquidityFailure };
+type Result_10 = variant { Ok : WithdrawOk; Err : WithdrawError };
 type Result_2 = variant { Ok : PoolView; Err : CreatePoolError };
 type Result_3 = variant { Ok : DepositOk; Err : DepositError };
 type Result_4 = variant { Ok : PauseState; Err : GuardianError };
-type Result_5 = variant { Ok : QuoteOk; Err : SwapFailure };
-type Result_6 = variant { Ok : RemoveLiquidityOk; Err : LiquidityFailure };
-type Result_7 = variant { Ok : SwapOk; Err : SwapError };
-type Result_8 = variant { Ok : text; Err : text };
-type Result_9 = variant { Ok : WithdrawOk; Err : WithdrawError };
+type Result_5 = variant { Ok : ConsentInfo; Err : Icrc21Error };
+type Result_6 = variant { Ok : QuoteOk; Err : SwapFailure };
+type Result_7 = variant { Ok : RemoveLiquidityOk; Err : LiquidityFailure };
+type Result_8 = variant { Ok : SwapOk; Err : SwapError };
+type Result_9 = variant { Ok : text; Err : text };
 // Why a transfer was sent once more with a new time.
 type RetryReasonRecord = variant { CreatedInFuture; TooOld };
 // Actions of the safety vote.
@@ -847,6 +881,7 @@ type Source = variant {
 };
 // Where an operation's input came from; the account is in the event.
 type SourceKind = variant { DexBalance; Wallet };
+type SupportedStandard = record { url : text; name : text };
 type SwapArgs = record {
   to : Destination;
   from : Source;
@@ -1090,6 +1125,12 @@ type UpgradeArgs = record {
   version : BuildVersion;
   commit_hash : text;
 };
+type Value = variant {
+  Text : record { content : text };
+  TokenAmount : record { decimals : nat8; amount : nat64; symbol : text };
+  TimestampSeconds : record { amount : nat64 };
+  DurationSeconds : record { amount : nat64 };
+};
 type WithdrawArgs = record {
   to : opt Account;
   token : principal;
@@ -1171,14 +1212,18 @@ service : (Args) -> {
   get_transfers : (GetTransfersArgs) -> (vec TransferView) query;
   // A guardian key pauses switches or tokens. It can never unpause or do anything else.
   guardian_pause : (vec PauseTarget) -> (Result_4);
+  icrc10_supported_standards : () -> (vec SupportedStandard) query;
+  // ICRC-21: the text a wallet shows before the user signs a call to the DEX. Any caller may
+  // ask, the anonymous principal included; asking changes nothing.
+  icrc21_canister_call_consent_message : (ConsentMessageRequest) -> (Result_5);
   // Opens a new position; it gets the next number, never used before.
   open_position : (OpenPositionArgs) -> (Result);
   // What a swap of one route would take and give, without ledger fees.
-  quote : (QuoteArgs) -> (Result_5) query;
+  quote : (QuoteArgs) -> (Result_6) query;
   // `quote` for several routes at once, one answer per route.
-  quote_many : (vec QuoteArgs) -> (vec Result_5) query;
+  quote_many : (vec QuoteArgs) -> (vec Result_6) query;
   // Removes liquidity from a position and delivers each token with its earned fees.
-  remove_liquidity : (RemoveLiquidityArgs) -> (Result_6);
+  remove_liquidity : (RemoveLiquidityArgs) -> (Result_7);
   // SNS governance only: runs an adopted safety proposal. A refused check rejects the call
   // before anything is written, so the proposal shows as failed.
   safety_actions : (vec SafetyAction) -> ();
@@ -1187,17 +1232,17 @@ service : (Args) -> {
   settings_actions : (vec SettingsAction) -> ();
   // Swaps along a route of one to four pools. What you set is what lands: a wallet receives
   // at least the minimum after the ledger fee.
-  swap : (SwapArgs) -> (Result_7);
+  swap : (SwapArgs) -> (Result_8);
   // SNS governance only: runs an adopted treasury proposal. A refused check rejects the call
   // before anything is written, so the proposal shows as failed. Once committed, the
   // withdrawals are sent; one the ledger refuses goes back into the protocol fees.
   treasury_actions : (vec TreasuryAction) -> ();
   // SNS governance only: checks a safety proposal and returns the text voters read.
-  validate_safety_actions : (vec SafetyAction) -> (Result_8);
+  validate_safety_actions : (vec SafetyAction) -> (Result_9);
   // SNS governance only: checks a settings proposal and returns the text voters read.
-  validate_settings_actions : (vec SettingsAction) -> (Result_8);
+  validate_settings_actions : (vec SettingsAction) -> (Result_9);
   // SNS governance only: checks a treasury proposal and returns the text voters read.
-  validate_treasury_actions : (vec TreasuryAction) -> (Result_8);
+  validate_treasury_actions : (vec TreasuryAction) -> (Result_9);
   // The recipient receives exactly `amount`; your DEX balance pays `amount` plus the ledger fee.
-  withdraw : (WithdrawArgs) -> (Result_9);
+  withdraw : (WithdrawArgs) -> (Result_10);
 }
