@@ -38,7 +38,7 @@ use crate::state::{mutate_state, read_state};
 use alloy_primitives::{hex, U256};
 use gldt_swap_common::bridge::{ChainConfig, EvmChain, InboundStatus};
 use std::collections::BTreeMap;
-use tracing::info;
+use tracing::{error, info};
 use utils::env::Environment;
 
 /// A scrape reads at most this many batches of logs (1,000 burns at 50 per batch), so one scrape
@@ -757,8 +757,14 @@ fn commit(
     })
 }
 
-/// Saves checked burns, the next ids in order, in one synchronous step: the records, the queue
-/// and the next burn id move together or not at all. Returns how many were saved.
+/// Saves checked burns, the next ids in order, in one synchronous step: the records, the queue,
+/// the next burn id and the supply reading move together or not at all. Returns how many were
+/// saved.
+///
+/// The supply reading counts every burn that was not saved when it was taken: a burn after its
+/// block as supply, an unconfirmed one at or below it as unsaved. A burn saved now goes into the
+/// unminted total, so it leaves the reading, or the guard counts it twice and holds every mint
+/// until a scrape reads all new ids (audit A5).
 fn commit_burns(chain: EvmChain, v: &View, records: Vec<InboundRecord>) -> Result<u64, Fail> {
     if records.is_empty() {
         return Ok(0);
@@ -795,6 +801,22 @@ fn commit_burns(chain: EvmChain, v: &View, records: Vec<InboundRecord>) -> Resul
         let count = records.len() as u64;
         c.next_burn_id = c.next_burn_id.saturating_add(count);
         track_cursor(c, before, now);
+        let saved = records
+            .iter()
+            .fold(U256::ZERO, |sum, r| sum.saturating_add(r.amount));
+        if let Some(reading) = c.supply.as_mut() {
+            match reading.total_supply.checked_sub(saved) {
+                Some(rest) => reading.total_supply = rest,
+                // cannot happen: the reading holds every burn saved after it. Kept as it is,
+                // the guard counts more, never less
+                None => error!(
+                    ?chain,
+                    reading = %reading.total_supply,
+                    %saved,
+                    "the supply reading is below the burns saved after it"
+                ),
+            }
+        }
         save_burns(bridge, v.deployment, records);
         Ok(count)
     })
@@ -808,7 +830,7 @@ mod tests {
     use crate::bridge::evm::abi::{BridgeInfo, RawLog, BURNED_TO_ICP_TOPIC};
     use crate::bridge::evm::address::parse_address;
     use crate::bridge::evm::principal::encode_icp_principal;
-    use crate::bridge::inbound::evm_side;
+    use crate::bridge::inbound::{evm_side, guard_holds};
     use crate::bridge::rpc::{EvmReader, RpcError};
     use crate::bridge::stable::{with_inbound, with_queue};
     use crate::bridge::state::{BridgeState, ChainState, EvmSigner, SupplyReading, Window};
@@ -1411,6 +1433,38 @@ mod tests {
         assert_eq!(evm_side(&side, side.unminted_e8s) - ethereum, supply0());
     }
 
+    /// Audit A5: a scrape that stops at the first unconfirmed burn, with more ids after its
+    /// batch, keeps the supply reading it had. The burns it saves are in that reading, and now in
+    /// the unminted total too: they must count once, or the guard holds every mint.
+    #[test]
+    fn burns_saved_after_the_supply_reading_count_once() {
+        setup_chain(open_chain(900));
+        mutate_state(|s| s.data.bridge.unminted_e8s = U256::ZERO);
+        // 40 confirmed burns, then 20 in the newest blocks: the first batch, ids 7 to 56, holds
+        // an unconfirmed one, so the scrape stops with ids 57 to 66 not read
+        let blocks: Vec<u64> = [vec![950; 40], vec![990; 20]].concat();
+        let reader = FakeReader::new(1_000).with_logs(burns_at(&blocks));
+        assert_eq!(tick(&reader), 40);
+        assert_eq!(chain_state().next_burn_id, NEXT + 40);
+
+        // truth: 1000 GLDT minted on the chain; 60 burned there, 40 of them saved for minting
+        let side = bridge();
+        let ethereum = side
+            .chain_state(EvmChain::Ethereum)
+            .and_then(|c| c.supply.clone())
+            .map_or(U256::ZERO, |r| r.total_supply);
+        assert_eq!(evm_side(&side, side.unminted_e8s) - ethereum, supply0());
+        let bridged_out: u128 = (supply0() + ethereum).to();
+        mutate_state(|s| s.data.bridge.bridged_out = bridged_out);
+        assert!(!guard_holds(&bridge(), bridge().unminted_e8s));
+
+        // the next scrape reads every id and takes a new reading: still the truth
+        reader.move_to(1_020);
+        assert_eq!(tick(&reader), 20);
+        let side = bridge();
+        assert_eq!(evm_side(&side, side.unminted_e8s) - ethereum, supply0());
+    }
+
     #[test]
     fn burns_all_in_the_newest_blocks_move_the_cursor_and_save_nothing() {
         setup_chain(open_chain(900));
@@ -1464,8 +1518,8 @@ mod tests {
     }
 
     /// A scrape reads at most [MAX_BATCHES_PER_TICK] batches. With more burns the cursor stays:
-    /// later burns may be at or below the confirmed block. The supply reading stays too, so it
-    /// still counts the saved burns as unburned: the guard sees more, never less.
+    /// later burns may be at or below the confirmed block. The supply reading stays at its block,
+    /// less the saved burns, which the unminted total now counts.
     #[test]
     fn a_scrape_reads_a_bounded_number_of_batches() {
         setup_chain(open_chain(100));
@@ -1476,7 +1530,13 @@ mod tests {
         let chain = chain_state();
         assert_eq!(chain.last_scraped_block, 100);
         assert_eq!(chain.next_burn_id, NEXT + MAX_BATCHES_PER_TICK as u64 * 50);
-        assert_eq!(chain.supply, open_chain(100).supply);
+        assert_eq!(
+            chain.supply,
+            Some(SupplyReading {
+                block: 100,
+                total_supply: supply0() - gldt(MAX_BATCHES_PER_TICK as u64 * 50),
+            })
+        );
 
         reader.clear_calls();
         reader.move_to(410);
@@ -1487,8 +1547,9 @@ mod tests {
         assert_eq!(queued_ids(), (NEXT..NEXT + total).collect::<Vec<_>>());
     }
 
-    /// A logs call fails after a batch was saved: the saved burns stay, the cursor and the supply
-    /// reading stay, and the next scrape goes on from the next id.
+    /// A logs call fails after a batch was saved: the saved burns stay, the cursor stays, the
+    /// supply reading stays at its block less the saved burns, and the next scrape goes on from
+    /// the next id.
     #[test]
     fn a_failed_logs_call_keeps_the_saved_batches_and_the_next_scrape_goes_on() {
         setup_chain(open_chain(100));
@@ -1500,7 +1561,13 @@ mod tests {
         assert_eq!(chain.next_burn_id, NEXT + 50);
         assert_eq!(chain.last_scraped_block, 100);
         assert_eq!(chain.failed_ticks, 1);
-        assert_eq!(chain.supply, open_chain(100).supply);
+        assert_eq!(
+            chain.supply,
+            Some(SupplyReading {
+                block: 100,
+                total_supply: supply0() - gldt(50),
+            })
+        );
 
         // the failure grew the margin by 6 blocks: the next scrape reads block 388
         *reader.fail_logs_call.borrow_mut() = None;

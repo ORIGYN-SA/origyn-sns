@@ -43,7 +43,9 @@ pub struct Window {
     pub total_supply: U256,
 }
 
-/// The chain's `totalSupply` at a block, saved with a window's last batch.
+/// What the chain holds that is not in the unminted total: its `totalSupply` at `block`, plus
+/// the burns not saved then, less the burns saved since. A scrape that reads every new burn id
+/// takes a new one.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyReading {
     pub block: u64,
