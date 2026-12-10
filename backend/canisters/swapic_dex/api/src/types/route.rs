@@ -122,5 +122,16 @@ with_common_errors! {
             amount_out: Nat,
             fee: Nat,
         },
+        /// `quote_many` only: the route is past the most routes one call prices.
+        TooManyRoutes {
+            max: u32,
+            len: u64,
+        },
+        /// `quote_many` only: the routes before this one used up the steps one call prices
+        /// (`limit`, the `max_quote_steps` limit). A swap of this route may still run; quote it
+        /// alone.
+        QuoteStepsUsedUp {
+            limit: u32,
+        },
     }
 }

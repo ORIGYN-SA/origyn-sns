@@ -11,10 +11,10 @@ use candid::Principal;
 use super::{diff, ReplayError, StateDiff};
 use crate::events::{
     Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
-    RefundReason, Source, Swapped,
+    RefundReason, Swapped,
 };
 use crate::ops::{
-    self, AddLiquidityArgs, AddRequest, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
+    self, AddLiquidityArgs, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
     DepositFailure, Destination, LiquidityAmounts, LiquidityFailure, OpenPositionArgs,
     RemoveLiquidityArgs, SwapArgs, SwapFailure,
 };
@@ -306,28 +306,6 @@ fn swap<S: Store>(
         .map_err(RerunFailure::Swap)
 }
 
-/// The amount of `token` that left the books in `deliveries`: a credit in full, a
-/// withdrawal's amount with its fee.
-fn delivered(deliveries: &[Delivery], token: TokenId) -> u128 {
-    deliveries
-        .iter()
-        .map(|delivery| match *delivery {
-            Delivery::DexBalance {
-                token: sent,
-                amount,
-                ..
-            } if sent == token => amount,
-            Delivery::Wallet {
-                token: sent,
-                amount,
-                fee,
-                ..
-            } if sent == token => amount.saturating_add(fee),
-            _ => 0,
-        })
-        .fold(0, u128::saturating_add)
-}
-
 /// The recorded wallet deposits of an add, per pool token.
 fn deposit_pair(deposits: &[DepositReceipt], pool: &PoolState) -> [Option<DepositReceipt>; 2] {
     [pool.token0, pool.token1].map(|token| {
@@ -338,9 +316,9 @@ fn deposit_pair(deposits: &[DepositReceipt], pool: &PoolState) -> [Option<Deposi
     })
 }
 
-/// A recorded add. A wallet add records what went back, so its desired amounts are known
-/// and the whole operation runs again; an add from a DEX balance moves only what entered the
-/// pool, so it runs again with the recorded liquidity.
+/// A recorded add, run again from its request: the desired amounts and the minimums. The
+/// liquidity is computed again at the price before the event, never taken from the record, so
+/// a recorded liquidity the request does not give is a divergence.
 fn liquidity_added<S: Store>(
     ov: &mut Overlay<'_, S>,
     added: &LiquidityAdded,
@@ -350,42 +328,34 @@ fn liquidity_added<S: Store>(
         .pool(added.pool)
         .ok_or(RerunFailure::MissingPool(added.pool))?;
     let amounts = LiquidityAmounts {
-        amount0_desired: added
-            .amount0
-            .saturating_add(delivered(&added.returned, pool.token0)),
-        amount1_desired: added
-            .amount1
-            .saturating_add(delivered(&added.returned, pool.token1)),
+        amount0_desired: added.desired.amount0,
+        amount1_desired: added.desired.amount1,
         amount0_min: added.minimums.amount0,
         amount1_min: added.minimums.amount1,
     };
     let deposits = deposit_pair(&added.deposits, &pool);
-    let open = OpenPositionArgs {
-        owner: added.owner,
-        source: added.source,
-        pool: added.pool,
-        tick_lower: added.tick_lower,
-        tick_upper: added.tick_upper,
-        amounts,
-        deadline: None,
-        deposits,
-    };
-    let add = AddLiquidityArgs {
-        from: added.from,
-        source: added.source,
-        position: added.position,
-        amounts,
-        deadline: None,
-        deposits,
-    };
-    let liquidity = added.liquidity_added;
-    let result = match (added.source, added.opened) {
-        (Source::Wallet, true) => ops::open_position(ov, &open, commit),
-        (Source::Wallet, false) => ops::add_liquidity(ov, &add, commit),
-        (Source::DexBalance, true) => {
-            ops::add_exact(ov, AddRequest::Open(&open), liquidity, commit)
-        }
-        (Source::DexBalance, false) => ops::add_exact(ov, AddRequest::Add(&add), liquidity, commit),
+    let result = if added.opened {
+        let args = OpenPositionArgs {
+            owner: added.owner,
+            source: added.source,
+            pool: added.pool,
+            tick_lower: added.tick_lower,
+            tick_upper: added.tick_upper,
+            amounts,
+            deadline: None,
+            deposits,
+        };
+        ops::open_position(ov, &args, commit)
+    } else {
+        let args = AddLiquidityArgs {
+            from: added.from,
+            source: added.source,
+            position: added.position,
+            amounts,
+            deadline: None,
+            deposits,
+        };
+        ops::add_liquidity(ov, &args, commit)
     };
     result
         .map(|payload| EventKind::LiquidityAdded(Box::new(payload)))

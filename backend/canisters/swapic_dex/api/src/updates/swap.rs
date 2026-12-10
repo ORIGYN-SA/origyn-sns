@@ -1,6 +1,6 @@
 //! One call that swaps along a route of 1 to 4 hops, all or nothing.
 
-use candid::{CandidType, Nat};
+use candid::{CandidType, Nat, Principal};
 use serde::Deserialize;
 
 use crate::{Delivery, Destination, HopResult, Source, SwapFailure, SwapRoute, TransferFromError};
@@ -39,13 +39,24 @@ pub enum SwapError {
     DepositFailed(TransferFromError),
     /// The ledger could not be called; nothing moved.
     LedgerCallFailed { message: String },
-    /// The ledger's answer was lost; no swap. If the deposit went through, it goes back to
-    /// your wallet when it settles.
-    DepositPending { transfer_id: u64 },
+    /// The ledger's answer was lost, or the settle timer took the deposit over; no swap. If
+    /// the deposit went through, it goes back to your wallet when it settles. `error` is why
+    /// the swap failed when it ran after the deposit landed; null when it never ran.
+    DepositPending {
+        transfer_id: u64,
+        error: Option<SwapFailure>,
+    },
     /// Your deposit arrived but the swap could not run; it was sent back (an amount at or
     /// below the ledger fee stays in your DEX balance).
     Refunded {
         error: SwapFailure,
         refund: Box<Delivery>,
+    },
+    /// Your deposit landed at `block_index`, but the DEX could not save it or its refund; no
+    /// swap. The settle timer sends it back to your wallet when it settles it.
+    DepositNotSaved {
+        token: Principal,
+        block_index: Nat,
+        message: String,
     },
 }

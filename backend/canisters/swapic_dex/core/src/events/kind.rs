@@ -415,6 +415,16 @@ pub struct Minimums {
     pub amount1: u128,
 }
 
+/// The most of each token an add was allowed to take: Uniswap's `amount0Desired` and
+/// `amount1Desired`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct DesiredAmounts {
+    #[cbor(n(0), with = "cbor::uint128")]
+    pub amount0: u128,
+    #[cbor(n(1), with = "cbor::uint128")]
+    pub amount1: u128,
+}
+
 /// One hop of a swap as it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct HopRecord {
@@ -520,6 +530,9 @@ pub struct LiquidityAdded {
     /// desired amount, of exactly that amount, in token order. Empty for a DEX balance source.
     #[n(16)]
     pub deposits: Vec<DepositReceipt>,
+    /// With `minimums`, the request: `replay::rerun` computes the liquidity again from it.
+    #[n(17)]
+    pub desired: DesiredAmounts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]

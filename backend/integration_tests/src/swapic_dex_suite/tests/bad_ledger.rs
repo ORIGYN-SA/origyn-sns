@@ -1442,3 +1442,421 @@ fn row_24_huge_balance_and_allowance_answers_change_nothing() {
         c.assert_bystander_unharmed();
     });
 }
+
+// The swap and liquidity parts of rows 7, 8, 18 and 20.
+
+use swapic_dex_api_canister::add_liquidity::{self, AddLiquidityError, AddLiquidityOk};
+use swapic_dex_api_canister::swap::{self, SwapError, SwapOk};
+use swapic_dex_api_canister::{
+    Delivery, LiquidityAmounts, LiquidityFailure, SwapFailure, WithdrawalStatus,
+};
+
+use crate::swapic_dex_suite::setup::trading::{
+    add_args, amounts, exact_input, exact_output, from_dex, from_wallet, nat, open_args, quote_of,
+    raw, reserve, swap_args, to_dex, to_wallet, withdrawal_of, Pool, FEE_MEDIUM,
+};
+
+/// The account of the ledger of `token` itself, which only that ledger controls.
+fn ledger_account(token: Token) -> Account {
+    Account {
+        owner: token.ledger,
+        subaccount: None,
+    }
+}
+
+/// A range the price stays out of, so that a position there holds only `token`, and the
+/// amounts that put `amount` of `token` in it.
+fn one_sided(pool: &Pool, token: Token, amount: u128) -> ((i32, i32), LiquidityAmounts) {
+    if token == pool.token0 {
+        ((600, 1_200), amounts(amount, 0))
+    } else {
+        ((-1_200, -600), amounts(0, amount))
+    }
+}
+
+/// The ledger of `token` calls `outer` as itself and, while the DEX waits for the `method`
+/// transfer that call makes, calls `inner`. Returns both replies.
+fn with_reentry(
+    c: &CustodyEnv,
+    token: Token,
+    method: Method,
+    outer: OutgoingCall,
+    inner: OutgoingCall,
+) -> (Vec<u8>, Vec<u8>) {
+    let fake = c.fake_ledger(token);
+    let earlier = fake.reentries().len();
+    fake.misbehave_next(method, Misbehaviour::Reenter(inner), 1);
+    let outer = fake
+        .call_as_ledger(outer)
+        .expect("the ledger's call failed");
+    let inner = fake.reentries()[earlier]
+        .clone()
+        .expect("the reentrant call failed");
+    (outer, inner)
+}
+
+fn swapped(reply: &[u8]) -> SwapOk {
+    let reply: swap::Response = CustodyEnv::decode(reply);
+    reply.expect("the swap failed")
+}
+
+fn added(reply: &[u8]) -> AddLiquidityOk {
+    let reply: add_liquidity::Response = CustodyEnv::decode(reply);
+    reply.expect("the liquidity was not added")
+}
+
+/// `reply` refuses a liquidity call for lack of `token` in a DEX balance holding `balance`.
+fn refused_for_balance(reply: &[u8], token: Token, balance: u128) {
+    let reply: add_liquidity::Response = CustodyEnv::decode(reply);
+    assert!(
+        matches!(
+            &reply,
+            Err(AddLiquidityError::Rejected(LiquidityFailure::InsufficientDexBalance {
+                token: refused,
+                balance: held,
+                ..
+            })) if *refused == token.ledger && *held == nat(balance)
+        ),
+        "{reply:?}"
+    );
+}
+
+/// Rows 7 and 8 for swaps: the ledger answers the deposit of a swap from bob's empty wallet
+/// with `lie`. The swap runs on the deposit that never happened and bob takes real tokens,
+/// but only out of the pools of the lying token; no pool pays more than it holds, and every
+/// other pool stays as it was.
+fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let honest = c.liquid_pool(c.icrc, c.add_fake(FAKE_FEE), FEE_MEDIUM);
+        let mut untouched = vec![(honest, c.pool_view(&honest))];
+        for token in [c.fake, c.fake_other] {
+            let pool = c.liquid_pool(token, c.icrc, FEE_MEDIUM);
+            let held = reserve(&c.pool_view(&pool), c.icrc);
+            let take = held / 10 * 9;
+            let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], take, 0);
+            let cost = raw(&c.quote(&quote_of(&route)).expect("no quote").amount_in);
+            let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], take, cost);
+            let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
+            c.fake_ledger(token)
+                .misbehave_next(Method::TransferFrom, lie(Nat::from(77u8)), 1);
+            let ok = c.swap(bob().owner, &args).expect("the swap failed");
+            assert_eq!((raw(&ok.amount_in), raw(&ok.amount_out)), (cost, take));
+            assert_eq!(c.balance(bob(), c.icrc), take);
+            assert_eq!(reserve(&c.pool_view(&pool), c.icrc), held - take);
+            // The token's books count tokens its ledger never moved.
+            let numbers = c.solvency(token);
+            assert_eq!(numbers.held + cost, numbers.books);
+            c.skip_solvency(token);
+            // What bob took is real: he withdraws it.
+            let wallet = c.wallet(c.icrc, bob());
+            CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, take - REAL_FEE, None));
+            assert_eq!(c.wallet(c.icrc, bob()), wallet + take - REAL_FEE);
+            // However much the ledger lets him pay, the pool pays no more than it holds.
+            let left = held - take;
+            let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], left + 1, 1 << 100);
+            let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
+            let reply = c.moves_nothing(|| c.swap(bob().owner, &args));
+            let short = SwapFailure::NotEnoughLiquidity { pool: pool.key };
+            assert_eq!(reply, Err(SwapError::Rejected(short)));
+            // The pools without this token, and the pools of the other lying token, did not
+            // move.
+            for (pool, view) in &untouched {
+                assert_eq!(c.pool_view(pool), *view);
+            }
+            untouched.push((pool, c.pool_view(&pool)));
+        }
+        c.assert_bystander_unharmed();
+    });
+}
+
+/// Rows 8 and 20 for swaps: alice swaps from her DEX balance to bob's wallet, and the ledger
+/// answers the withdrawal of the output with `lie`. The DEX books it as paid while bob got
+/// nothing, and still holds the tokens: only bob, a user of that token, is hurt.
+fn fake_output_withdrawals_hurt_only_their_recipient(lie: fn(Nat) -> Misbehaviour) {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let honest = c.liquid_pool(c.icrc, c.add_fake(FAKE_FEE), FEE_MEDIUM);
+        let untouched = c.pool_view(&honest);
+        c.deposit_ok(c.icrc, alice(), 200_000);
+        for token in [c.fake, c.fake_other] {
+            let pool = c.liquid_pool(token, c.icrc, FEE_MEDIUM);
+            let before = c.solvency(token);
+            let pool_held = reserve(&c.pool_view(&pool), token);
+            let alice_held = c.balance(alice(), c.icrc);
+            c.fake_ledger(token)
+                .misbehave_next(Method::Transfer, lie(Nat::from(5u8)), 1);
+            let route = exact_input(c.icrc, &[(token, FEE_MEDIUM)], 100_000, 0);
+            let args = swap_args(route, from_dex(alice()), to_wallet(bob()));
+            let sent = withdrawal_of(&c.swap(alice().owner, &args).expect("the swap failed"));
+            assert_eq!(
+                sent.status,
+                WithdrawalStatus::Completed {
+                    block_index: Nat::from(5u8)
+                }
+            );
+            let paid = raw(&sent.amount) + raw(&sent.fee);
+            assert_eq!(c.balance(alice(), c.icrc), alice_held - 100_000);
+            assert_eq!(reserve(&c.pool_view(&pool), token), pool_held - paid);
+            // Booked as paid; bob got nothing, and the DEX still holds the tokens.
+            assert_eq!(c.wallet(token, bob()), 0);
+            let after = c.solvency(token);
+            assert_eq!(after.held, before.held);
+            assert_eq!(after.held, after.books + paid);
+            c.skip_solvency(token);
+        }
+        assert_eq!(c.pool_view(&honest), untouched);
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_7_a_fake_deposit_lets_a_swap_drain_only_the_pools_of_its_token() {
+    fake_deposits_drain_only_their_pools(Misbehaviour::FakeOk);
+}
+
+#[test]
+fn row_8_a_fake_duplicate_deposit_lets_a_swap_drain_only_the_pools_of_its_token() {
+    fake_deposits_drain_only_their_pools(Misbehaviour::FakeDuplicate);
+}
+
+#[test]
+fn row_8_a_fake_duplicate_for_a_swap_output_hurts_only_its_recipient() {
+    fake_output_withdrawals_hurt_only_their_recipient(Misbehaviour::FakeDuplicate);
+}
+
+#[test]
+fn row_20_a_fake_withdrawal_of_a_swap_output_hurts_only_its_recipient() {
+    fake_output_withdrawals_hurt_only_their_recipient(Misbehaviour::FakeOk);
+}
+
+#[test]
+fn row_18_a_ledger_that_calls_back_during_a_swap_cannot_spend_twice() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let pool = c.liquid_pool(token, c.icrc, FEE_MEDIUM);
+        let attacker = ledger_account(token);
+        let fake = c.fake_ledger(token);
+        fake.mint(attacker, 1_000_000);
+        fake.set_allowance(attacker, c.dex_account(), 1_000_000);
+        let dex = c.dex_id();
+        let amount = 10_000;
+        let (ticks, desired) = one_sided(&pool, token, amount);
+        let open = open_args(&pool, ticks, desired.clone(), from_wallet(attacker));
+        let opened = added(
+            &fake
+                .call_as_ledger(OutgoingCall::new(dex, "open_position", open))
+                .unwrap(),
+        );
+        let id = opened.position_id;
+        let sell = |from| {
+            let route = exact_input(token, &[(c.icrc, FEE_MEDIUM)], amount, 0);
+            OutgoingCall::new(dex, "swap", swap_args(route, from, to_dex(attacker)))
+        };
+        let held = c.balance(attacker, token);
+        let mut bought = 0;
+
+        // A swap from the wallet, and while the DEX waits for its deposit, the ledger spends
+        // the deposit again from the DEX balance: by a swap, a withdrawal or add_liquidity.
+        // A deposit is credited only after its answer, so each sees only what was there.
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            sell(from_wallet(attacker)),
+            sell(from_dex(attacker)),
+        );
+        bought += raw(&swapped(&outer).amount_out);
+        let inner: swap::Response = CustodyEnv::decode(&inner);
+        let short = SwapFailure::InsufficientDexBalance {
+            token: token.ledger,
+            balance: nat(held),
+            required: nat(amount),
+        };
+        assert_eq!(inner, Err(SwapError::Rejected(short)));
+
+        let withdrawal = CustodyEnv::withdraw_args(token, amount, attacker, None);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            sell(from_wallet(attacker)),
+            OutgoingCall::new(dex, "withdraw", withdrawal),
+        );
+        bought += raw(&swapped(&outer).amount_out);
+        let inner: withdraw::Response = CustodyEnv::decode(&inner);
+        let short = WithdrawError::InsufficientDexBalance {
+            token: token.ledger,
+            balance: nat(held),
+            required: nat(amount + FAKE_FEE),
+        };
+        assert_eq!(inner, Err(short));
+
+        let add = add_args(id, desired, from_dex(attacker));
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            sell(from_wallet(attacker)),
+            OutgoingCall::new(dex, "add_liquidity", add),
+        );
+        bought += raw(&swapped(&outer).amount_out);
+        refused_for_balance(&inner, token, held);
+        assert_eq!(c.position(id).unwrap().liquidity, opened.liquidity);
+
+        // A deposit while the DEX waits: two deposits, each counted once.
+        let deposit = CustodyEnv::deposit_args(token, amount, attacker);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            sell(from_wallet(attacker)),
+            OutgoingCall::new(dex, "deposit", deposit),
+        );
+        bought += raw(&swapped(&outer).amount_out);
+        let inner: deposit::Response = CustodyEnv::decode(&inner);
+        assert!(inner.is_ok(), "{inner:?}");
+        assert_eq!(c.balance(attacker, token), held + amount);
+        assert_eq!(c.balance(attacker, c.icrc), bought);
+
+        // Everything bought, swapped back to the wallet; while the DEX sends the output, the
+        // same swap again: its input left the DEX balance before the call.
+        let route = exact_input(c.icrc, &[(token, FEE_MEDIUM)], bought, 0);
+        let back = swap_args(route, from_dex(attacker), to_wallet(attacker));
+        let wallet = c.wallet(token, attacker);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::Transfer,
+            OutgoingCall::new(dex, "swap", back.clone()),
+            OutgoingCall::new(dex, "swap", back),
+        );
+        let sent = withdrawal_of(&swapped(&outer));
+        assert!(matches!(sent.status, WithdrawalStatus::Completed { .. }));
+        let inner: swap::Response = CustodyEnv::decode(&inner);
+        let short = SwapFailure::InsufficientDexBalance {
+            token: c.icrc.ledger,
+            balance: nat(0),
+            required: nat(bought),
+        };
+        assert_eq!(inner, Err(SwapError::Rejected(short)));
+        assert_eq!(c.balance(attacker, c.icrc), 0);
+        assert_eq!(c.wallet(token, attacker), wallet + raw(&sent.amount));
+        c.assert_bystander_unharmed();
+    });
+}
+
+#[test]
+fn row_18_a_ledger_that_calls_back_during_add_liquidity_cannot_spend_twice() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let pool = c.liquid_pool(token, c.icrc, FEE_MEDIUM);
+        let attacker = ledger_account(token);
+        let fake = c.fake_ledger(token);
+        fake.mint(attacker, 1_000_000);
+        fake.set_allowance(attacker, c.dex_account(), 1_000_000);
+        let dex = c.dex_id();
+        let amount = 10_000;
+        let (ticks, desired) = one_sided(&pool, token, amount);
+
+        // A position opened from the wallet, and while the DEX waits for its deposit, the
+        // same from the DEX balance: the deposit is credited only after its answer.
+        let open = |from| {
+            let args = open_args(&pool, ticks, desired.clone(), from);
+            OutgoingCall::new(dex, "open_position", args)
+        };
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            open(from_wallet(attacker)),
+            open(from_dex(attacker)),
+        );
+        let opened = added(&outer);
+        refused_for_balance(&inner, token, 0);
+        let id = opened.position_id;
+        let mut liquidity = raw(&opened.liquidity);
+
+        // Liquidity added from the wallet, and while the DEX waits for its deposit, the
+        // ledger spends the deposit again from the DEX balance: by add_liquidity, a
+        // withdrawal or a swap.
+        let add =
+            |from| OutgoingCall::new(dex, "add_liquidity", add_args(id, desired.clone(), from));
+        let held = c.balance(attacker, token);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            add(from_wallet(attacker)),
+            add(from_dex(attacker)),
+        );
+        liquidity += raw(&added(&outer).liquidity_added);
+        refused_for_balance(&inner, token, held);
+
+        let held = c.balance(attacker, token);
+        let withdrawal = CustodyEnv::withdraw_args(token, amount, attacker, None);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            add(from_wallet(attacker)),
+            OutgoingCall::new(dex, "withdraw", withdrawal),
+        );
+        liquidity += raw(&added(&outer).liquidity_added);
+        let inner: withdraw::Response = CustodyEnv::decode(&inner);
+        let short = WithdrawError::InsufficientDexBalance {
+            token: token.ledger,
+            balance: nat(held),
+            required: nat(amount + FAKE_FEE),
+        };
+        assert_eq!(inner, Err(short));
+
+        let held = c.balance(attacker, token);
+        let route = exact_input(token, &[(c.icrc, FEE_MEDIUM)], amount, 0);
+        let sell = swap_args(route, from_dex(attacker), to_dex(attacker));
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            add(from_wallet(attacker)),
+            OutgoingCall::new(dex, "swap", sell),
+        );
+        liquidity += raw(&added(&outer).liquidity_added);
+        let inner: swap::Response = CustodyEnv::decode(&inner);
+        let short = SwapFailure::InsufficientDexBalance {
+            token: token.ledger,
+            balance: nat(held),
+            required: nat(amount),
+        };
+        assert_eq!(inner, Err(SwapError::Rejected(short)));
+
+        // A deposit while the DEX waits: two deposits, each counted once.
+        let held = c.balance(attacker, token);
+        let deposit = CustodyEnv::deposit_args(token, amount, attacker);
+        let (outer, inner) = with_reentry(
+            c,
+            token,
+            Method::TransferFrom,
+            add(from_wallet(attacker)),
+            OutgoingCall::new(dex, "deposit", deposit),
+        );
+        let last = added(&outer);
+        liquidity += raw(&last.liquidity_added);
+        let inner: deposit::Response = CustodyEnv::decode(&inner);
+        assert!(inner.is_ok(), "{inner:?}");
+        // An unused part at or below the fee stays in the DEX balance.
+        let kept: u128 = last
+            .refunds
+            .iter()
+            .map(|refund| match refund {
+                Delivery::DexBalance(credit) => raw(&credit.amount),
+                Delivery::Wallet(_) => 0,
+            })
+            .sum();
+        assert_eq!(c.balance(attacker, token), held + amount + kept);
+        assert_eq!(raw(&c.position(id).unwrap().liquidity), liquidity);
+        c.assert_bystander_unharmed();
+    });
+}

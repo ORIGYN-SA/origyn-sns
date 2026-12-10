@@ -354,12 +354,12 @@ fn limits_and_the_protocol_fee_change_by_proposal_inside_their_ranges() {
         assert_eq!(config.protocol_fee_divisor, 6);
 
         let too_many = LimitsUpdate {
-            max_swap_steps: Some(16_001),
+            max_swap_steps: Some(10_001),
             ..LimitsUpdate::default()
         };
         assert_refused(
             &env.propose_settings(vec![SettingsAction::SetLimits(too_many)]),
-            "max_swap_steps must be 1 to 16000, not 16001",
+            "max_swap_steps must be 1 to 10000, not 10001",
         );
         assert_refused(
             &env.propose_settings(vec![SettingsAction::SetProtocolFee { divisor: 11 }]),

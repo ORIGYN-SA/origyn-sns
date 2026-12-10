@@ -32,6 +32,7 @@ use swapic_dex_core::journal::{
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenInfo, TransferId};
+use tracing::error;
 
 use super::answer::{answer, Answer};
 use super::books::Closing;
@@ -217,20 +218,23 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 DepositOutcome::Pending(id) => {
                     Err(DepositError::DepositPending { transfer_id: id.0 })
                 }
-                _ => Err(not_saved(&landed)),
+                _ => Err(not_saved(&landed, ledger)),
             };
         };
         let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
             Ok(event) => event,
-            Err(SaveError::NotWaiting(_)) => {
-                return match taken_over(landed.attempt, &call) {
-                    DepositOutcome::Pending(id) => {
-                        Err(DepositError::DepositPending { transfer_id: id.0 })
-                    }
-                    _ => Err(not_saved(&landed)),
-                }
+            Err(error) => {
+                // A call the settle timer took over names the timer's record: the timer
+                // notes it for the call, which holds its attempt.
+                let taken = match error {
+                    SaveError::NotWaiting(_) => taken_record(landed.attempt, &call),
+                    _ => None,
+                };
+                return Err(taken.map_or_else(
+                    || not_saved(&landed, ledger),
+                    |id| DepositError::DepositPending { transfer_id: id.0 },
+                ));
             }
-            Err(_) => return Err(not_saved(&landed)),
         };
         let balance_after = read_state(|state| state.store.balance(&call.from, call.token));
         Ok(DepositOk {
@@ -574,13 +578,17 @@ fn refused(answered: Answer<TransferFromError>) -> DepositOutcome {
 }
 
 /// The reply of a landed deposit that could not be saved: the settle timer credits it later.
-fn not_saved(landed: &LandedDeposit) -> DepositError {
-    DepositError::LedgerCallFailed {
-        message: format!(
-            "the deposit landed at block {} but could not be saved yet; the DEX credits it \
-             when it settles",
-            landed.block_index
-        ),
+fn not_saved(landed: &LandedDeposit, ledger: Principal) -> DepositError {
+    let message = format!(
+        "the deposit landed at block {} but could not be saved yet; the DEX credits it when \
+         it settles",
+        landed.block_index
+    );
+    error!("{message} (token {ledger})");
+    DepositError::DepositNotSaved {
+        token: ledger,
+        block_index: nat_from_u128(landed.block_index),
+        message,
     }
 }
 

@@ -22,7 +22,7 @@ use crate::types::cbor;
 
 pub use crate::types::TokenPauseBy;
 pub use kind::{
-    Delivery, DepositReceipt, EventKind, FeesCollected, HopRecord, LiquidityAdded,
+    Delivery, DepositReceipt, DesiredAmounts, EventKind, FeesCollected, HopRecord, LiquidityAdded,
     LiquidityRemoved, Minimums, PauseBy, RefundReason, Source, Swapped, TokenFeeBy,
 };
 

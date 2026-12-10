@@ -4,7 +4,9 @@ use proptest::prelude::*;
 use super::rerun::rerun_with;
 use super::*;
 use crate::events::tests::sample_kinds;
-use crate::events::{encode, hash, DepositReceipt, EventKind, Source, GENESIS_PARENT};
+use crate::events::{
+    encode, hash, DepositReceipt, DesiredAmounts, EventKind, Source, GENESIS_PARENT,
+};
 use crate::invariants;
 use crate::journal::{deposit_memo, DepositCall, ErrorText, LedgerReply, Purpose};
 use crate::ops::{
@@ -665,6 +667,42 @@ fn last_event(events: &[Event]) -> EventId {
     EventId(u64::try_from(events.len() - 1).unwrap())
 }
 
+/// `engine_log` up to its pool, then an open whose payload and changes agree with each other
+/// but took the liquidity of 600,000 of each token, while it records a request of 500,000 of
+/// each.
+fn forged_open_log() -> Vec<Event> {
+    let before: Vec<Event> = engine_log().into_iter().take(6).collect();
+    let mut log = Log {
+        live: rebuild(before.iter().cloned()).unwrap(),
+        events: before,
+        tip: GENESIS_PARENT,
+    };
+    log.record(|ov, commit| {
+        let args = OpenPositionArgs {
+            owner: account(1),
+            source: Source::DexBalance,
+            pool: PoolId(0),
+            tick_lower: -600,
+            tick_upper: 600,
+            amounts: LiquidityAmounts {
+                amount0_desired: 600_000,
+                amount1_desired: 600_000,
+                amount0_min: 0,
+                amount1_min: 0,
+            },
+            deadline: None,
+            deposits: [None, None],
+        };
+        let mut added = ops::open_position(ov, &args, commit).unwrap();
+        added.desired = DesiredAmounts {
+            amount0: 500_000,
+            amount1: 500_000,
+        };
+        (EventKind::LiquidityAdded(Box::new(added)), ())
+    });
+    log.events
+}
+
 #[test]
 fn a_rerun_of_an_engine_log_matches_it() {
     let events = engine_log();
@@ -676,6 +714,27 @@ fn a_rerun_of_an_engine_log_matches_it() {
         divergences: Vec::new(),
     };
     assert_eq!(report, expected);
+}
+
+/// An add re-runs from its recorded request: a liquidity the desired amounts do not give at
+/// the price before the event is a divergence, even when the recorded rows agree with it.
+#[test]
+fn a_recorded_liquidity_its_request_does_not_give_diverges() {
+    let events = forged_open_log();
+    let last = last_event(&events);
+    let report = rerun(&events).unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence: {report:?}");
+    };
+    assert_eq!((divergence.event, &divergence.refused), (last, &None));
+    let Some((EventKind::LiquidityAdded(recorded), EventKind::LiquidityAdded(again))) =
+        &divergence.payload
+    else {
+        panic!("the add's payloads differ");
+    };
+    assert!(again.liquidity_added < recorded.liquidity_added);
+    assert_eq!(again.desired, recorded.desired);
+    assert!(!divergence.state.positions.is_empty());
 }
 
 /// Pool review finding 1: a late deposit's refund re-runs from its journal record alone, with

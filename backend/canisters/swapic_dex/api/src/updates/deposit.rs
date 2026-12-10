@@ -34,4 +34,11 @@ pub enum DepositError {
     /// The ledger's answer was lost. If the deposit went through, your DEX balance is
     /// credited when it settles.
     DepositPending { transfer_id: u64 },
+    /// Your deposit landed at `block_index`, but the DEX could not save it; the settle timer
+    /// credits it when it settles it.
+    DepositNotSaved {
+        token: Principal,
+        block_index: Nat,
+        message: String,
+    },
 }

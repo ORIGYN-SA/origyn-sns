@@ -38,6 +38,11 @@ pub enum CommonError {
     TokenBusy {
         token: Principal,
     },
+    /// The DEX found its own state inconsistent, which never happens: a bug. Nothing moved
+    /// that the reply does not name; the canister log has the details.
+    InternalError {
+        message: String,
+    },
 }
 
 /// Declares a public error enum whose cases are every `CommonError` case followed by the
@@ -70,6 +75,9 @@ macro_rules! with_common_errors {
             TokenBusy {
                 token: candid::Principal,
             },
+            InternalError {
+                message: String,
+            },
             $($cases)*
         }
 
@@ -92,6 +100,7 @@ macro_rules! with_common_errors {
                     }
                     Common::TooManyInFlight => Self::TooManyInFlight,
                     Common::TokenBusy { token } => Self::TokenBusy { token },
+                    Common::InternalError { message } => Self::InternalError { message },
                 }
             }
         }
