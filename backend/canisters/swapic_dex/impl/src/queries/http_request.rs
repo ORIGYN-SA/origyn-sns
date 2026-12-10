@@ -4,7 +4,7 @@ use types::{HttpRequest, HttpResponse};
 use crate::http::{self, Runtime};
 use crate::state::read_state;
 
-#[query(hidden = true)]
+#[query(hidden = true, guard = "crate::limits::quota::<HttpRequest>")]
 fn http_request(request: HttpRequest) -> HttpResponse {
     let runtime = Runtime {
         now: ic_cdk::api::time(),

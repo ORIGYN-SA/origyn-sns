@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::remove_liquidity::{
 use crate::{custody, flows};
 
 /// Removes liquidity from a position and delivers each token with its earned fees.
-#[update]
+#[update(guard = "crate::limits::quota::<RemoveLiquidityArgs>")]
 async fn remove_liquidity(args: RemoveLiquidityArgs) -> RemoveLiquidityResponse {
     flows::remove_liquidity(&custody::ic(), &args).await
 }

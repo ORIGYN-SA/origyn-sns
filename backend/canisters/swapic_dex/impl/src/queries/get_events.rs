@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::get_events::{
 use crate::state::read_state;
 use crate::views;
 
-#[query]
+#[query(guard = "crate::limits::quota::<GetEventsArgs>")]
 fn get_events(args: GetEventsArgs) -> GetEventsResponse {
     read_state(|state| views::events_page(state, &args))
 }

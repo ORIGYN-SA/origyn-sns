@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::add_liquidity::{
 use crate::{custody, flows};
 
 /// Adds liquidity to a position of the caller's principal; its earned fees stay on it.
-#[update]
+#[update(guard = "crate::limits::quota::<AddLiquidityArgs>")]
 async fn add_liquidity(args: AddLiquidityArgs) -> AddLiquidityResponse {
     flows::add_liquidity(&custody::ic(), &args).await
 }

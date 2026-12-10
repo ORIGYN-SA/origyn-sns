@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::get_balances::{
 use crate::state::read_state;
 use crate::views;
 
-#[query]
+#[query(guard = "crate::limits::quota::<GetBalancesArgs>")]
 fn get_balances(args: GetBalancesArgs) -> GetBalancesResponse {
     read_state(|state| views::balances_page(state, &args))
 }
