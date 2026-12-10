@@ -1,10 +1,13 @@
 mod bad_ledger;
+mod consent;
 mod cost;
 mod custody;
 mod exploits;
 mod findings;
 mod governance;
 mod install;
+mod limits;
 mod liquidity;
 mod swaps;
 mod upgrade;
+mod views;
