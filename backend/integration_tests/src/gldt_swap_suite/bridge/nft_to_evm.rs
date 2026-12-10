@@ -19,7 +19,6 @@ use gldt_swap_common::bridge::{
     BridgeError, BridgePauseArgs, BridgeSnsAction, EvmChain, OutboundCounts, OutboundStatus,
 };
 use gldt_swap_common::nft::Nft;
-use gldt_swap_common::swap::SwapStatus;
 use icrc_ledger_types::icrc::generic_value::ICRC3Value;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc3::blocks::GetBlocksRequest;
