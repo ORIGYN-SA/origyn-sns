@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::open_position::{
 use crate::{custody, flows};
 
 /// Opens a new position; it gets the next number, never used before.
-#[update]
+#[update(guard = "crate::limits::quota::<OpenPositionArgs>")]
 async fn open_position(args: OpenPositionArgs) -> OpenPositionResponse {
     flows::open_position(&custody::ic(), &args).await
 }

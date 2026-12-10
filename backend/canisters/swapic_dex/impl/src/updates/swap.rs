@@ -5,7 +5,7 @@ use crate::{custody, flows};
 
 /// Swaps along a route of one to four pools. What you set is what lands: a wallet receives
 /// at least the minimum after the ledger fee.
-#[update]
+#[update(guard = "crate::limits::quota::<SwapArgs>")]
 async fn swap(args: SwapArgs) -> SwapResponse {
     flows::swap(&custody::ic(), &args).await
 }

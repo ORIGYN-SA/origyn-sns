@@ -7,7 +7,7 @@ use crate::flows;
 use crate::state::read_state;
 
 /// `quote` for several routes at once, one answer per route.
-#[query]
+#[query(guard = "crate::limits::quota::<QuoteManyArgs>")]
 fn quote_many(args: QuoteManyArgs) -> QuoteManyResponse {
     read_state(|state| flows::quote_many(&state.store, &args))
 }

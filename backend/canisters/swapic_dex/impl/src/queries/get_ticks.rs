@@ -4,7 +4,7 @@ pub use swapic_dex_api_canister::get_ticks::{Args as GetTicksArgs, Response as G
 use crate::state::read_state;
 use crate::views;
 
-#[query]
+#[query(guard = "crate::limits::quota::<GetTicksArgs>")]
 fn get_ticks(args: GetTicksArgs) -> GetTicksResponse {
     read_state(|state| views::ticks_page(state, &args))
 }

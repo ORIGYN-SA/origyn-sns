@@ -5,7 +5,7 @@ use crate::state::read_state;
 use crate::views;
 
 /// Pools in id order.
-#[query]
+#[query(guard = "crate::limits::quota::<GetPoolsArgs>")]
 fn get_pools(args: GetPoolsArgs) -> GetPoolsResponse {
     read_state(|state| views::pools_page(state, &args))
 }

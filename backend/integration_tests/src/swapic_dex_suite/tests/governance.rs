@@ -24,6 +24,7 @@ use crate::swapic_dex_suite::setup::governance::{
     set_switches, set_token_paused, voter_text, FakeSpec, SAFETY, SETTINGS,
 };
 use crate::swapic_dex_suite::setup::ledgers::install_icp_without_icrc2;
+use crate::swapic_dex_suite::setup::safety::inspect_refusal;
 use crate::swapic_dex_suite::setup::{
     executed, guardian, upgrade_args, with_installed_dex, with_installed_dex_and_two_neurons,
     DexEnv,
@@ -589,8 +590,8 @@ fn up_to_three_guardian_keys_each_can_pause_and_a_removed_key_cannot() {
             guardians: keys.clone(),
         }]));
         assert_eq!(
-            env.guardian_pause(guardian(1), every_switch()),
-            Err(GuardianError::NotGuardian)
+            inspect_refusal(env.try_guardian_pause(guardian(1), every_switch())),
+            "guardian_pause: the caller is not a guardian key"
         );
         let switches = [
             PauseSwitch::Swaps,
@@ -693,8 +694,8 @@ fn new_guardians_and_running_switches_come_in_one_proposal() {
         assert_eq!(env.config().paused, PauseState::default());
         assert_eq!(env.config().guardians, vec![guardian(9)]);
         assert_eq!(
-            env.guardian_pause(guardian(1), every_switch()),
-            Err(GuardianError::NotGuardian)
+            inspect_refusal(env.try_guardian_pause(guardian(1), every_switch())),
+            "guardian_pause: the caller is not a guardian key"
         );
         let kinds: Vec<EventKind> = events_since(env, start)
             .into_iter()

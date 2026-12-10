@@ -7,7 +7,7 @@ use crate::state::read_state;
 use crate::views;
 
 /// The positions of one account, in opening order.
-#[query]
+#[query(guard = "crate::limits::quota::<GetPositionsArgs>")]
 fn get_positions(args: GetPositionsArgs) -> GetPositionsResponse {
     read_state(|state| views::positions_page(state, &args))
 }

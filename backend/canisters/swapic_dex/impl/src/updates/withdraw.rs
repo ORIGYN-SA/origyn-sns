@@ -4,7 +4,7 @@ pub use swapic_dex_api_canister::withdraw::{Args as WithdrawArgs, Response as Wi
 use crate::custody;
 
 /// The recipient receives exactly `amount`; your DEX balance pays `amount` plus the ledger fee.
-#[update]
+#[update(guard = "crate::limits::quota::<WithdrawArgs>")]
 async fn withdraw(args: WithdrawArgs) -> WithdrawResponse {
     custody::ic().withdraw(args).await
 }

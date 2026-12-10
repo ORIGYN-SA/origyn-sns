@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::get_tokens::{
 use crate::state::read_state;
 use crate::views;
 
-#[query]
+#[query(guard = "crate::limits::quota::<GetTokensArgs>")]
 fn get_tokens(args: GetTokensArgs) -> GetTokensResponse {
     read_state(|state| views::tokens_page(state, &args))
 }

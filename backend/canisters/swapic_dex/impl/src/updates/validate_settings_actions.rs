@@ -7,7 +7,10 @@ use crate::governance;
 use crate::guards::caller_is_sns_governance;
 
 /// SNS governance only: checks a settings proposal and returns the text voters read.
-#[update(guard = "caller_is_sns_governance")]
+#[update(
+    guard = "caller_is_sns_governance",
+    guard = "crate::limits::quota::<ValidateSettingsActionsArgs>"
+)]
 async fn validate_settings_actions(
     args: ValidateSettingsActionsArgs,
 ) -> ValidateSettingsActionsResponse {

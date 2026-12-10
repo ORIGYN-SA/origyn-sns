@@ -6,11 +6,11 @@
 //! stay through adds; a paused token stops the liquidity calls of its pools only; a token paused
 //! by the SNS or a guardian key stops every trading call until the SNS unpauses it.
 
-use candid::{Nat, Principal};
+use candid::{encode_one, Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::add_liquidity::{AddLiquidityError, AddLiquidityOk};
-use swapic_dex_api_canister::create_pool::CreatePoolError;
+use swapic_dex_api_canister::create_pool::{CreatePoolArgs, CreatePoolError};
 use swapic_dex_api_canister::remove_liquidity::RemoveLiquidityArgs;
 use swapic_dex_api_canister::swap::SwapError;
 use swapic_dex_api_canister::{
@@ -26,6 +26,7 @@ use crate::swapic_dex_suite::setup::custody::{
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::governance::{assert_executed, set_token_paused};
 use crate::swapic_dex_suite::setup::guardian;
+use crate::swapic_dex_suite::setup::safety::inspect_refusal;
 use crate::swapic_dex_suite::setup::trading::{
     add_args, add_from, amounts, collect_args, exact_input, from_dex, from_wallet, fund, holdings,
     nat, open_args, price_one, provider, quote_of, raw, remove_args, reserves, swap_args, to_dex,
@@ -117,9 +118,18 @@ fn create_pool_follows_its_rules_and_shows_the_new_pool() {
                 }
             );
         }
+        let anonymous = CreatePoolArgs {
+            pool: pool.key,
+            sqrt_price_x96: price_one(),
+        };
+        let answer = c.dex.ingress(
+            Principal::anonymous(),
+            "create_pool",
+            encode_one(anonymous).unwrap(),
+        );
         assert_eq!(
-            refused(Principal::anonymous(), pool.key, price_one()),
-            CreatePoolError::AnonymousCaller
+            inspect_refusal(answer),
+            "anonymous callers cannot call create_pool"
         );
 
         // Price 4: the square root is 2.

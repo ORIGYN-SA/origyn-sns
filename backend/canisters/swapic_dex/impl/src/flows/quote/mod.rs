@@ -23,7 +23,10 @@ pub fn quote(store: &impl Store, args: &QuoteArgs) -> QuoteResponse {
 /// routes share `max_quote_steps`, and each also gets at most `max_swap_steps`, so a quote
 /// never prices a route that a swap would refuse. A route that needs more than
 /// `max_swap_steps` gets `TooManySteps`, as its swap would; one that runs out of the shared
-/// steps left gets `QuoteStepsUsedUp`. Every route past the cap gets `TooManyRoutes`.
+/// steps left gets `QuoteStepsUsedUp`. A list longer than its byte cap
+/// (`limits::ArgClass::QuoteMany`, twice twenty four-hop routes, the most `max_quote_routes`
+/// may be) is refused whole before this runs; in a list within it, every route past
+/// `max_quote_routes` gets `TooManyRoutes`.
 pub fn quote_many(store: &impl Store, routes: &[QuoteArgs]) -> QuoteManyResponse {
     let limits = store.config().limits;
     let priced = usize::try_from(limits.max_quote_routes).unwrap_or(usize::MAX);

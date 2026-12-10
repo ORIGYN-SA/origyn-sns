@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::collect_fees::{
 use crate::{custody, flows};
 
 /// Delivers every fee a position earned.
-#[update]
+#[update(guard = "crate::limits::quota::<CollectFeesArgs>")]
 async fn collect_fees(args: CollectFeesArgs) -> CollectFeesResponse {
     flows::collect_fees(&custody::ic(), &args).await
 }

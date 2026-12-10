@@ -31,7 +31,7 @@ use swapic_dex_core::journal::{
 };
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenInfo, TransferId};
+use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo, TransferId};
 use tracing::error;
 
 use super::answer::{answer, Answer};
@@ -162,7 +162,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// The checks of a `deposit` call, in order: the switch, the token, the amount, the
-    /// subaccount, a credit that could not fit, then the caps.
+    /// subaccount (`check_deposit`), a credit that could not fit, then the caps.
     fn start_deposit(
         &self,
         args: &DepositArgs,
@@ -171,27 +171,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         reject_anonymous(caller)?;
         let (request, ledger) = read_state(|state| {
             let store = &state.store;
-            if store.config().paused.deposits {
-                return Err(CommonError::Paused(pause_switch_to_wire(
-                    PauseSwitch::Deposits,
-                )));
-            }
-            let (token, info) = usable_token(store, &args.token)?;
-            let amount = u128_from_nat(&args.amount).ok_or(CommonError::AmountTooLarge)?;
-            let amount = NonZeroU128::new(amount).ok_or(CommonError::AmountZero)?;
-            let from = Account::from_wire(caller, args.subaccount.as_deref())
-                .map_err(|_| CommonError::InvalidSubaccount)?;
+            let checked = check_deposit(store, caller, args)?;
             store
-                .balance(&from, token)
-                .checked_add(amount.get())
+                .balance(&checked.from, checked.token)
+                .checked_add(checked.amount.get())
                 .ok_or(CommonError::AmountTooLarge)?;
             let request = DepositRequest {
-                token,
-                from,
-                amount,
+                token: checked.token,
+                from: checked.from,
+                amount: checked.amount,
                 purpose: Purpose::Deposit,
             };
-            Ok((request, info.ledger))
+            Ok((request, checked.info.ledger))
         })?;
         let guard = self.admit(caller, &[(request.token, ledger)])?;
         Ok((request, ledger, guard))
@@ -620,6 +611,41 @@ pub fn credit_view(
         amount: nat_from_u128(amount),
         balance_after: nat_from_u128(balance_after),
     }
+}
+
+/// A `deposit` argument that passed the checks that read no balance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedDeposit {
+    pub token: TokenId,
+    pub info: TokenInfo,
+    /// The caller's account: its wallet pays, its DEX balance is credited.
+    pub from: Account,
+    pub amount: NonZeroU128,
+}
+
+/// The checks of a `deposit` argument that read no balance, in order: the deposits switch,
+/// the token, the amount and the subaccount. The method and its approval text both run them.
+pub fn check_deposit(
+    store: &impl Store,
+    caller: Principal,
+    args: &DepositArgs,
+) -> Result<CheckedDeposit, CommonError> {
+    if store.config().paused.deposits {
+        return Err(CommonError::Paused(pause_switch_to_wire(
+            PauseSwitch::Deposits,
+        )));
+    }
+    let (token, info) = usable_token(store, &args.token)?;
+    let amount = u128_from_nat(&args.amount).ok_or(CommonError::AmountTooLarge)?;
+    let amount = NonZeroU128::new(amount).ok_or(CommonError::AmountZero)?;
+    let from = Account::from_wire(caller, args.subaccount.as_deref())
+        .map_err(|_| CommonError::InvalidSubaccount)?;
+    Ok(CheckedDeposit {
+        token,
+        info,
+        from,
+        amount,
+    })
 }
 
 #[cfg(test)]

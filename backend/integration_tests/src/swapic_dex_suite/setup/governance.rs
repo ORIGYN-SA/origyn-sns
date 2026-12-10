@@ -166,6 +166,22 @@ impl DexEnv {
         self.make_proposal("Swapic DEX actions", execute(function_id, actions))
     }
 
+    /// Submits `payload`, raw candid bytes, to the generic function `function_id`. `Err` when
+    /// the validator refused it, so no proposal was made; else the proposal once executed or
+    /// failed.
+    pub fn propose_payload(
+        &self,
+        function_id: u64,
+        payload: Vec<u8>,
+    ) -> Result<ProposalData, Refused> {
+        let action =
+            DexAction::ExecuteGenericNervousSystemFunction(ExecuteGenericNervousSystemFunction {
+                function_id,
+                payload,
+            });
+        self.make_proposal("Swapic DEX actions", action)
+    }
+
     /// Submits `actions` to `function_id` with the first neuron's vote only, in an SNS with
     /// other neurons, so the proposal stays open until `pass`. `Err` when the validator refused
     /// them, so no proposal was made.

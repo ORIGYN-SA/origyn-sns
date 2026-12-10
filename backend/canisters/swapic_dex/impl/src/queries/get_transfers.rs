@@ -6,7 +6,7 @@ pub use swapic_dex_api_canister::get_transfers::{
 use crate::state::read_state;
 use crate::views;
 
-#[query]
+#[query(guard = "crate::limits::quota::<GetTransfersArgs>")]
 fn get_transfers(args: GetTransfersArgs) -> GetTransfersResponse {
     read_state(|state| views::transfers_page(state, &args))
 }

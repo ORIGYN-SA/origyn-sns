@@ -6,14 +6,15 @@
 //! - `na:<reason>`: why it does not apply to Swapic DEX (hooks, EVM plumbing, oracle, NFTs...).
 //!
 //! A row's area says which part of the build ports it. When a part is finished, its area goes
-//! into `COMPLETE_AREAS`, and from then on none of its rows may stay `TODO`.
+//! into `COMPLETE_AREAS`, and from then on none of its rows may stay `TODO`. Every area is
+//! finished now, so no row anywhere may be `TODO`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Areas whose porting is finished.
-const COMPLETE_AREAS: &[&str] = &["na", "math", "pool", "route", "ops"];
+const COMPLETE_AREAS: &[&str] = &["na", "math", "pool", "route", "ops", "impl"];
 
 /// Every area a row may have.
 const AREAS: &[&str] = &["math", "pool", "route", "ops", "impl", "na"];
@@ -148,6 +149,27 @@ fn finished_areas_have_no_todo() {
     assert!(
         todo.is_empty(),
         "{} rows still TODO in finished areas:\n{}",
+        todo.len(),
+        todo.join("\n")
+    );
+}
+
+#[test]
+fn every_area_is_finished_and_no_row_is_todo() {
+    let unfinished: Vec<&str> = AREAS
+        .iter()
+        .copied()
+        .filter(|area| !COMPLETE_AREAS.contains(area))
+        .collect();
+    assert!(unfinished.is_empty(), "unfinished areas: {unfinished:?}");
+    let todo: Vec<String> = rows()
+        .into_iter()
+        .filter(|row| row.status == "TODO")
+        .map(|row| format!("{} ({}, line {})", row.id, row.area, row.line_no))
+        .collect();
+    assert!(
+        todo.is_empty(),
+        "{} rows still TODO:\n{}",
         todo.len(),
         todo.join("\n")
     );
