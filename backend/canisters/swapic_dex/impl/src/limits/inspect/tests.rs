@@ -196,10 +196,15 @@ fn unknown_methods_are_refused() {
         "user_balance",
         "user_balances",
     ];
-    for method in old_dex
-        .into_iter()
-        .chain(["", "Swap", "swap ", "canister_inspect_message"])
-    {
+    // The timer library's method is exported, and only the DEX itself may call it.
+    let timer_executor = "<ic-cdk internal> timer_executor";
+    for method in old_dex.into_iter().chain([
+        "",
+        "Swap",
+        "swap ",
+        "canister_inspect_message",
+        timer_executor,
+    ]) {
         assert_eq!(
             refused(method, user(1), 0),
             Some(IngressRefusal::UnknownMethod {
