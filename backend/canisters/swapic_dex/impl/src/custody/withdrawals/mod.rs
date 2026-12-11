@@ -212,11 +212,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         record: TransferRecord,
         token: &TokenInfo,
     ) -> WithdrawalStatus {
-        let hold = heap::hold(
-            Held::Transfer(record.id),
-            self.env.now(),
-            self.stale_after(),
-        );
+        let hold = heap::hold(Held::Transfer(record.id), self.env.now(), self.timeout());
         let (Some(hold), TransferKind::Withdrawal { to }) = (hold, record.kind) else {
             return WithdrawalStatus::Pending;
         };
@@ -236,7 +232,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             let arg = transfer_arg(&record, &to);
             let outcome = self
                 .ledger
-                .icrc1_transfer(token.ledger, arg, self.timeout())
+                .icrc1_transfer(token.ledger, arg, hold.timeout())
                 .await;
             let answered = answer(outcome, token.ledger_kind);
             match self.settle(&record, &answered.reply(), hold).await {

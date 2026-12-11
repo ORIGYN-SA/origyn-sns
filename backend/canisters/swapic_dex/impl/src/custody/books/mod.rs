@@ -51,6 +51,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// record with `hold`. The answer comes after an await, so the stored record and the
     /// token row are read again here: a record another call closed or changed meanwhile
     /// stays untouched.
+    ///
+    /// Once another call took the record over (`HoldGuard::is_current`), it has sent the
+    /// identical call again, and that call may still execute. Only Executed or Duplicate then
+    /// says anything about it, so only they close the record; any other answer writes
+    /// nothing and leaves the record to the call that holds it now.
     pub(super) async fn settle(
         &self,
         record: &TransferRecord,
@@ -68,7 +73,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         let token = &token;
         let now = self.env.now();
-        match on_reply(record, token.ledger_kind, reply, now) {
+        let settlement = on_reply(record, token.ledger_kind, reply, now);
+        if !hold.is_current() && !matches!(settlement, Settlement::Settled { .. }) {
+            return Closing::Open;
+        }
+        match settlement {
             Settlement::Settled {
                 block_index,
                 duplicate,
@@ -246,7 +255,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// BadFee on a withdrawal's first answer: the DEX reads the ledger's fee again (never the
     /// fee the error names), stores it, and fails the withdrawal. It is never sent again with
     /// another fee, so what lands is never less than what the caller set. The hold is renewed
-    /// for the fee read, so the settle timer leaves the record alone meanwhile.
+    /// for the fee read, so the settle timer leaves the record alone meanwhile. Should the
+    /// timer still take the record over during the read, its identical call may execute: the
+    /// fee is stored, and the record is left to the timer.
     async fn refresh_fee(
         &self,
         record: &TransferRecord,
@@ -256,12 +267,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     ) -> Closing {
         let old_fee = record.fee.unwrap_or_default();
         hold.renew(self.env.now());
-        let new_fee = match self.ledger.icrc1_fee(token.ledger, self.timeout()).await {
+        let new_fee = match self.ledger.icrc1_fee(token.ledger, hold.timeout()).await {
             LedgerOutcome::Ok(fee) => u128_from_nat(&fee),
             _ => None,
         };
         if let Some(new_fee) = new_fee {
             self.update_fee(record.token, new_fee);
+        }
+        if !hold.is_current() {
+            return Closing::Open;
         }
         self.failed(
             record,

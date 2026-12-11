@@ -282,13 +282,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         heap::opened(call.token);
         self.ensure_timer();
-        let hold = holds.add(heap::hold(Held::Waiting(attempt), now, self.stale_after()));
+        // Every call of this attempt waits as long as the first: its hold counts that long.
+        let timeout = self.timeout();
+        let hold = holds.add(heap::hold(Held::Waiting(attempt), now, timeout));
         let mut probe = call.record(TransferId(0), EventId(0));
         loop {
             let arg = transfer_from_arg(&call, self.env.canister_id());
             let outcome = self
                 .ledger
-                .icrc2_transfer_from(token.ledger, arg, self.timeout())
+                .icrc2_transfer_from(token.ledger, arg, timeout)
                 .await;
             let answered = answer(outcome, token.ledger_kind);
             let reply = answered.reply();

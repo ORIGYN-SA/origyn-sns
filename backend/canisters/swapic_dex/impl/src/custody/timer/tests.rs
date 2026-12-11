@@ -2,8 +2,9 @@ use std::num::NonZeroU128;
 use std::time::Duration;
 
 use candid::Nat;
-use icrc_ledger_types::icrc1::transfer::TransferError;
+use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister::withdraw::Response as WithdrawResponse;
 use swapic_dex_api_canister::WithdrawalStatus;
 use swapic_dex_core::events::{Delivery, EventKind, RefundReason};
 use swapic_dex_core::journal::{Purpose, TransferState};
@@ -13,9 +14,13 @@ use super::*;
 use crate::custody::testkit::*;
 use crate::custody::{DepositOutcome, DepositRequest};
 use crate::http::Runtime;
-use crate::testing::{ledger, LedgerCall, TestEnv, TestLedger, START};
+use crate::ledger::LedgerOutcome;
+use crate::testing::{ledger, LedgerCall, Release, TestEnv, TestLedger, START};
 
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// The answer of one icrc1_transfer.
+type WithdrawReply = LedgerOutcome<Nat, TransferError>;
 
 fn on_ledger(kind: LedgerKind) -> (TestCustody, TestEnv, TestLedger, TokenId) {
     let (custody, env, icrc) = setup();
@@ -298,6 +303,247 @@ fn finding_c3_a_late_answer_after_the_timer_settled_pays_nothing_twice() {
     assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
     assert_eq!(log_len(), start, "the late answer settles nothing");
     assert_eq!(balance(alice(), token), 10_000 - 110);
+}
+
+/// Every icrc1_transfer the ledger received, with its bounded wait in seconds.
+fn sent_transfers(icrc: &TestLedger) -> Vec<(TransferArg, u32)> {
+    icrc.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::Transfer { arg, timeout, .. } => Some((arg, timeout.seconds)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alice's withdrawal of 100 whose first call A waits on `a`, taken over by the settle
+/// timer: the run at 60 s still waits, the run at 120 s, past A's 50 s wait and 60 s more,
+/// sends the identical call B, which waits on `b`.
+fn taken_over_withdrawal(
+    custody: &TestCustody,
+    env: &TestEnv,
+    icrc: &TestLedger,
+) -> (
+    Running<WithdrawResponse>,
+    Release<WithdrawReply>,
+    Release<WithdrawReply>,
+) {
+    let a = icrc.hold_transfer();
+    let call = {
+        let custody = custody.clone();
+        start(async move { custody.withdraw(withdraw_args(ledger(1), 100)).await })
+    };
+    let b = icrc.hold_transfer();
+    let record = only_record();
+    after(env, MINUTE);
+    assert_eq!(
+        sent_transfers(icrc).len(),
+        1,
+        "A's hold still counts at 60 s"
+    );
+    after(env, MINUTE);
+    let sent = sent_transfers(icrc);
+    assert_eq!(sent.len(), 2, "the timer took the record over at 120 s");
+    assert_eq!(sent[0], sent[1], "B is A's call, its 50 s wait included");
+    assert_eq!(only_record(), record, "the takeover wrote nothing");
+    (call, a, b)
+}
+
+/// The answer A's ledger call gets after the timer sent B.
+type LateAnswer = fn() -> WithdrawReply;
+
+#[test]
+fn fix_older_withdrawal_attempt_cannot_close_a_newer_resend() {
+    let late: [(&str, LateAnswer); 8] = [
+        ("TemporarilyUnavailable", || {
+            refusal(TransferError::TemporarilyUnavailable)
+        }),
+        ("TooOld", || refusal(TransferError::TooOld)),
+        ("BadFee", || {
+            refusal(TransferError::BadFee {
+                expected_fee: Nat::from(20u8),
+            })
+        }),
+        ("InsufficientFunds", || {
+            refusal(TransferError::InsufficientFunds {
+                balance: Nat::from(0u8),
+            })
+        }),
+        ("Rejected DestinationInvalid", || LedgerOutcome::Rejected {
+            reject_code: Some(3),
+            message: ErrorText::new("destination invalid"),
+        }),
+        ("Rejected SysFatal", || LedgerOutcome::Rejected {
+            reject_code: Some(1),
+            message: ErrorText::new("sys fatal"),
+        }),
+        ("CalleeFailed", callee_failed),
+        ("lost", lost),
+    ];
+    for (name, answer) in late {
+        fresh(move || {
+            let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+            let (mut call, a, b) = taken_over_withdrawal(&custody, &env, &icrc);
+            let record = only_record();
+            let start = log_len();
+            a.send(answer()).unwrap();
+            let reply = call.poll().unwrap().unwrap();
+            assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending, "{name}");
+            assert_eq!(log_len(), start, "{name}: A's answer writes nothing");
+            assert_eq!(only_record(), record, "{name}");
+            assert_eq!(balance(alice(), token), 10_000 - 110, "{name}");
+            // B executes: the recipient is paid once and alice is debited once.
+            b.send(executed_at(77)).unwrap();
+            env.run_started();
+            let settled = EventKind::TransferSettled {
+                transfer: record.id,
+                block_index: 77,
+                duplicate: false,
+            };
+            assert_eq!(events_since(start), vec![settled], "{name}");
+            assert!(records().is_empty(), "{name}");
+            assert_eq!(balance(alice(), token), 10_000 - 110, "{name}");
+            assert_eq!(
+                sent_transfers(&icrc).len(),
+                2,
+                "{name}: nothing else was sent"
+            );
+            assert_log_reruns();
+            assert_invariants();
+        });
+    }
+}
+
+#[test]
+fn an_older_attempt_that_executed_still_closes_the_record_once() {
+    // A executed: its late answer closes the record, and B's Duplicate settles nothing.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let (mut call, a, b) = taken_over_withdrawal(&custody, &env, &icrc);
+    let record = only_record();
+    let start = log_len();
+    a.send(executed_at(5)).unwrap();
+    let reply = call.poll().unwrap().unwrap();
+    let completed = WithdrawalStatus::Completed {
+        block_index: Nat::from(5u8),
+    };
+    assert_eq!(reply.withdrawal.status, completed);
+    b.send(refusal(TransferError::Duplicate {
+        duplicate_of: Nat::from(5u8),
+    }))
+    .unwrap();
+    env.run_started();
+    let settled = EventKind::TransferSettled {
+        transfer: record.id,
+        block_index: 5,
+        duplicate: false,
+    };
+    assert_eq!(events_since(start), vec![settled]);
+    assert_eq!(balance(alice(), token), 10_000 - 110);
+    // B executed first: A's late refusal finds the record closed.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        let (mut call, a, b) = taken_over_withdrawal(&custody, &env, &icrc);
+        b.send(executed_at(9)).unwrap();
+        env.run_started();
+        assert!(records().is_empty());
+        let start = log_len();
+        a.send(refusal(TransferError::TemporarilyUnavailable))
+            .unwrap();
+        let reply = call.poll().unwrap().unwrap();
+        assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+        assert_eq!(log_len(), start);
+        assert_eq!(balance(alice(), token), 10_000 - 110);
+    });
+}
+
+#[test]
+fn a_fee_read_the_timer_overtook_leaves_the_record_to_the_timer() {
+    let (_, env, icrc) = setup();
+    let fees = FeeHoldLedger::new(icrc.clone());
+    let custody = Custody::new(env.clone(), fees.clone());
+    let token = approve(&env, 1);
+    fund(&env, alice(), token, 10_000);
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    let fee = fees.hold_fee();
+    let mut call = {
+        let custody = custody.clone();
+        start(async move { custody.withdraw(withdraw_args(ledger(1), 100)).await })
+    };
+    // The fee read renewed A's hold: the timer takes the record over 110 s later.
+    let b = icrc.hold_transfer();
+    after(&env, MINUTE);
+    after(&env, MINUTE);
+    assert_eq!(sent_transfers(&icrc).len(), 2);
+    let record = only_record();
+    let start = log_len();
+    fee.send(executed_at(20)).unwrap();
+    let reply = call.poll().unwrap().unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    // The fee is stored; the record stays for B.
+    assert_eq!(token_row(token).fee, 20);
+    assert!(matches!(
+        &events_since(start)[..],
+        [EventKind::TokenFeeUpdated { .. }]
+    ));
+    assert_eq!(only_record(), record);
+    assert_eq!(balance(alice(), token), 10_000 - 110);
+    b.send(executed_at(3)).unwrap();
+    env.run_started();
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 10_000 - 110);
+}
+
+#[test]
+fn fix_lowered_timeout_keeps_calls_inside_their_own_wait() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    set_limits(&env, |limits| limits.settle_interval_seconds = 10);
+    let withdrawal = icrc.hold_transfer();
+    let deposit = icrc.hold_transfer_from();
+    let mut withdraw = {
+        let custody = custody.clone();
+        start(async move { custody.withdraw(withdraw_args(ledger(1), 100)).await })
+    };
+    let mut deposited = {
+        let custody = custody.clone();
+        start(async move { custody.deposit(deposit_args(ledger(1), 300)).await })
+    };
+    // Both calls went out with the 50 s wait; then the SNS lowers it to 10 s.
+    set_limits(&env, |limits| limits.ledger_call_timeout_seconds = 10);
+    assert_eq!(custody.stale_after(), 70_000_000_000);
+    // Runs every 10 s up to 110 s: either call may still answer, so the withdrawal is not
+    // sent again and the deposit is not saved as lost.
+    for _ in 0..11 {
+        assert_eq!(after(&env, Duration::from_secs(10)), 1);
+    }
+    assert_eq!(transfer_calls(&icrc).len(), 2);
+    assert_eq!(waiting().len(), 1);
+    assert!(records().iter().all(|record| record.attempts == 0));
+    // The withdrawal answers TooOld: its resend keeps the wait of its first call.
+    icrc.reply_transfer(executed_at(5));
+    withdrawal.send(refusal(TransferError::TooOld)).unwrap();
+    let reply = withdraw.poll().unwrap().unwrap();
+    assert!(matches!(
+        reply.withdrawal.status,
+        WithdrawalStatus::Completed { .. }
+    ));
+    let waits: Vec<u32> = sent_transfers(&icrc)
+        .iter()
+        .map(|(_, wait)| *wait)
+        .collect();
+    assert_eq!(waits, vec![50, 50]);
+    deposit.send(executed_at(6)).unwrap();
+    assert!(deposited.poll().unwrap().is_ok());
+    assert!(records().is_empty() && waiting().is_empty());
+    assert_eq!(balance(alice(), token), 10_000 - 110 + 300);
+    // A call sent now waits 10 s.
+    icrc.reply_transfer(executed_at(7));
+    assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_ok());
+    assert_eq!(
+        sent_transfers(&icrc).last().map(|(_, wait)| *wait),
+        Some(10)
+    );
 }
 
 #[test]

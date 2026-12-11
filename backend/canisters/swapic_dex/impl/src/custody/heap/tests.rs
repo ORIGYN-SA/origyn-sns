@@ -6,47 +6,90 @@ use swapic_dex_core::types::{Account, EventId, TokenId, TransferId};
 use super::*;
 
 const NOW: u64 = 1_000;
-const BACKSTOP: u64 = 100;
+const TIMEOUT: CallTimeout = CallTimeout { seconds: 40 };
+/// How long a hold taken with `TIMEOUT` counts: its 40 s and 60 s more.
+const WINDOW: u64 = 100_000_000_000;
 
 #[test]
 fn a_held_key_refuses_a_second_hold_until_the_first_drops() {
     let key = Held::Transfer(TransferId(4));
-    let first = hold(key, NOW, BACKSTOP).unwrap();
-    assert!(is_held(key, NOW, BACKSTOP));
-    assert!(hold(key, NOW + BACKSTOP, BACKSTOP).is_none());
+    let first = hold(key, NOW, TIMEOUT).unwrap();
+    assert!(is_held(key, NOW));
+    assert!(hold(key, NOW + WINDOW, TIMEOUT).is_none());
     // Other keys are free.
-    assert!(hold(Held::Waiting(4), NOW, BACKSTOP).is_some());
+    assert!(hold(Held::Waiting(4), NOW, TIMEOUT).is_some());
     drop(first);
-    assert!(!is_held(key, NOW, BACKSTOP));
-    assert!(hold(key, NOW, BACKSTOP).is_some());
+    assert!(!is_held(key, NOW));
+    assert!(hold(key, NOW, TIMEOUT).is_some());
 }
 
 #[test]
-fn a_hold_older_than_the_backstop_no_longer_counts() {
+fn a_hold_counts_until_its_wait_and_a_minute_more_have_passed() {
     let key = Held::Waiting(1);
-    let old = hold(key, NOW, BACKSTOP).unwrap();
-    assert!(!is_held(key, NOW + BACKSTOP + 1, BACKSTOP));
-    let new = hold(key, NOW + BACKSTOP + 1, BACKSTOP).unwrap();
+    let old = hold(key, NOW, TIMEOUT).unwrap();
+    assert!(is_held(key, NOW + WINDOW));
+    assert!(!is_held(key, NOW + WINDOW + 1));
+    let new = hold(key, NOW + WINDOW + 1, TIMEOUT).unwrap();
     // The old guard no longer owns the key: dropping it leaves the new hold.
     drop(old);
-    assert!(is_held(key, NOW + BACKSTOP + 1, BACKSTOP));
+    assert!(is_held(key, NOW + WINDOW + 1));
     drop(new);
-    assert!(!is_held(key, NOW + BACKSTOP + 1, BACKSTOP));
+    assert!(!is_held(key, NOW + WINDOW + 1));
 }
 
 #[test]
-fn renewing_moves_the_backstop_of_the_holder_only() {
+fn a_hold_keeps_the_wait_its_calls_were_sent_with() {
+    // A hold keeps the bounded wait its calls were sent with: one taken at 50 s counts for
+    // 110 s, though the limit is 10 s now and a new hold counts for 70 s.
+    let long = Held::Transfer(TransferId(1));
+    let short = Held::Transfer(TransferId(2));
+    let guard = hold(long, NOW, CallTimeout { seconds: 50 }).unwrap();
+    let lowered = hold(short, NOW, CallTimeout { seconds: 10 }).unwrap();
+    assert_eq!(guard.timeout(), CallTimeout { seconds: 50 });
+    assert_eq!(lowered.timeout(), CallTimeout { seconds: 10 });
+    assert!(is_held(long, NOW + 110_000_000_000));
+    assert!(!is_held(long, NOW + 110_000_000_001));
+    assert!(is_held(short, NOW + 70_000_000_000));
+    assert!(!is_held(short, NOW + 70_000_000_001));
+    assert!(hold(long, NOW + 80_000_000_000, CallTimeout { seconds: 10 }).is_none());
+    // A renewal moves the start, never the wait.
+    guard.renew(NOW + 100_000_000_000);
+    assert!(is_held(long, NOW + 210_000_000_000));
+    assert_eq!(guard.timeout(), CallTimeout { seconds: 50 });
+}
+
+#[test]
+fn renewing_moves_the_window_of_the_holder_only() {
     let key = Held::Transfer(TransferId(9));
-    let guard = hold(key, NOW, BACKSTOP).unwrap();
+    let guard = hold(key, NOW, TIMEOUT).unwrap();
     guard.renew(NOW + 90);
-    assert!(is_held(key, NOW + 150, BACKSTOP));
-    // A hold taken over after the backstop is not renewed by the old guard.
+    assert!(is_held(key, NOW + 90 + WINDOW));
+    // A hold taken over after its window is not renewed by the old guard.
     let old = guard;
-    let new = hold(key, NOW + 300, BACKSTOP).unwrap();
-    old.renew(NOW + 301);
-    assert!(!is_held(key, NOW + 401, BACKSTOP));
+    let new = hold(key, NOW + 91 + WINDOW, TIMEOUT).unwrap();
+    old.renew(NOW + 2 * WINDOW);
+    assert!(!is_held(key, NOW + 92 + 2 * WINDOW));
     drop(new);
     drop(old);
+}
+
+#[test]
+fn only_the_latest_hold_on_a_key_is_current() {
+    let key = Held::Transfer(TransferId(5));
+    let first = hold(key, NOW, TIMEOUT).unwrap();
+    assert!(first.is_current());
+    // A hold whose window passed is still the current one until another call takes over.
+    assert!(!is_held(key, NOW + WINDOW + 1));
+    assert!(first.is_current());
+    let second = hold(key, NOW + WINDOW + 1, TIMEOUT).unwrap();
+    assert!(!first.is_current() && second.is_current());
+    // The key stays the second call's after the first guard drops, and no one's after both.
+    drop(second);
+    assert!(!first.is_current());
+    let third = hold(key, NOW + WINDOW + 2, TIMEOUT).unwrap();
+    assert!(!first.is_current() && third.is_current());
+    drop(first);
+    assert!(third.is_current());
 }
 
 #[test]
@@ -73,12 +116,12 @@ fn the_timer_state_starts_empty_and_resets() {
     set_timer_at(Some(7));
     set_cursor(Some(TransferId(2)));
     opened(TokenId(0));
-    let guard = hold(Held::Waiting(0), NOW, BACKSTOP).unwrap();
+    let guard = hold(Held::Waiting(0), NOW, TIMEOUT).unwrap();
     assert_eq!((timer_at(), cursor()), (Some(7), Some(TransferId(2))));
     reset();
     assert_eq!((timer_at(), cursor()), (None, None));
     assert!(open_counts().is_empty());
-    assert!(!is_held(Held::Waiting(0), NOW, BACKSTOP));
+    assert!(!is_held(Held::Waiting(0), NOW));
     drop(guard);
 }
 
@@ -100,9 +143,9 @@ fn a_takeover_is_noted_only_for_a_held_call_and_only_while_it_holds() {
     // No call holds the attempt: it ended, so no one asks.
     note_taken(1, saved(10));
     assert_eq!(taken(1), None);
-    let guard = hold(Held::Waiting(1), NOW, BACKSTOP).unwrap();
-    // A hold past its backstop still belongs to a running call.
-    assert!(!is_held(Held::Waiting(1), NOW + BACKSTOP + 1, BACKSTOP));
+    let guard = hold(Held::Waiting(1), NOW, TIMEOUT).unwrap();
+    // A hold past its window still belongs to a running call.
+    assert!(!is_held(Held::Waiting(1), NOW + WINDOW + 1));
     note_taken(1, saved(10));
     let noted = Taken {
         transfer: TransferId(10),
