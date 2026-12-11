@@ -199,10 +199,16 @@ rust lint:
 #
 # Every deploy job, frontend or backend, has an environment of its own named
 # "<tier>/<canister>" (staging/, preprod/, production/). The production key and
-# proposer neuron (PEM_FILE_PRODUCTION, SNS_PROPOSER_NEURON_ID_PRODUCTION) can
-# then be limited to the environment scope "production/*" in the GitLab
-# settings, so only the production deploy jobs receive them. Build jobs must
-# keep environment names outside "production/".
+# proposer neuron (PEM_FILE_PRODUCTION, SNS_PROPOSER_NEURON_ID_PRODUCTION) are
+# limited to the environment scope "production/*" in the GitLab settings, so
+# only the production deploy jobs receive them. Build jobs must keep
+# environment names outside "production/".
+#
+# Both variables are also Protected, so only pipelines of protected branches
+# and tags receive them, and they must stay Protected. The environment scope
+# alone does not keep the key from other branches: each branch's own CI file
+# chooses the environment names of its jobs, so a job on any branch can name
+# an environment under "production/".
 
 ogy dashboard staging:
   stage: deploy
