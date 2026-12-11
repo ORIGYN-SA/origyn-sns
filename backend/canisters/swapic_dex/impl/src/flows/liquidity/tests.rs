@@ -348,7 +348,7 @@ fn an_add_whose_commit_and_refund_fail_replies_deposit_not_saved() {
         block_index: nat(index),
     };
     assert_eq!(landed, [block(1, 5), block(2, 6)]);
-    assert!(message.contains("settle timer"), "{message}");
+    assert_eq!(message, crate::flows::NOT_SAVED_MESSAGE);
     assert!(pending_transfer_ids.is_empty(), "no answer was lost");
     assert_eq!(log_len(), start);
     assert_eq!(waiting(), 2);
@@ -380,7 +380,7 @@ fn an_add_whose_refund_fails_after_a_lost_answer_names_the_lost_record() {
         block_index: nat(5),
     };
     assert_eq!(landed, [landed_block]);
-    assert!(message.contains("settle timer"), "{message}");
+    assert_eq!(message, crate::flows::NOT_SAVED_MESSAGE);
     assert_eq!(pending_transfer_ids, [lost_record.id.0]);
     assert_eq!(
         waiting(),

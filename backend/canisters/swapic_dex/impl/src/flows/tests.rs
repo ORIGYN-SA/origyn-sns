@@ -153,12 +153,14 @@ fn what_became_of_the_deposits_is_told_as_the_reply_tells_it() {
             refunds: vec![refund],
         }
     );
-    let GivenBack::NotSaved(message) = given_back(Err(SaveError::NotWaiting(2)), &blocks) else {
-        panic!("a refund that could not be saved");
+    // The reply carries a fixed text; only the log line names the blocks and the cause.
+    let (given, lines) = error_lines(|| given_back(Err(SaveError::NotWaiting(2)), &blocks));
+    assert_eq!(given, GivenBack::NotSaved(NOT_SAVED_MESSAGE.to_string()));
+    let [line] = lines.as_slice() else {
+        panic!("one error line: {lines:?}");
     };
-    assert!(message.contains(&format!("{blocks:?}")), "{message}");
-    assert!(message.contains("NotWaiting(2)"), "{message}");
-    assert!(message.contains("settle timer"), "{message}");
+    assert!(line.contains(&format!("{blocks:?}")), "{line}");
+    assert!(line.contains("NotWaiting(2)"), "{line}");
 }
 
 // ICPSwap, 2 Dec 2026: random attack sequences. The attacker opens positions with 1 unit

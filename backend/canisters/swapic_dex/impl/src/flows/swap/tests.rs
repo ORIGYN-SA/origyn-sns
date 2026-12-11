@@ -513,7 +513,7 @@ fn a_swap_whose_commit_and_refund_both_fail_replies_deposit_not_saved() {
         panic!("the reply tells the truth: {reply:?}");
     };
     assert_eq!((token, block_index), (ledger(1), nat(7)));
-    assert!(message.contains("settle timer"), "{message}");
+    assert_eq!(message, crate::flows::NOT_SAVED_MESSAGE);
     assert_eq!(log_len(), start, "nothing was saved");
     assert_eq!(waiting(), 1, "the deposit still waits for the settle timer");
     assert_books();
