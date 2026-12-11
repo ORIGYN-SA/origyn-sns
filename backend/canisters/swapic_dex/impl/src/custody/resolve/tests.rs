@@ -2,17 +2,18 @@ use candid::Nat;
 use swapic_dex_api_canister::{Args, UpgradeArgs};
 use swapic_dex_core::events::{Delivery, RefundReason};
 use swapic_dex_core::journal::{
-    deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart,
+    deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferKind,
     WithdrawalAmounts,
 };
+use swapic_dex_core::ops::{self, Commit, WithdrawStart};
 use swapic_dex_core::store::Overlay;
-use swapic_dex_core::types::{EventId, TokenId};
+use swapic_dex_core::types::{Account, EventId, TokenId};
 
 use super::*;
 use crate::custody::testkit::*;
 use crate::lifecycle::{upgrade, UpgradeError, Upgraded};
 use crate::state::{mutate_state, read_state};
-use crate::testing::{LedgerCall, START};
+use crate::testing::{LedgerCall, DEX, START};
 
 const VERSION: BuildVersion = BuildVersion {
     major: 0,
@@ -28,23 +29,83 @@ fn resolution(transfer_id: u64, executed: bool, block_index: Option<u128>) -> Tr
     }
 }
 
-/// Writes `record` with a fresh id, and takes a withdrawal's `amount + fee` from alice.
+/// Writes `record` as the canister does: its start (a withdrawal through the core rule, which
+/// takes `amount + fee` from alice, or a lost deposit's record), then the answer that made it
+/// Stuck or Unknown. Returns the record as stored.
 fn save(custody: &TestCustody, record: TransferRecord) -> TransferRecord {
-    let (changes, record) = read_state(|state| {
-        let mut overlay = Overlay::new(&state.store);
-        let id = overlay.alloc_transfer_id().unwrap();
-        let record = TransferRecord { id, ..record };
-        if let Some(total) = record.in_transit() {
-            overlay.sub_balance(&alice(), record.token, total).unwrap();
-        }
-        overlay.set_transfer(id, Some(record.clone()));
-        (overlay.into_changes(), record)
-    });
-    let kind = EventKind::TransferStuck {
-        transfer: record.id,
+    let commit = Commit {
+        now: START,
+        event: custody.next_event(),
     };
+    let (changes, kind, saved) = read_state(|state| {
+        let mut overlay = Overlay::new(&state.store);
+        let (kind, saved) = match record.kind {
+            TransferKind::Withdrawal { to } => {
+                let start = WithdrawStart {
+                    token: record.token,
+                    from: alice(),
+                    to,
+                    amount: record.amount,
+                };
+                let started = ops::start_withdrawal(&mut overlay, &start, &DEX, commit).unwrap();
+                (started.kind(), started.record)
+            }
+            TransferKind::Deposit { from } => {
+                let id = overlay.alloc_transfer_id().unwrap();
+                let saved = TransferRecord {
+                    id,
+                    event: commit.event,
+                    ..record.clone()
+                };
+                overlay.set_transfer(id, Some(saved.clone()));
+                (deposit_started(&saved, from), saved)
+            }
+        };
+        (overlay.into_changes(), kind, saved)
+    });
     custody.commit(kind, changes).unwrap();
-    record
+    let answered = TransferRecord {
+        state: record.state,
+        attempts: record.attempts,
+        any_unknown: record.any_unknown,
+        last_error: record.last_error.clone(),
+        ..saved
+    };
+    let kind = match answered.state {
+        TransferState::Stuck { .. } => EventKind::TransferStuck {
+            transfer: answered.id,
+        },
+        _ => EventKind::TransferPending {
+            transfer: answered.id,
+            attempt: answered.attempts,
+            reply: LedgerReply::Unknown {
+                message: ErrorText::new("lost"),
+            },
+        },
+    };
+    let changes = read_state(|state| {
+        let mut overlay = Overlay::new(&state.store);
+        overlay.set_transfer(answered.id, Some(answered.clone()));
+        overlay.into_changes()
+    });
+    custody.commit(kind, changes).unwrap();
+    answered
+}
+
+/// The `DepositStarted` event that saves the deposit record `saved` of `from`.
+fn deposit_started(saved: &TransferRecord, from: Account) -> EventKind {
+    EventKind::DepositStarted {
+        transfer: saved.id,
+        token: saved.token,
+        from,
+        amount: saved.amount,
+        purpose: saved.purpose,
+        memo: saved.memo,
+        created_at_time: saved.created_at_time,
+        reply: LedgerReply::Unknown {
+            message: ErrorText::new("lost"),
+        },
+    }
 }
 
 fn withdrawal(token: TokenId) -> TransferRecord {

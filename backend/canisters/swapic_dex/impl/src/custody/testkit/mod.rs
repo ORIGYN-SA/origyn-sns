@@ -31,7 +31,7 @@ use super::{with_waiting, Custody, WaitingDeposit};
 use crate::ledger::{CallTimeout, CanisterInfoResult, LedgerClient, LedgerOutcome, StandardRecord};
 use crate::lifecycle::install;
 use crate::state::{mutate_state, read_state};
-use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger};
+use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger, DEX};
 
 pub type TestCustody = Custody<TestEnv, TestLedger>;
 
@@ -111,17 +111,24 @@ pub fn token_row(token: TokenId) -> TokenInfo {
     read_state(|state| state.store.token(token)).unwrap()
 }
 
-/// Changes the limits, as an SNS proposal would.
+/// Changes the limits, as an SNS proposal would. Limits the config already holds write
+/// nothing, as the proposal's executor skips them.
 pub fn set_limits(env: &TestEnv, change: impl FnOnce(&mut Limits)) {
     let mut config = read_state(|state| state.store.config());
     change(&mut config.limits);
     let limits = config.limits;
-    commit_direct(env, EventKind::LimitsSet { limits }, config_changes(config));
+    if limits != read_state(|state| state.store.config().limits) {
+        commit_direct(env, EventKind::LimitsSet { limits }, config_changes(config));
+    }
 }
 
-/// Sets the pause switches, as an SNS proposal would.
+/// Sets the pause switches, as an SNS proposal would. Switches the config already holds write
+/// nothing, as the proposal's executor skips them.
 pub fn set_paused(env: &TestEnv, paused: PauseState) {
     let config = read_state(|state| state.store.config());
+    if config.paused == paused {
+        return;
+    }
     let kind = EventKind::PauseChanged {
         by: PauseBy::Sns,
         paused,
@@ -137,9 +144,13 @@ fn config_changes(config: Config) -> Changes {
     })
 }
 
-/// Pauses or resumes one token, as an SNS proposal would.
+/// Pauses or resumes one token, as an SNS proposal would. A token already in that state
+/// writes nothing, as the proposal's executor skips it.
 pub fn pause_token(env: &TestEnv, token: TokenId, paused: bool) {
     let row = token_row(token);
+    if row.paused == paused {
+        return;
+    }
     let changes = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
         overlay.set_token(token, row.with_pause(paused.then_some(TokenPauseBy::Sns)));
@@ -230,12 +241,13 @@ pub fn changes_of(id: u64) -> Changes {
 }
 
 /// The whole event log re-runs with no divergence: every commit wrote exactly what the core
-/// operations give from its event alone.
+/// operations and rules give from its event alone, and every event ran again.
 pub fn assert_log_reruns() {
     let log: Vec<events::Event> = (0..log_len()).map(event).collect();
-    let report = swapic_dex_core::replay::rerun(&log).unwrap();
+    let report = swapic_dex_core::replay::rerun_all(&log, &DEX).unwrap();
     assert_eq!(report.events, log.len());
     assert_eq!(report.divergences, Vec::new());
+    assert_eq!(report.rerun + report.checked, log.len());
 }
 
 /// The stored books keep every invariant the core checks.

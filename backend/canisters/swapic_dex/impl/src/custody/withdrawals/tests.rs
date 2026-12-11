@@ -3,6 +3,7 @@ use std::time::Duration;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use swapic_dex_api_canister::{Account as WireAccount, PauseSwitch as WirePauseSwitch};
+use swapic_dex_core::events::EventKind;
 use swapic_dex_core::journal::{deposit_memo, memo, DepositCall, ErrorText, TransferState};
 use swapic_dex_core::types::{PauseState, TransferId};
 

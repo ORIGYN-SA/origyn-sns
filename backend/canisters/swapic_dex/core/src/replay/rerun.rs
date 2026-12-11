@@ -1,10 +1,15 @@
-//! Re-running the engine events of the log against the state rebuilt just before each one.
+//! Re-running the events of the log against the state rebuilt just before each one.
 //!
 //! Rebuilding applies recorded changes, so it proves the log and the state agree. Re-running
-//! goes further: it executes each engine event again from its recorded intent and time and
-//! checks that today's code writes the same rows and produces the same payload. A code
-//! change that alters any result of the past shows up as a divergence, per account, token
-//! and pool.
+//! goes further: it executes each event again from its recorded intent and time and checks
+//! that today's code writes the same rows and produces the same payload. A code change that
+//! alters any result of the past shows up as a divergence, per account, token and pool.
+//!
+//! `rerun` runs the engine events again. `rerun_all` also runs every other kind, by the rule
+//! of the code that writes it: user withdrawals through the same `ops::start_withdrawal`
+//! the canister uses, settings and token rows through the governance rules, transfer
+//! outcomes through the record's closing credit, and the journal events by what their
+//! payload and the record before them allow.
 
 use candid::Principal;
 
@@ -13,14 +18,18 @@ use crate::events::{
     Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
     RefundReason, Swapped,
 };
+use crate::governance::{self, ActionError, Approval, Change, LedgerFacts, REQUIRED_STANDARDS};
+use crate::journal::{DepositCall, DepositFee, Owner, Purpose, TransferRecord, TransferState};
 use crate::ops::{
     self, AddLiquidityArgs, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
     DepositFailure, Destination, LiquidityAmounts, LiquidityFailure, OpenPositionArgs,
-    RemoveLiquidityArgs, SwapArgs, SwapFailure,
+    RemoveLiquidityArgs, SwapArgs, SwapFailure, Unexpected, WithdrawStart, WithdrawStartFailure,
 };
 use crate::route::{self, PathKey, RouteError, RouteRequest, SwapMode};
 use crate::store::{apply, ApplyError, Changes, MemStore, Overlay, Store};
-use crate::types::{Account, EventId, PoolId, PoolState, TokenId};
+use crate::types::{
+    Account, BuildVersion, Config, EventId, FeeTier, PoolId, PoolState, TokenId, TransferId,
+};
 
 /// Why the recorded intent of an event no longer runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +44,28 @@ pub enum RerunFailure {
     Deposit(DepositFailure),
     /// The re-run's changes do not apply to the state before the event.
     Apply(ApplyError),
+    /// A user withdrawal no longer starts from its payload.
+    Withdraw(WithdrawStartFailure),
+    /// A change of the settings or of a token row, or a collection of protocol fees, that
+    /// the rule of its SNS, guardian or DEX action refuses.
+    Change(ActionError),
+    /// The event names a transfer record the state before it does not hold.
+    MissingTransfer(TransferId),
+    /// A resolution names a record that is not Stuck: only Stuck records are resolved.
+    NotStuck(TransferId),
+    /// The event writes the record in a way its payload, or the record before it, does not
+    /// allow, or names an outcome its record cannot have.
+    Record(TransferId),
+    /// `Installed` after the first event.
+    InstalledAgain,
+    /// A row the re-run writes is missing or refused.
+    Unexpected(Box<Unexpected>),
+}
+
+impl From<Unexpected> for RerunFailure {
+    fn from(error: Unexpected) -> Self {
+        Self::Unexpected(Box::new(error))
+    }
 }
 
 /// One event whose re-run does not match its record.
@@ -57,6 +88,8 @@ pub struct RerunReport {
     pub events: usize,
     /// Engine events executed again.
     pub rerun: usize,
+    /// Events of every other kind run again by their rule (`rerun_all` only).
+    pub checked: usize,
     pub divergences: Vec<Divergence>,
 }
 
@@ -73,21 +106,34 @@ pub(crate) struct Rerun {
 /// other event's recorded changes are applied as recorded. Errors only when the recorded
 /// changes themselves do not apply.
 pub fn rerun(events: &[Event]) -> Result<RerunReport, ReplayError> {
-    rerun_with(events, &mut |_, _| {})
+    rerun_with(events, None, &mut |_, _| {})
 }
 
-/// `rerun` with a hook that may change each re-run's result before it is compared, so tests
-/// can prove that one changed result gives exactly that divergence.
+/// Re-runs every event of `events`, the log of the DEX canister `dex`: the engine events as
+/// `rerun` does, and every other kind by its rule (`run` has one arm per kind), so no event's
+/// rows are applied unchecked. A withdrawal to `dex` itself is refused, as the canister
+/// refuses one.
+pub fn rerun_all(events: &[Event], dex: &Principal) -> Result<RerunReport, ReplayError> {
+    rerun_with(events, Some(dex), &mut |_, _| {})
+}
+
+/// `rerun`, or `rerun_all` with `dex`, with a hook that may change each re-run's result
+/// before it is compared, so tests can prove that one changed result gives exactly that
+/// divergence.
 pub(crate) fn rerun_with(
     events: &[Event],
+    dex: Option<&Principal>,
     hook: &mut dyn FnMut(EventId, &mut Rerun),
 ) -> Result<RerunReport, ReplayError> {
     let mut store = MemStore::default();
     let mut report = RerunReport::default();
     for (event, number) in events.iter().zip(0u64..) {
         let id = EventId(number);
-        if let Some(result) = execute(&store, event, id) {
-            report.rerun = report.rerun.saturating_add(1);
+        if let Some((arm, result)) = execute(&store, event, id, dex) {
+            match arm {
+                Arm::Engine => report.rerun = report.rerun.saturating_add(1),
+                Arm::Rule => report.checked = report.checked.saturating_add(1),
+            }
             let divergence = match result {
                 Ok(mut rerun) => {
                     hook(id, &mut rerun);
@@ -137,32 +183,79 @@ fn compare(
     }))
 }
 
-/// Executes one event again on an overlay of the state before it; `None` for events the
-/// engine does not produce.
-fn execute(store: &MemStore, event: &Event, id: EventId) -> Option<Result<Rerun, RerunFailure>> {
+/// How an event is run again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arm {
+    /// Through the engine operation that wrote it.
+    Engine,
+    /// By the rule of the code that wrote it (`rerun_all` only).
+    Rule,
+}
+
+/// The arm an event ran in and the payload it gave, or `None` when it is not run again.
+type Ran = Option<(Arm, Result<EventKind, RerunFailure>)>;
+
+/// Executes one event again on an overlay of the state before it; `None` for a kind that is
+/// not run again (without `dex`, every kind but the engine events).
+fn execute(
+    store: &MemStore,
+    event: &Event,
+    id: EventId,
+    dex: Option<&Principal>,
+) -> Option<(Arm, Result<Rerun, RerunFailure>)> {
     let commit = Commit {
         now: event.time,
         event: id,
     };
     let mut ov = Overlay::new(store);
-    let kind = match &event.kind {
+    let (arm, kind) = run(&mut ov, event, commit, dex)?;
+    let rerun = kind.map(|kind| Rerun {
+        kind,
+        changes: ov.into_changes(),
+    });
+    Some((arm, rerun))
+}
+
+/// An engine event's arm.
+fn engine(kind: Result<EventKind, RerunFailure>) -> Ran {
+    Some((Arm::Engine, kind))
+}
+
+/// The arm of a kind run by its rule: it runs only when the DEX is known.
+fn rule<'a>(
+    dex: Option<&'a Principal>,
+    run: impl FnOnce(&'a Principal) -> Result<EventKind, RerunFailure>,
+) -> Ran {
+    dex.map(|dex| (Arm::Rule, run(dex)))
+}
+
+/// Runs `event` again on `ov`, one arm per kind. Where a rule cannot derive the payload
+/// again, it keeps the recorded one, so `compare` checks the rows alone.
+fn run<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    event: &Event,
+    commit: Commit,
+    dex: Option<&Principal>,
+) -> Ran {
+    let recorded = || Ok(event.kind.clone());
+    match &event.kind {
         EventKind::PoolCreated {
             token0,
             token1,
             fee,
             sqrt_price_x96,
             ..
-        } => pool_created(
-            &mut ov,
+        } => engine(pool_created(
+            ov,
             [*token0, *token1],
             fee.pips(),
             *sqrt_price_x96,
             commit,
-        ),
-        EventKind::Swapped(swapped) => swap(&mut ov, swapped, commit),
-        EventKind::LiquidityAdded(added) => liquidity_added(&mut ov, added, commit),
-        EventKind::LiquidityRemoved(removed) => liquidity_removed(&mut ov, removed, commit),
-        EventKind::FeesCollected(collected) => fees_collected(&mut ov, collected, commit),
+        )),
+        EventKind::Swapped(swapped) => engine(swap(ov, swapped, commit)),
+        EventKind::LiquidityAdded(added) => engine(liquidity_added(ov, added, commit)),
+        EventKind::LiquidityRemoved(removed) => engine(liquidity_removed(ov, removed, commit)),
+        EventKind::FeesCollected(collected) => engine(fees_collected(ov, collected, commit)),
         EventKind::Deposited {
             token,
             from,
@@ -177,47 +270,417 @@ fn execute(store: &MemStore, event: &Event, id: EventId) -> Option<Result<Rerun,
                 memo: *memo,
                 block_index: *block_index,
             };
-            ops::deposit(&mut ov, &deposit).map_err(RerunFailure::Deposit)
-        }
-        EventKind::TransferSettled {
-            transfer,
-            block_index,
-            duplicate,
-        } => {
-            // A settled withdrawal only closes its record; a deposit goes through the engine.
-            if store
-                .transfer(*transfer)
-                .is_none_or(|record| record.is_withdrawal())
-            {
-                return None;
-            }
-            ops::settle_deposit(&mut ov, *transfer, *block_index, *duplicate, commit)
-                .map(|settled| settled.kind())
-                .map_err(RerunFailure::Deposit)
+            engine(ops::deposit(ov, &deposit).map_err(RerunFailure::Deposit))
         }
         EventKind::DepositRefunded {
             purpose,
             reason,
             deposits,
             ..
-        } => match *reason {
-            // A late deposit's refund is rebuilt from its journal record alone.
-            RefundReason::LateSettle {
-                transfer,
-                block_index,
-                duplicate,
-            } => ops::settle_deposit(&mut ov, transfer, block_index, duplicate, commit)
-                .map(|settled| settled.kind()),
-            _ => ops::refund_deposits(&mut ov, *purpose, reason.clone(), deposits, commit)
-                .map(|refund| refund.kind()),
+        } => engine(deposit_refunded(ov, *purpose, reason, deposits, commit)),
+        EventKind::TransferSettled {
+            transfer,
+            block_index,
+            duplicate,
+        } => match ov.transfer(*transfer) {
+            // A deposit goes through the engine; a settled withdrawal only closes its record.
+            Some(record) if !record.is_withdrawal() => engine(
+                ops::settle_deposit(ov, *transfer, *block_index, *duplicate, commit)
+                    .map(|settled| settled.kind())
+                    .map_err(RerunFailure::Deposit),
+            ),
+            _ => rule(dex, |_| {
+                close(ov, *transfer, true).and_then(|()| recorded())
+            }),
+        },
+        EventKind::Installed { config } => rule(dex, |_| installed(ov, config, commit)),
+        EventKind::Upgraded {
+            version,
+            commit_hash,
+        } => rule(dex, |_| Ok(upgraded(ov, *version, commit_hash))),
+        EventKind::TokenApproved {
+            ledger,
+            symbol,
+            decimals,
+            fee,
+            minting_account,
+            ledger_kind,
+            ledger_controllers,
+            ledger_module_hash,
+            ..
+        } => {
+            let approval = Approval {
+                ledger: *ledger,
+                symbol: symbol.clone(),
+                decimals: *decimals,
+                fee: *fee,
+                ledger_kind: *ledger_kind,
+            };
+            // The event keeps what the ledger answered but its standards, which the approval
+            // checked: the required ones were listed.
+            let facts = LedgerFacts {
+                symbol: symbol.clone(),
+                decimals: *decimals,
+                fee: *fee,
+                minting_account: *minting_account,
+                standards: REQUIRED_STANDARDS.map(String::from).to_vec(),
+                controllers: ledger_controllers.clone(),
+                module_hash: *ledger_module_hash,
+            };
+            let facts = Box::new(facts);
+            rule(dex, |_| {
+                settings(ov, &Change::ApproveToken { approval, facts }, commit)
+            })
         }
-        .map_err(RerunFailure::Deposit),
-        _ => return None,
+        EventKind::FeeTierAdded { fee, tick_spacing } => {
+            let tier = FeeTier {
+                fee: *fee,
+                tick_spacing: *tick_spacing,
+            };
+            rule(dex, |_| settings(ov, &Change::AddFeeTier(tier), commit))
+        }
+        EventKind::LimitsSet { limits } => {
+            rule(dex, |_| settings(ov, &Change::SetLimits(*limits), commit))
+        }
+        EventKind::PauseChanged { by, paused } => {
+            let change = Change::SetPaused {
+                paused: *paused,
+                by: *by,
+            };
+            rule(dex, |_| settings(ov, &change, commit))
+        }
+        EventKind::GuardiansChanged { guardians } => {
+            let change = Change::SetGuardians(guardians.clone());
+            rule(dex, |_| settings(ov, &change, commit))
+        }
+        EventKind::ProtocolFeeSet { divisor } => {
+            let change = Change::SetProtocolFee { divisor: *divisor };
+            rule(dex, |_| settings(ov, &change, commit))
+        }
+        EventKind::TokenPauseChanged { token, paused, by } => {
+            let change = Change::SetTokenPaused {
+                token: *token,
+                paused: *paused,
+                by: *by,
+            };
+            rule(dex, |_| settings(ov, &change, commit))
+        }
+        EventKind::TokenFeeUpdated {
+            token, new_fee, by, ..
+        } => {
+            let change = Change::UpdateTokenFee {
+                token: *token,
+                fee: *new_fee,
+                by: *by,
+            };
+            rule(dex, |_| settings(ov, &change, commit))
+        }
+        EventKind::ProtocolFeesCollected {
+            token, amount, to, ..
+        } => rule(dex, |dex| {
+            protocol_fees_collected(ov, (*token, *amount, *to), dex, commit)
+        }),
+        EventKind::WithdrawStarted {
+            token,
+            from,
+            to,
+            amount,
+            ..
+        } => {
+            let start = WithdrawStart {
+                token: *token,
+                from: *from,
+                to: *to,
+                amount: *amount,
+            };
+            rule(dex, |dex| {
+                ops::start_withdrawal(ov, &start, dex, commit)
+                    .map(|started| started.kind())
+                    .map_err(RerunFailure::Withdraw)
+            })
+        }
+        EventKind::DepositStarted {
+            transfer,
+            token,
+            from,
+            amount,
+            purpose,
+            memo,
+            created_at_time,
+            ..
+        } => {
+            let call = DepositCall {
+                token: *token,
+                from: *from,
+                amount: *amount,
+                purpose: *purpose,
+                memo: *memo,
+                created_at_time: *created_at_time,
+            };
+            rule(dex, |_| {
+                deposit_started(ov, event, (*transfer, &call), commit).and_then(|()| recorded())
+            })
+        }
+        EventKind::TransferPending {
+            transfer, attempt, ..
+        } => rule(dex, |_| {
+            answered(ov, event, (*transfer, None), |record| {
+                record.attempts == *attempt
+            })
+            .and_then(|()| recorded())
+        }),
+        EventKind::TransferRetried {
+            transfer,
+            created_at_time,
+            ..
+        } => rule(dex, |_| {
+            answered(ov, event, (*transfer, Some(*created_at_time)), |_| true)
+                .and_then(|()| recorded())
+        }),
+        EventKind::TransferStuck { transfer } => rule(dex, |_| {
+            stuck(ov, event, *transfer).and_then(|()| recorded())
+        }),
+        EventKind::TransferFailed { transfer, .. } => rule(dex, |_| {
+            close(ov, *transfer, false).and_then(|()| recorded())
+        }),
+        EventKind::TransferResolved {
+            transfer,
+            executed,
+            block_index,
+            ..
+        } => rule(dex, |_| {
+            resolved(ov, *transfer, *executed, *block_index).and_then(|()| recorded())
+        }),
+    }
+}
+
+/// A recorded refund of landed deposits, or of a late deposit, rebuilt from its journal
+/// record alone.
+fn deposit_refunded<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    purpose: Purpose,
+    reason: &RefundReason,
+    deposits: &[DepositReceipt],
+    commit: Commit,
+) -> Result<EventKind, RerunFailure> {
+    match *reason {
+        // A late deposit's refund is rebuilt from its journal record alone.
+        RefundReason::LateSettle {
+            transfer,
+            block_index,
+            duplicate,
+        } => ops::settle_deposit(ov, transfer, block_index, duplicate, commit)
+            .map(|settled| settled.kind()),
+        _ => ops::refund_deposits(ov, purpose, reason.clone(), deposits, commit)
+            .map(|refund| refund.kind()),
+    }
+    .map_err(RerunFailure::Deposit)
+}
+
+/// `Installed`: the first event, which writes its config and nothing else.
+fn installed<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    config: &Config,
+    commit: Commit,
+) -> Result<EventKind, RerunFailure> {
+    if commit.event != EventId(0) {
+        return Err(RerunFailure::InstalledAgain);
+    }
+    ov.set_config(config.clone());
+    Ok(EventKind::Installed {
+        config: config.clone(),
+    })
+}
+
+/// `Upgraded`: the config keeps everything but the new version and commit hash.
+fn upgraded<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    version: BuildVersion,
+    commit_hash: &str,
+) -> EventKind {
+    let config = ov.config();
+    ov.set_config(Config {
+        version,
+        commit_hash: commit_hash.to_owned(),
+        ..config
+    });
+    EventKind::Upgraded {
+        version,
+        commit_hash: commit_hash.to_owned(),
+    }
+}
+
+/// A change of the settings or of a token row by the rule of its SNS, guardian or DEX action,
+/// the one the canister applies (`governance::apply_change`).
+fn settings<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    change: &Change,
+    commit: Commit,
+) -> Result<EventKind, RerunFailure> {
+    governance::apply_change(ov, change, commit.event).map_err(RerunFailure::Change)
+}
+
+/// A collection of protocol fees: `amount + fee` out of the token's protocol fees, and the
+/// withdrawal record that sends `amount` to `to`, as the SNS action writes them.
+fn protocol_fees_collected<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    (token, amount, to): (TokenId, u128, Account),
+    dex: &Principal,
+    commit: Commit,
+) -> Result<EventKind, RerunFailure> {
+    let amounts = governance::take_protocol_fees(ov, token, Some(amount), &to, dex)
+        .map_err(RerunFailure::Change)?;
+    let owner = Owner::Protocol;
+    let record = ops::add_withdrawal_record(
+        ov,
+        (token, to, owner),
+        amounts,
+        Purpose::ProtocolFees,
+        commit,
+    )?;
+    Ok(EventKind::ProtocolFeesCollected {
+        token,
+        amount: amounts.amount,
+        to,
+        transfer: record.id,
+        fee: amounts.fee,
+    })
+}
+
+/// The record `transfer` as `event` writes it, if it does: its last row in the event's
+/// changes. A deletion is no write.
+fn written(event: &Event, transfer: TransferId) -> Option<&TransferRecord> {
+    event
+        .changes
+        .transfers
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == transfer)
+        .and_then(|(_, record)| record.as_ref())
+}
+
+/// `record` with what a ledger answer changes taken from `answered`: the state, the
+/// attempts, whether an answer was lost, and the last error. Everything else is the
+/// record's own.
+fn with_answers(record: &TransferRecord, answered: &TransferRecord) -> TransferRecord {
+    TransferRecord {
+        state: answered.state,
+        attempts: answered.attempts,
+        any_unknown: answered.any_unknown,
+        last_error: answered.last_error.clone(),
+        ..record.clone()
+    }
+}
+
+/// `DepositStarted`: a new record numbered by the next transfer id, for the deposit call the
+/// payload names (the fee its call named and the answers aside).
+fn deposit_started<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    event: &Event,
+    (transfer, call): (TransferId, &DepositCall),
+    commit: Commit,
+) -> Result<(), RerunFailure> {
+    let id = ov.alloc_transfer_id().map_err(Unexpected::Overlay)?;
+    let saved = written(event, transfer).ok_or(RerunFailure::Record(transfer))?;
+    let expected = call.record_with(transfer, commit.event, saved.fee.map(DepositFee));
+    if id != transfer || with_answers(&expected, saved) != *saved {
+        return Err(RerunFailure::Record(transfer));
+    }
+    ov.set_transfer(id, Some(saved.clone()));
+    Ok(())
+}
+
+/// `TransferPending` and `TransferRetried`: the record `transfer` held before the event is
+/// written back with an answer, and with the new time a retry names. `check` holds for it.
+fn answered<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    event: &Event,
+    (transfer, created_at_time): (TransferId, Option<u64>),
+    check: impl FnOnce(&TransferRecord) -> bool,
+) -> Result<(), RerunFailure> {
+    let before = ov
+        .transfer(transfer)
+        .ok_or(RerunFailure::MissingTransfer(transfer))?;
+    let after = written(event, transfer).ok_or(RerunFailure::Record(transfer))?;
+    let expected = TransferRecord {
+        created_at_time: created_at_time.unwrap_or(before.created_at_time),
+        ..with_answers(&before, after)
     };
-    Some(kind.map(|kind| Rerun {
-        kind,
-        changes: ov.into_changes(),
-    }))
+    if expected != *after || !check(after) {
+        return Err(RerunFailure::Record(transfer));
+    }
+    ov.set_transfer(transfer, Some(after.clone()));
+    Ok(())
+}
+
+/// `TransferStuck`: the record `transfer` is Stuck after the event, written by it with its
+/// last answer or already Stuck when it was saved.
+fn stuck<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    event: &Event,
+    transfer: TransferId,
+) -> Result<(), RerunFailure> {
+    let before = ov
+        .transfer(transfer)
+        .ok_or(RerunFailure::MissingTransfer(transfer))?;
+    let after = written(event, transfer).unwrap_or(&before).clone();
+    let is_stuck = matches!(after.state, TransferState::Stuck { .. });
+    if with_answers(&before, &after) != after || !is_stuck {
+        return Err(RerunFailure::Record(transfer));
+    }
+    ov.set_transfer(transfer, Some(after));
+    Ok(())
+}
+
+/// `TransferResolved`: an upgrade settles a Stuck record. A withdrawal, or a deposit that did
+/// not execute, closes; an executed deposit's resolution writes no rows, as its own
+/// `TransferSettled` or `DepositRefunded` follows and the engine runs that one again.
+fn resolved<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    transfer: TransferId,
+    executed: bool,
+    block_index: Option<u128>,
+) -> Result<(), RerunFailure> {
+    let record = ov
+        .transfer(transfer)
+        .ok_or(RerunFailure::MissingTransfer(transfer))?;
+    if !matches!(record.state, TransferState::Stuck { .. }) {
+        return Err(RerunFailure::NotStuck(transfer));
+    }
+    // An executed transfer names its ledger block, and only an executed one does.
+    if executed != block_index.is_some() {
+        return Err(RerunFailure::Record(transfer));
+    }
+    if executed && !record.is_withdrawal() {
+        return Ok(());
+    }
+    close(ov, transfer, executed)
+}
+
+/// Deletes the record `transfer` and pays its closing credit, as custody closes a record: an
+/// executed deposit credits its payer, and a withdrawal that did not execute gives `amount +
+/// fee` back to its owner.
+fn close<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    transfer: TransferId,
+    executed: bool,
+) -> Result<(), RerunFailure> {
+    let record = ov
+        .transfer(transfer)
+        .ok_or(RerunFailure::MissingTransfer(transfer))?;
+    let credit = record
+        .closing_credit(executed)
+        .map_err(|_| RerunFailure::Record(transfer))?;
+    ov.set_transfer(transfer, None);
+    let Some(credit) = credit else {
+        return Ok(());
+    };
+    match credit.owner {
+        Owner::Account(account) => ov.add_balance(&account, credit.token, credit.amount),
+        Owner::Protocol => ov.add_protocol_fees(credit.token, credit.amount),
+    }
+    .map_err(Unexpected::Overlay)?;
+    Ok(())
 }
 
 fn ledger<S: Store>(store: &S, token: TokenId) -> Result<Principal, RerunFailure> {

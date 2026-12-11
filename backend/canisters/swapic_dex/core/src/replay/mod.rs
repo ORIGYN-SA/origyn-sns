@@ -12,7 +12,7 @@ use crate::types::{Account, EventId, PoolId, PositionId, TokenId, TransferId};
 
 mod rerun;
 
-pub use rerun::{rerun, Divergence, RerunFailure, RerunReport};
+pub use rerun::{rerun, rerun_all, Divergence, RerunFailure, RerunReport};
 
 /// Why stored event bytes are not a valid chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
