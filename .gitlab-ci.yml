@@ -215,6 +215,12 @@ rust lint:
 # alone does not keep the key from other branches: each branch's own CI file
 # chooses the environment names of its jobs, so a job on any branch can name
 # an environment under "production/".
+#
+# Protected variables still reach every protected branch, develop included: a
+# job that develop's CI file puts under "production/" would get the key. So
+# production/* should also be a GitLab Protected Environment whose deployers
+# are restricted to the people who release; then only they can run a job under
+# "production/", whatever branch it is on.
 
 ogy dashboard staging:
   stage: deploy
