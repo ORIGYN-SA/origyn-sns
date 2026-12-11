@@ -153,6 +153,67 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
     });
 }
 
+/// An empty list of controllers is a real pin: it approves a ledger with no controllers. The
+/// DEX reads such a ledger's module hash all the same, so the module hash stays pinned: a
+/// wrong one is refused, and the token keeps the right one.
+#[test]
+fn a_ledger_with_no_controllers_is_approved_with_an_empty_pin_and_its_module_hash() {
+    with_installed_dex_and_two_neurons(|env| {
+        env.register_functions();
+        let minter = random_principal();
+        let fake = env.install_fake(minter, &TOKEN);
+        let reviewed = code(env, &fake, minter);
+        env.pic
+            .borrow()
+            .set_controllers(fake.id, Some(minter), Vec::new())
+            .unwrap();
+        assert!(env.pic.borrow().get_controllers(fake.id).is_empty());
+
+        assert_refused(
+            &env.propose_settings(vec![pinned(fake.id, &[0; 32], &[])]),
+            &format!(
+                "action 1 of 1 (ApproveToken): the ledger's module hash is {}, not {}",
+                hex(&reviewed),
+                "00".repeat(32)
+            ),
+        );
+        let proposal = env.propose_settings(vec![pinned(fake.id, &reviewed, &[])]);
+        assert_executed(&proposal);
+        let text = voter_text(&proposal.unwrap());
+        for part in [
+            "Ledger controllers: [].".to_string(),
+            format!("Module hash: {}.", hex(&reviewed)),
+        ] {
+            assert!(text.contains(&part), "{part} is not in {text}");
+        }
+        let [token] = env.tokens().try_into().unwrap();
+        assert_eq!(
+            (token.ledger_module_hash, token.ledger_controllers),
+            (Some(reviewed), Vec::new())
+        );
+    });
+}
+
+/// An empty list of controllers pins a ledger with none, so the validator refuses it for a
+/// ledger that has controllers.
+#[test]
+fn an_empty_controller_pin_refuses_a_ledger_that_has_controllers() {
+    with_installed_dex_and_two_neurons(|env| {
+        env.register_functions();
+        let minter = random_principal();
+        let fake = env.install_fake(minter, &TOKEN);
+        let reviewed = code(env, &fake, minter);
+
+        assert_refused(
+            &env.propose_settings(vec![pinned(fake.id, &reviewed, &[])]),
+            &format!(
+                "action 1 of 1 (ApproveToken): the ledger's controllers are [{minter}], not []"
+            ),
+        );
+        assert!(env.tokens().is_empty());
+    });
+}
+
 /// CR12 on DFINITY's ledger with a fee of 0: once anyone sends the DEX's probe account one
 /// unit, the old ICRC-2 check, 0 tokens from that account, traps, which blocked the approval
 /// of every zero-fee token. The check asks 1 token now, which the ledger refuses for want of

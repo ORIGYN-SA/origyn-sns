@@ -299,9 +299,10 @@ impl DexEnv {
         })
     }
 
-    /// `actions` in candid, as a proposal's payload. Each ApproveToken that pins no module hash,
-    /// or no controllers, pins the ledger's own as PocketIC reports them now, as a proposer
-    /// copies them from the ledger before proposing.
+    /// `actions` in candid, as a proposal's payload. In each ApproveToken, the markers
+    /// `LIVE_MODULE_HASH` and `live_controllers()` become the ledger's own module hash and
+    /// controllers as PocketIC reports them now, as a proposer copies them from the ledger
+    /// before proposing.
     fn payload<A: CandidType + 'static>(&self, actions: &[A]) -> Vec<u8> {
         let settings: Option<Vec<SettingsAction>> = actions
             .iter()
@@ -317,8 +318,9 @@ impl DexEnv {
         }
     }
 
-    /// `action` with every empty pin of an ApproveToken filled in from the ledger, when the
-    /// ledger exists and, for the module hash, has a controller to ask for it.
+    /// `action` with the markers of an ApproveToken replaced by the ledger's own pins, when the
+    /// ledger exists and, for the module hash, has a controller to ask for it. Every other pin
+    /// stays as given, an empty list of controllers too.
     fn pinned(&self, action: &SettingsAction) -> SettingsAction {
         let mut action = action.clone();
         if let SettingsAction::ApproveToken {
@@ -331,14 +333,14 @@ impl DexEnv {
             let pic = self.pic.borrow();
             if pic.canister_exists(*ledger) {
                 let controllers = pic.get_controllers(*ledger);
-                if ledger_module_hash.is_empty() {
+                if ledger_module_hash.as_slice() == LIVE_MODULE_HASH {
                     *ledger_module_hash = controllers
                         .first()
                         .and_then(|controller| pic.canister_status(*ledger, Some(*controller)).ok())
                         .and_then(|status| status.module_hash)
                         .unwrap_or_default();
                 }
-                if ledger_controllers.is_empty() {
+                if *ledger_controllers == live_controllers() {
                     *ledger_controllers = controllers;
                 }
             }
@@ -456,8 +458,20 @@ pub fn set_token_paused(ledger: Principal, paused: bool) -> SafetyAction {
     SafetyAction::SetTokenPaused { ledger, paused }
 }
 
-/// The ApproveToken action stating `symbol`, `decimals` and `fee` for `ledger`. It pins no
-/// module hash and no controllers: the helpers that propose or call fill in the ledger's own.
+/// The module hash `approve_token` pins: a marker, not a hash (a hash has 32 bytes). The
+/// helpers that propose or call pin the ledger's own module hash in its place.
+pub const LIVE_MODULE_HASH: &[u8] = b"live module hash";
+
+/// The controllers `approve_token` pins: a marker the helpers that propose or call replace
+/// with the ledger's own controllers. Any other list is pinned as given, the empty one too,
+/// which pins a ledger with no controllers.
+pub fn live_controllers() -> Vec<Principal> {
+    vec![Principal::from_slice(b"live controllers")]
+}
+
+/// The ApproveToken action stating `symbol`, `decimals` and `fee` for `ledger`. It pins the
+/// markers `LIVE_MODULE_HASH` and `live_controllers()`: the helpers that propose or call pin
+/// the ledger's own module hash and controllers in their place.
 pub fn approve_token(
     ledger: Principal,
     symbol: &str,
@@ -471,8 +485,8 @@ pub fn approve_token(
         decimals,
         fee: Nat::from(fee),
         ledger_kind: kind,
-        ledger_module_hash: Vec::new(),
-        ledger_controllers: Vec::new(),
+        ledger_module_hash: LIVE_MODULE_HASH.to_vec(),
+        ledger_controllers: live_controllers(),
     }
 }
 
