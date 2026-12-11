@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Versions
 
+### [2.2.1] - 2026-12-11
+
+#### Fixed
+
+- **The swap log's archive job no longer makes other calls trap (audit finding A1).** The ICRC-3 library's archive job held the swap log's lock across each call to the archive canister, every 10 minutes while blocks waited. On the IC a second attempt to take that lock traps, so meanwhile a swap that logged trapped, after its mint or burn, and was left to the settlement and an SNS resolution; the hourly cleanup of the log trapped; and the log queries trapped. gldt_swap now runs its own archive job, one block at a time, and takes the lock only for the steps that read or change the log, never across a call. The archive manager stays in the log; the calls go through a copy of it, made once per run, and after each block what the copy changed (a new archive canister, the block ranges) is written back and the archived block leaves the log. A block stays in the log until it is archived, so reads of the log stay right during the call. One run goes at a time. A run that traps after a call still writes back what its copy changed, so an archive canister it made is not lost; the block stays in the log for the next run. The cleanup job is the library's, which takes the lock only while it runs. In a PocketIC test across 3 hours, gldt_swap's timers trapped 20 times before and not once now, and across the gldt_swap test suite 47 times before and not once now.
+
 ### [2.2.0] - 2026-12-11
 
 #### Upgrade note

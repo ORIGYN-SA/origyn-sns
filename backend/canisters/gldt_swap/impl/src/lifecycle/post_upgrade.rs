@@ -3,7 +3,6 @@ use crate::bridge::config::apply_bridge_upgrade;
 use crate::bridge::scraper::after_upgrade;
 use crate::model::settlement::migrate_legacy_swaps;
 use crate::state::replace_icrc3;
-use crate::state::start_default_archive_job;
 use crate::{memory::get_upgrades_memory, state::RuntimeState};
 use bity_ic_canister_logger::LogEntry;
 use bity_ic_canister_tracing_macros::trace;
@@ -106,7 +105,7 @@ fn post_upgrade(args: Args) {
             }
             init_canister(state);
             replace_icrc3(icrc3);
-            start_default_archive_job();
+            crate::jobs::archive_blocks::start_jobs();
 
             info!(version = %upgrade_args.version, "Post-upgrade complete");
         }
