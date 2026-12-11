@@ -1,5 +1,6 @@
 //! The money items of the fix round, on PocketIC: a withdrawal whose calls wait on a ledger
-//! while an SNS proposal lowers the ledger call timeout under them (FR01, with FR02 and FR03).
+//! while an SNS proposal lowers the ledger call timeout under them (FR01, with FR02 and FR03),
+//! and a landed deposit whose resend names its first fee after the fee changed (FR04).
 
 use candid::Nat;
 use icrc_ledger_types::icrc1::account::Account;
@@ -12,7 +13,9 @@ use swapic_dex_core::types::TransferId;
 use crate::swapic_dex_suite::setup::custody::{
     alice, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
 };
-use crate::swapic_dex_suite::setup::fake_ledger::{Method, Misbehaviour, OutgoingCall};
+use crate::swapic_dex_suite::setup::fake_ledger::{
+    Method, Misbehaviour, OutgoingCall, Received, ReceivedArg,
+};
 use crate::swapic_dex_suite::setup::governance::assert_executed;
 
 const AMOUNT: u128 = 1_000;
@@ -165,4 +168,71 @@ fn transfer_of(kind: &EventKind) -> Option<TransferId> {
         | EventKind::TransferSettled { transfer, .. } => Some(*transfer),
         _ => None,
     }
+}
+
+/// The fee the fake ledger charges after it changes.
+const NEW_FEE: u128 = 25;
+
+/// A deposit lands and the DEX loses the ledger's answer. The ledger's fee then changes, and
+/// an SNS RefreshTokenFee stores the new fee. The settle timer's resend still names the first
+/// call's fee, so it is the identical call. The ledger checks the fee before duplicates, as
+/// DFINITY's ledgers do, and refuses it with BadFee though the first call landed. After a lost
+/// answer that proves nothing: the record waits, and the landed tokens stay counted as an open
+/// deposit. Once the fee is back, the next resend gets Duplicate and alice is credited once.
+#[test]
+fn fix_landed_deposit_resend_refused_for_its_fee_waits_and_credits_once() {
+    with_custody(|c| {
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.ready_to_deposit(token, alice(), AMOUNT);
+        let wallet = c.wallet(token, alice());
+        let dex_wallet = c.dex_wallet(token);
+        let id = c.lost_deposit(alice(), token, AMOUNT);
+        assert_eq!(wallet - c.wallet(token, alice()), AMOUNT + FAKE_FEE);
+        assert_eq!(
+            c.dex_wallet(token) - dex_wallet,
+            AMOUNT,
+            "the first call landed"
+        );
+
+        fake.set_fee(NEW_FEE);
+        let refresh = SettingsAction::RefreshTokenFee {
+            ledger: token.ledger,
+        };
+        assert_executed(&c.dex.propose_settings(vec![refresh]));
+        assert_eq!(c.fee_of(token), NEW_FEE);
+
+        // The resend names the first fee and gets BadFee: the record waits.
+        let calls = fake.received().len();
+        c.run_settle_timer();
+        let resent = fake.received()[calls..].to_vec();
+        let [Received {
+            arg: ReceivedArg::TransferFrom(arg),
+            ..
+        }] = &resent[..]
+        else {
+            panic!("one resend of the deposit: {resent:?}");
+        };
+        assert_eq!(arg.fee, Some(Nat::from(FAKE_FEE)));
+        assert_eq!(c.status_of(id), Open::Pending);
+        assert_eq!(c.balance(alice(), token), 0);
+        let waiting = c.solvency(token);
+        assert!(waiting.open, "{waiting:?}");
+        assert_eq!(waiting.held, waiting.books + AMOUNT, "{waiting:?}");
+        assert_eq!(waiting.depositing, AMOUNT, "{waiting:?}");
+
+        // The fee goes back: the next resend gets Duplicate, and alice is credited once.
+        fake.set_fee(FAKE_FEE);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        assert_eq!(c.balance(alice(), token), AMOUNT);
+        assert_eq!(
+            wallet - c.wallet(token, alice()),
+            AMOUNT + FAKE_FEE,
+            "charged once"
+        );
+        let closed = c.solvency(token);
+        assert!(!closed.open, "{closed:?}");
+        assert_eq!(closed.held, closed.books, "{closed:?}");
+    });
 }
