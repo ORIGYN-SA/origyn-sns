@@ -1,8 +1,14 @@
-use candid::Principal;
+use candid::{Nat, Principal};
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister::swap::SwapError;
 use swapic_dex_core::types::{Fee, FeeTier, Limits, TickSpacing};
 
 use super::*;
-use crate::testing::user;
+use crate::flows::swap;
+use crate::flows::testkit::{exact_input, executed_at, market, refusal, run, to_wallet, wallet};
+use crate::ledger::LedgerOutcome;
+use crate::testing::{user, LedgerCall};
 
 fn tier(pips: u32, spacing: i32) -> FeeTier {
     FeeTier {
@@ -109,6 +115,101 @@ fn the_first_limit_out_of_range_is_the_one_reported() {
     limits.settle_batch = 0;
     let error = check_limits(&limits).unwrap_err();
     assert_eq!(error.range.name, "max_page_size");
+}
+
+/// The range of `ledger_call_timeout_seconds`.
+fn timeout_range() -> LimitRange {
+    let (range, _) = limit_ranges(&default_limits())[8];
+    assert_eq!(range.name, "ledger_call_timeout_seconds");
+    range
+}
+
+#[test]
+fn fix_ledger_call_timeout_is_at_most_50_seconds() {
+    let range = timeout_range();
+    assert_eq!((range.min, range.max), (10, 50));
+    assert_eq!(default_limits().ledger_call_timeout_seconds, 50);
+    assert_eq!(check_limits(&with_limit(8, 50)), Ok(()));
+    for value in [51, 120, 300] {
+        assert_eq!(
+            check_limits(&with_limit(8, value)),
+            Err(LimitError { range, value })
+        );
+    }
+}
+
+/// How long SNS root waits for the DEX to stop before an upgrade, and the time the longest
+/// chain of ledger calls must leave of it, in seconds.
+const STOP_WINDOW_SECONDS: u32 = 300;
+const STOP_MARGIN_SECONDS: u32 = 50;
+
+/// The ledger methods of `calls`, in order.
+fn methods(calls: &[LedgerCall]) -> Vec<&'static str> {
+    calls
+        .iter()
+        .map(|call| match call {
+            LedgerCall::Transfer { .. } => "icrc1_transfer",
+            LedgerCall::TransferFrom { .. } => "icrc2_transfer_from",
+            LedgerCall::Fee { .. } => "icrc1_fee",
+            _ => "another method",
+        })
+        .collect()
+}
+
+/// The longest chain of ledger calls one call context awaits in a row is a wallet swap to a
+/// wallet: the deposit, the same deposit again after TooOld, the withdrawal of the output,
+/// the rebuilt withdrawal again after TooOld, and the fee read after BadFee. Each call waits
+/// for the answer before it. A second TooOld ends each of them, so no chain is longer: 5
+/// calls of at most 50 s each leave 50 s of the 300 s stop window.
+#[test]
+fn fix_longest_ledger_call_chain_fits_the_stop_window() {
+    let market = market();
+    let icrc = &market.icrc;
+    let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    icrc.reply_transfer_from(refusal(TransferFromError::TooOld));
+    icrc.reply_transfer_from(executed_at(7));
+    icrc.reply_transfer(refusal(TransferError::TooOld));
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(20u8)));
+    assert!(run(swap(&market.custody, &args)).is_ok());
+    let chain = methods(&icrc.calls());
+    assert_eq!(
+        chain,
+        [
+            "icrc2_transfer_from",
+            "icrc2_transfer_from",
+            "icrc1_transfer",
+            "icrc1_transfer",
+            "icrc1_fee"
+        ]
+    );
+    let longest = u32::try_from(chain.len()).unwrap();
+    assert_eq!(longest, 5);
+    assert!(longest * timeout_range().max + STOP_MARGIN_SECONDS <= STOP_WINDOW_SECONDS);
+    // A second TooOld ends the deposit's resend, and the rebuilt withdrawal's.
+    icrc.reply_transfer_from(refusal(TransferFromError::TooOld));
+    icrc.reply_transfer_from(refusal(TransferFromError::TooOld));
+    assert_eq!(
+        run(swap(&market.custody, &args)),
+        Err(SwapError::DepositFailed(TransferFromError::TooOld))
+    );
+    icrc.reply_transfer_from(executed_at(8));
+    icrc.reply_transfer(refusal(TransferError::TooOld));
+    icrc.reply_transfer(refusal(TransferError::TooOld));
+    assert!(run(swap(&market.custody, &args)).is_ok());
+    let calls = icrc.calls();
+    assert_eq!(
+        methods(&calls[5..]),
+        [
+            "icrc2_transfer_from",
+            "icrc2_transfer_from",
+            "icrc2_transfer_from",
+            "icrc1_transfer",
+            "icrc1_transfer"
+        ]
+    );
 }
 
 #[test]

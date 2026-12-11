@@ -242,6 +242,6 @@ fn the_canister_custody_builds_without_touching_the_ic() {
     let custody = ic();
     let _ = custody.env();
     let (custody, _, _) = setup();
-    assert_eq!(custody.stale_after(), 180_000_000_000);
-    assert_eq!(custody.timeout(), CallTimeout { seconds: 120 });
+    assert_eq!(custody.stale_after(), 110_000_000_000);
+    assert_eq!(custody.timeout(), CallTimeout { seconds: 50 });
 }

@@ -243,13 +243,16 @@ const DEDUP_WINDOW: u64 = swapic_dex_core::journal::DEDUP_WINDOW_NANOS;
 #[test]
 fn an_answer_still_on_its_way_is_not_resent() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    set_limits(&env, |limits| limits.settle_interval_seconds = 10);
     let release = icrc.hold_transfer();
     let mut call = {
         let custody = custody.clone();
         start(async move { custody.withdraw(withdraw_args(ledger(1), 100)).await })
     };
-    after(&env, MINUTE);
-    after(&env, MINUTE);
+    // A run every 10 s until the call's 50 s wait and 60 s more have passed.
+    for _ in 0..11 {
+        assert_eq!(after(&env, Duration::from_secs(10)), 1);
+    }
     assert_eq!(transfer_calls(&icrc).len(), 1, "the call may still answer");
     release.send(executed_at(3)).unwrap();
     assert!(call.poll().unwrap().is_ok());
@@ -366,11 +369,10 @@ fn a_trapped_deposit_call_is_saved_as_lost_and_resent() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     trapped_deposit(&custody, &icrc, 300);
     after(&env, MINUTE);
-    after(&env, MINUTE);
     assert_eq!(waiting().len(), 1, "too young to count as lost");
     icrc.reply_transfer_from(executed_at(8));
     let start = log_len();
-    after(&env, MINUTE + Duration::from_secs(1));
+    after(&env, MINUTE);
     let events = events_since(start);
     assert!(matches!(events[0], EventKind::DepositStarted { .. }));
     assert!(matches!(

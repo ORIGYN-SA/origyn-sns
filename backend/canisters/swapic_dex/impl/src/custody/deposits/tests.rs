@@ -18,7 +18,7 @@ use crate::memory::{self, WAITING_DEPOSITS};
 use crate::state::CommitError;
 use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, START};
 
-const TIMEOUT: CallTimeout = CallTimeout { seconds: 120 };
+const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
 fn wire(account: Account) -> WireAccount {
     account_to_wire(&account)

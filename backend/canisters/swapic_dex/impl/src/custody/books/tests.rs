@@ -615,7 +615,7 @@ fn hardening_28_a_fee_refresh_writes_only_the_token_row_and_touches_no_pool() {
     assert!(failed.pools.is_empty() && failed.tokens.is_empty() && failed.ticks.is_empty());
     assert_eq!(read_state(|state| state.store.scan_pools()), pools);
     assert_eq!(token_row(other).fee, 10);
-    let timeout = CallTimeout { seconds: 120 };
+    let timeout = CallTimeout { seconds: 50 };
     assert_eq!(
         icrc.calls(),
         vec![LedgerCall::Fee {

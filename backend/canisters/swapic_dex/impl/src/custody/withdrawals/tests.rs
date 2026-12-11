@@ -13,7 +13,7 @@ use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
 
-const TIMEOUT: CallTimeout = CallTimeout { seconds: 120 };
+const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
 /// Alice with 1,000 of the DFINITY token of `ledger(1)`, fee 10, in her DEX balance.
 fn funded() -> (TestCustody, TestEnv, TestLedger, TokenId) {
