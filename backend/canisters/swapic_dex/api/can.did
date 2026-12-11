@@ -1092,7 +1092,9 @@ type TransferResolution = record {
 // An open ledger transfer of the DEX's journal.
 type TransferView = record {
   id : nat64;
-  // Withdrawals: the ledger fee on top of `amount`. `None` for deposits: the wallet pays it.
+  // The fee the ledger call names. Withdrawals: the ledger fee on top of `amount`. Deposits:
+  // on a DFINITY ledger the token's fee when the first call went out, named again by every
+  // resend; `None` on other ledgers. The wallet pays a deposit's fee.
   fee : opt nat;
   last_error : opt text;
   status : OpenTransferStatus;
