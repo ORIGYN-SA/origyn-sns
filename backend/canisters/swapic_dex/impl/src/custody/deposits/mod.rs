@@ -71,8 +71,10 @@ pub struct LandedDeposit {
     block_index: u128,
     duplicate: bool,
     hold: Option<Rc<HoldGuard>>,
-    /// Keeps this deposit out of its token's room until the call saves it or sends it back.
-    landed: LandedGuard,
+    /// Keeps this deposit out of the room that withdrawals of its token see, until the call
+    /// saves it or sends it back. `None` when the settle timer took the call over before it
+    /// landed: the timer's record counts it.
+    landed: Option<LandedGuard>,
 }
 
 impl LandedDeposit {
@@ -357,6 +359,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     block_index,
                     duplicate,
                 } => {
+                    // Only a deposit that still waits leaves the room withdrawals see: one the
+                    // settle timer took over counts as the timer's record.
+                    let landed = with_waiting(|waiting| waiting.contains(attempt))
+                        .then(|| heap::landed(call.token));
                     return DepositOutcome::Landed(LandedDeposit {
                         attempt,
                         call,
@@ -364,8 +370,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                         block_index,
                         duplicate,
                         hold,
-                        landed: heap::landed(call.token),
-                    })
+                        landed,
+                    });
                 }
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
                     return self.refused_deposit(&token, attempt, &call, answered);

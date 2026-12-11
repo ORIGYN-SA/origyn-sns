@@ -16,7 +16,7 @@ use swapic_dex_core::types::{LedgerKind, PauseState, TokenId};
 use super::*;
 use crate::custody::heap;
 use crate::custody::testkit::*;
-use crate::custody::{fail_commits, used_room};
+use crate::custody::{fail_commits, used_room, used_room_for_exits};
 use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
@@ -951,7 +951,7 @@ fn twin(landed: &LandedDeposit) -> LandedDeposit {
         block_index: landed.block_index,
         duplicate: landed.duplicate,
         hold: None,
-        landed: heap::landed(landed.call.token),
+        landed: None,
     }
 }
 
@@ -1570,7 +1570,7 @@ fn the_deposit_reply_follows_the_answer_kind() {
         block_index: 77,
         duplicate: false,
         hold: None,
-        landed: heap::landed(TokenId(0)),
+        landed: None,
     };
     let DepositError::DepositNotSaved {
         token,
@@ -1940,4 +1940,40 @@ fn fix_exits_keep_reserved_in_flight_room() {
     }
     assert_eq!(in_flight(&user(1)), (0, 0));
     assert!(heap::open_counts().is_empty());
+}
+
+/// A deposit that lands after the settle timer took its call over gets no landed guard: the
+/// timer's record counts it, so the room that withdrawals see stays as it is.
+#[test]
+fn fix_a_deposit_the_timer_took_gets_no_landed_guard() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let late = icrc.hold_transfer_from();
+    let mut call = {
+        let custody = custody.clone();
+        start(async move {
+            let requests = vec![request(token, 300, Purpose::Deposit)];
+            custody.deposit_all(requests).await
+        })
+    };
+    assert!(call.poll().is_none(), "the deposit waits");
+    // The answer comes after the hold ran out: the settle timer took the call over and sent
+    // it again.
+    let resend = icrc.hold_transfer_from();
+    env.advance(Duration::from_secs(181));
+    env.run_due_timers();
+    assert_eq!((waiting().len(), records().len()), (0, 1));
+    late.send(executed_at(4)).unwrap();
+    let landed = landed_only(call.poll().unwrap());
+    assert!(landed[0].landed.is_none());
+    assert_eq!((used_room(token), used_room_for_exits(token)), (1, 1));
+    drop(landed);
+    resend
+        .send(refusal(TransferFromError::Duplicate {
+            duplicate_of: Nat::from(4u8),
+        }))
+        .unwrap();
+    env.run_started();
+    assert!(records().is_empty());
+    assert_eq!((used_room(token), used_room_for_exits(token)), (0, 0));
+    assert_eq!(balance(alice(), token), 300);
 }
