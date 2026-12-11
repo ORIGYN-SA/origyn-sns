@@ -2,7 +2,7 @@
 //! its public name, so every endpoint names the same refusal the same way. A refusal only a
 //! bug can cause (core's `Unexpected`, a row that is missing) becomes `InternalError`, and the
 //! reserve check becomes `NotEnoughLiquidity`; both also write an error line to the canister
-//! log.
+//! log. An `InternalError` reply carries one short code; what went wrong goes only to the log.
 
 use std::fmt::Debug;
 
@@ -44,12 +44,20 @@ pub fn route_error(error: RouteError) -> api::SwapFailure {
     }
 }
 
-/// The public error of a state the code never expects: `InternalError`, with an error line
-/// in the canister log. Never the answer to a caller's mistake.
+/// What every `InternalError` reply says: one short code, the same for every internal error,
+/// so a reply never carries internal values or depends on their layout. The error's line in
+/// the canister log starts with the same code and has the details.
+pub const INTERNAL_ERROR_CODE: &str = "internal error";
+
+/// The public error of a state the code never expects: `InternalError` with
+/// `INTERNAL_ERROR_CODE`, and an error line in the canister log that shows `what`. Never the
+/// answer to a caller's mistake.
 pub fn internal_error<F: From<api::CommonError>>(what: &impl Debug) -> F {
-    let message = format!("{what:?}");
-    error!("internal error: {message}");
-    api::CommonError::InternalError { message }.into()
+    error!("{INTERNAL_ERROR_CODE}: {what:?}");
+    api::CommonError::InternalError {
+        message: INTERNAL_ERROR_CODE.to_string(),
+    }
+    .into()
 }
 
 /// The public name of a refused swap or quote.

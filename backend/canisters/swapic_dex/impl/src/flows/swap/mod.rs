@@ -233,7 +233,8 @@ where
 /// sent back (or kept in the DEX balance) by the refund committed as `refund_event`, taken
 /// over by the settle timer, or not saved. A committed refund that shows no delivery and a
 /// taken deposit with no record are states the code never expects: `InternalError`, whose
-/// message names the refund event or the deposit, with an error line in the log.
+/// reply carries the stable code only; its error line in the log names the refund event or
+/// the deposit.
 fn refund_reply(
     failure: SwapFailure,
     block: DepositBlock,

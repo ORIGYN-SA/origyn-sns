@@ -109,7 +109,7 @@ pub fn check_solvency(env: &DexEnv, state: &Snapshot) {
 pub fn solvency(env: &DexEnv, state: &Snapshot) -> Vec<Solvency> {
     let custody: DebugCustody = execute_query(
         &env.pic.borrow(),
-        Principal::anonymous(),
+        env.debug_caller(),
         env.dex,
         "debug_custody",
         &(),

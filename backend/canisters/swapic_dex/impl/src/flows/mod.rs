@@ -111,15 +111,20 @@ fn deposit_blocks(landed: &[LandedDeposit], tokens: &[(TokenId, Principal)]) -> 
         .collect()
 }
 
-/// The message of landed deposits a call could not save, written to the canister log as an
-/// error line. They still wait, so the settle timer finds them and settles them.
+/// The reply message of landed deposits a call could not save. It is a fixed text: the reply
+/// names the blocks in its own fields.
+const NOT_SAVED_MESSAGE: &str = "the deposits landed but could not be saved; the settle timer \
+                                 sends them back to the wallet when it settles them";
+
+/// The reply message of landed deposits a call could not save, with an error line in the
+/// canister log that names the blocks and the cause. They still wait, so the settle timer
+/// finds them and settles them.
 fn not_saved(blocks: &[DepositBlock], cause: &impl Debug) -> String {
-    let message = format!(
+    error!(
         "the deposits {blocks:?} landed but could not be saved ({cause:?}); the settle timer \
          sends them back to the wallet when it settles them"
     );
-    error!("{message}");
-    message
+    NOT_SAVED_MESSAGE.to_string()
 }
 
 /// The failure of a commit that saved nothing, whatever the save error: `InternalError`, with

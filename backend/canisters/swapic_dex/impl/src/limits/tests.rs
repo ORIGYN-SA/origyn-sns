@@ -546,7 +546,7 @@ fn valid_arguments(class: ArgClass) -> Vec<Sample> {
         ArgClass::Governance => governance_arguments(),
         ArgClass::Consent => vec![sample(LONGEST_METHOD, &largest_consent_request())],
         ArgClass::Http => vec![
-            sample_as::<HttpRequest, _>("http_request", &browser_request(MAX_MESSAGE_BYTES)),
+            sample_as::<HttpRequest, _>("http_request", &browser_request(MAX_HTTP_REQUEST_BYTES)),
             sample_as::<HttpRequest, _>("http_request", &gateway_request()),
         ],
     }
@@ -843,7 +843,7 @@ fn each_limit_follows_the_largest_valid_argument_of_its_class() {
         let (bytes, cost) = largest(class);
         let max_bytes = match class {
             ArgClass::GuardianPause => MAX_INGRESS_ARG_BYTES,
-            ArgClass::Http => MAX_MESSAGE_BYTES,
+            ArgClass::Http => MAX_HTTP_REQUEST_BYTES,
             _ => 2 * bytes,
         };
         assert!(bytes <= max_bytes, "{class:?}");
@@ -1035,8 +1035,8 @@ fn assert_over_quota(decoded: Result<(), ArgRefusal>, method: &str) {
 }
 
 /// A huge nat is refused by its length, before candid reads it. A nat the argument does not
-/// take, within the cap, is skipped as the cdk's own decode skips it; http_request, whose cap
-/// is a call's, refuses it for being a nat.
+/// take, within the cap, is skipped as the cdk's own decode skips it; http_request refuses it
+/// for being a nat.
 #[test]
 fn finding_15_decode_quota_rejects_huge_nat() {
     for class in CLASSES {
@@ -1183,25 +1183,17 @@ fn a_method_without_an_argument_checks_only_the_length() {
 }
 
 /// A gateway forwards a browser's headers, its cookies among them, and adds
-/// `certificate_version`. http_request takes such a request as long as an ingress message, and
-/// refuses a nat or an int in it before decoding.
+/// `certificate_version`. http_request takes such a request of up to 64 KiB, and refuses a nat
+/// or an int in it before decoding.
 #[test]
-fn http_request_takes_a_browser_request_as_long_as_an_ingress_message() {
-    for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, MAX_MESSAGE_BYTES - 16] {
+fn http_request_takes_a_browser_request_of_up_to_64_kib() {
+    for bytes in [32 * 1024, 48 * 1024, MAX_HTTP_REQUEST_BYTES - 16] {
         let request = GatewayRequest::from(browser_request(bytes));
         let encoded = encode_one(&request).unwrap();
-        assert!(encoded.len() <= MAX_MESSAGE_BYTES, "{bytes}");
+        assert!(encoded.len() <= MAX_HTTP_REQUEST_BYTES, "{bytes}");
         let (decoded,) = decode::<HttpRequest>(&encoded).unwrap();
         assert_eq!(decoded.headers, request.headers, "{bytes}");
     }
-    let over = vec![0; MAX_MESSAGE_BYTES + 1];
-    assert_eq!(
-        decode::<HttpRequest>(&over).map(drop),
-        Err(ArgRefusal::TooLong {
-            bytes: MAX_MESSAGE_BYTES + 1,
-            max: MAX_MESSAGE_BYTES
-        })
-    );
     let with_nat = encode_args((gateway_request(), Nat::from(0u8))).unwrap();
     assert_eq!(
         decode::<HttpRequest>(&with_nat).map(drop),
@@ -1219,6 +1211,28 @@ fn http_request_takes_a_browser_request_as_long_as_an_ingress_message() {
             reason: "the header does not parse".to_string()
         })
     );
+}
+
+/// http_request refuses an argument of more than 64 KiB by its length alone, before it
+/// decodes anything: a browser's request one byte too long, and bytes that do not even parse.
+/// One byte less is taken.
+#[test]
+fn fix_http_request_over_64_kib_is_refused() {
+    let limits = ArgClass::Http.limits();
+    assert_eq!((limits.max_bytes, limits.refuses_nat), (64 * 1024, true));
+    let too_long = ArgRefusal::TooLong {
+        bytes: 64 * 1024 + 1,
+        max: 64 * 1024,
+    };
+    let request = encode_one(browser_request(64 * 1024 + 1)).unwrap();
+    assert_eq!(
+        decode::<HttpRequest>(&request).map(drop),
+        Err(too_long.clone())
+    );
+    let unreadable = vec![0xff; 64 * 1024 + 1];
+    assert_eq!(decode::<HttpRequest>(&unreadable).map(drop), Err(too_long));
+    let at_the_cap = encode_one(browser_request(64 * 1024)).unwrap();
+    assert_eq!(decode::<HttpRequest>(&at_the_cap).map(drop), Ok(()));
 }
 
 #[test]
@@ -1281,8 +1295,5 @@ fn the_limits_as_measured() {
         (4_032, 591_812, 10_000, false)
     );
     assert_eq!(limits(ArgClass::Consent), (1_972, 575_410, 10_000, false));
-    assert_eq!(
-        limits(ArgClass::Http),
-        (2_097_152, 13_143_974, 10_000, true)
-    );
+    assert_eq!(limits(ArgClass::Http), (65_536, 954_278, 10_000, true));
 }

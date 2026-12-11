@@ -8,7 +8,7 @@ use crate::state::mutate_state;
 /// Stores `bytes` as the config's bytes and returns the old ones, for the tests of an upgrade
 /// over a layout this code does not know. It bypasses `commit`, so a test puts the old bytes
 /// back before it ends.
-#[update]
+#[update(hidden = true, guard = "super::caller_is_controller")]
 fn debug_replace_config_bytes(
     bytes: DebugReplaceConfigBytesArgs,
 ) -> DebugReplaceConfigBytesResponse {

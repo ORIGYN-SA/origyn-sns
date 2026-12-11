@@ -10,7 +10,7 @@ use crate::env::IcEnv;
 use crate::state::mutate_state;
 
 /// Sets the five pause switches as the SNS would, for the custody tests.
-#[update]
+#[update(hidden = true, guard = "crate::guards::caller_is_sns_governance")]
 fn debug_set_paused(paused: DebugPauseState) -> Result<(), String> {
     let paused = PauseState {
         swaps: paused.swaps,
@@ -43,7 +43,7 @@ pub struct DebugSetTokenPausedArgs {
 }
 
 /// Pauses or resumes one token as the SNS would, for the custody tests.
-#[update]
+#[update(hidden = true, guard = "crate::guards::caller_is_sns_governance")]
 fn debug_set_token_paused(args: DebugSetTokenPausedArgs) -> Result<(), String> {
     let DebugSetTokenPausedArgs { ledger, paused } = args;
     mutate_state(|state| {

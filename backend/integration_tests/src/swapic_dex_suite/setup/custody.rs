@@ -458,7 +458,13 @@ impl CustodyEnv {
     }
 
     pub fn custody(&self) -> DebugCustody {
-        self.query("debug_custody", &())
+        execute_query(
+            &self.pic(),
+            self.dex.debug_caller(),
+            self.dex.dex,
+            "debug_custody",
+            &(),
+        )
     }
 
     /// Every event from number `start` on.
@@ -474,18 +480,19 @@ impl CustodyEnv {
         self.dex.config().event_count
     }
 
-    // Test hooks of the DEX.
+    // Test hooks of the DEX, which take only `DexEnv::debug_caller`.
 
     pub fn lose_next_ledger_reply(&self, count: u32) {
-        self.update::<_, ()>(self.minter, "lose_next_ledger_reply", &count)
+        self.update::<_, ()>(self.dex.debug_caller(), "lose_next_ledger_reply", &count)
     }
 
     pub fn trap_after_next_ledger_call(&self) {
-        self.update::<_, ()>(self.minter, "trap_after_next_ledger_call", &())
+        self.update::<_, ()>(self.dex.debug_caller(), "trap_after_next_ledger_call", &())
     }
 
     pub fn set_paused(&self, paused: PauseState) {
-        let reply: Result<(), String> = self.update(self.minter, "debug_set_paused", &paused);
+        let reply: Result<(), String> =
+            self.update(self.dex.debug_caller(), "debug_set_paused", &paused);
         reply.expect("the pause failed");
     }
 
@@ -494,7 +501,8 @@ impl CustodyEnv {
             ledger: token.ledger,
             paused,
         };
-        let reply: Result<(), String> = self.update(self.minter, "debug_set_token_paused", &args);
+        let reply: Result<(), String> =
+            self.update(self.dex.debug_caller(), "debug_set_token_paused", &args);
         reply.expect("the token pause failed");
     }
 
