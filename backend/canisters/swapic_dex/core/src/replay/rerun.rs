@@ -10,13 +10,17 @@
 //! the canister uses, settings and token rows through the governance rules, transfer
 //! outcomes through the record's closing credit, and the journal events by what their
 //! payload and the record before them allow.
+//!
+//! Both also hold every event to the authority of its recorded caller under the config just
+//! before it, so an event that the canister's own checks would have refused to that caller
+//! is a divergence even when its rows add up.
 
 use candid::Principal;
 
 use super::{diff, ReplayError, StateDiff};
 use crate::events::{
     Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
-    RefundReason, Swapped,
+    PauseBy, RefundReason, Swapped, TokenFeeBy,
 };
 use crate::governance::{self, ActionError, Approval, Change, LedgerFacts, REQUIRED_STANDARDS};
 use crate::journal::{DepositCall, DepositFee, Owner, Purpose, TransferRecord, TransferState};
@@ -28,7 +32,8 @@ use crate::ops::{
 use crate::route::{self, PathKey, RouteError, RouteRequest, SwapMode};
 use crate::store::{apply, ApplyError, Changes, MemStore, Overlay, Store};
 use crate::types::{
-    Account, BuildVersion, Config, EventId, FeeTier, PoolId, PoolState, TokenId, TransferId,
+    Account, BuildVersion, Config, EventId, FeeTier, PauseState, PoolId, PoolState, TokenId,
+    TokenPauseBy, TransferId,
 };
 
 /// Why the recorded intent of an event no longer runs.
@@ -60,6 +65,11 @@ pub enum RerunFailure {
     InstalledAgain,
     /// A row the re-run writes is missing or refused.
     Unexpected(Box<Unexpected>),
+    /// The event's recorded caller lacks the authority its kind needs under the config of
+    /// the state before it.
+    Unauthorized {
+        caller: Principal,
+    },
 }
 
 impl From<Unexpected> for RerunFailure {
@@ -129,6 +139,14 @@ pub(crate) fn rerun_with(
     let mut report = RerunReport::default();
     for (event, number) in events.iter().zip(0u64..) {
         let id = EventId(number);
+        if let Some(failure) = unauthorized(&store, event) {
+            report.divergences.push(Divergence {
+                event: id,
+                refused: Some(failure),
+                payload: None,
+                state: StateDiff::default(),
+            });
+        }
         if let Some((arm, result)) = execute(&store, event, id, dex) {
             match arm {
                 Arm::Engine => report.rerun = report.rerun.saturating_add(1),
@@ -153,6 +171,75 @@ pub(crate) fn rerun_with(
         report.events = report.events.saturating_add(1);
     }
     Ok(report)
+}
+
+/// The failure of an event whose recorded caller lacks the authority of its kind, under the
+/// config of the state just before it. SNS governance alone changes the settings, approves
+/// tokens and collects protocol fees; a guardian may only pause; a user moves only its own
+/// balances and opens positions only for itself. A remove or a collect is checked by the
+/// engine itself, which gets the recorded caller. The kinds the DEX writes for itself keep
+/// their own rules.
+fn unauthorized(store: &MemStore, event: &Event) -> Option<RerunFailure> {
+    let config = store.config();
+    let caller = event.caller;
+    let governance = caller == config.sns_governance;
+    let guardian = config.guardians.contains(&caller);
+    let allowed = match &event.kind {
+        EventKind::TokenApproved { .. }
+        | EventKind::FeeTierAdded { .. }
+        | EventKind::LimitsSet { .. }
+        | EventKind::GuardiansChanged { .. }
+        | EventKind::ProtocolFeeSet { .. }
+        | EventKind::ProtocolFeesCollected { .. }
+        | EventKind::PauseChanged {
+            by: PauseBy::Sns, ..
+        }
+        | EventKind::TokenPauseChanged {
+            by: TokenPauseBy::Sns,
+            ..
+        }
+        | EventKind::TokenFeeUpdated {
+            by: TokenFeeBy::Sns,
+            ..
+        } => governance,
+        EventKind::PauseChanged {
+            by: PauseBy::Guardian,
+            paused,
+        } => guardian && only_pauses(&config.paused, paused),
+        EventKind::TokenPauseChanged {
+            by: TokenPauseBy::Guardian,
+            paused,
+            ..
+        } => guardian && *paused,
+        EventKind::WithdrawStarted { from, .. } => from.owner == caller,
+        EventKind::Swapped(swapped) => swapped.from.owner == caller,
+        EventKind::LiquidityAdded(added) => {
+            added.from.owner == caller && added.owner.owner == caller
+        }
+        _ => true,
+    };
+    (!allowed).then_some(RerunFailure::Unauthorized { caller })
+}
+
+/// Whether every switch that was on stays on: a guardian may pause, never resume.
+fn only_pauses(before: &PauseState, after: &PauseState) -> bool {
+    // Every field by name: a new kind of pause does not compile until it is checked here.
+    let PauseState {
+        swaps,
+        add_liquidity,
+        remove_liquidity,
+        deposits,
+        withdrawals,
+    } = *before;
+    [
+        (swaps, after.swaps),
+        (add_liquidity, after.add_liquidity),
+        (remove_liquidity, after.remove_liquidity),
+        (deposits, after.deposits),
+        (withdrawals, after.withdrawals),
+    ]
+    .iter()
+    .all(|(was, now)| !was || *now)
 }
 
 /// The divergence between a re-run and its record, if any.
@@ -254,8 +341,12 @@ fn run<S: Store>(
         )),
         EventKind::Swapped(swapped) => engine(swap(ov, swapped, commit)),
         EventKind::LiquidityAdded(added) => engine(liquidity_added(ov, added, commit)),
-        EventKind::LiquidityRemoved(removed) => engine(liquidity_removed(ov, removed, commit)),
-        EventKind::FeesCollected(collected) => engine(fees_collected(ov, collected, commit)),
+        EventKind::LiquidityRemoved(removed) => {
+            engine(liquidity_removed(ov, removed, event.caller, commit))
+        }
+        EventKind::FeesCollected(collected) => {
+            engine(fees_collected(ov, collected, event.caller, commit))
+        }
         EventKind::Deposited {
             token,
             from,
@@ -843,13 +934,16 @@ fn destination(deliveries: &[Delivery], owner: Account) -> Destination {
     }
 }
 
+/// A recorded remove, sent by `caller`: the engine checks again that `caller` owns the
+/// position.
 fn liquidity_removed<S: Store>(
     ov: &mut Overlay<'_, S>,
     removed: &LiquidityRemoved,
+    caller: Principal,
     commit: Commit,
 ) -> Result<EventKind, RerunFailure> {
     let args = RemoveLiquidityArgs {
-        caller: removed.owner.owner,
+        caller,
         position: removed.position,
         liquidity: Some(removed.liquidity_removed),
         amount0_min: removed.minimums.amount0,
@@ -862,13 +956,16 @@ fn liquidity_removed<S: Store>(
         .map_err(RerunFailure::Liquidity)
 }
 
+/// A recorded collect, sent by `caller`: the engine checks again that `caller` owns the
+/// position.
 fn fees_collected<S: Store>(
     ov: &mut Overlay<'_, S>,
     collected: &FeesCollected,
+    caller: Principal,
     commit: Commit,
 ) -> Result<EventKind, RerunFailure> {
     let args = CollectFeesArgs {
-        caller: collected.owner.owner,
+        caller,
         position: collected.position,
         to: destination(&collected.deliveries, collected.owner),
     };

@@ -15,8 +15,9 @@ use crate::journal::{
     Purpose, RecipientError, RetryReason, TransferRecord, WithdrawalAmounts,
 };
 use crate::ops::{
-    self, Commit, CreatePoolArgs, Destination, LiquidityAmounts, OpenPositionArgs, SwapArgs,
-    Unexpected, WithdrawStart, WithdrawStartFailure,
+    self, CollectFeesArgs, Commit, CreatePoolArgs, Destination, LiquidityAmounts, LiquidityFailure,
+    OpenPositionArgs, RemoveLiquidityArgs, SwapArgs, Unexpected, WithdrawStart,
+    WithdrawStartFailure,
 };
 use crate::route::{self, PathKey, RouteRequest};
 use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Spoil, Tampered};
@@ -494,8 +495,28 @@ struct Log {
 }
 
 impl Log {
+    /// Records the event `op` writes, sent by the principal its kind needs: SNS governance as
+    /// the install names it for the settings, the token rows and the protocol fees; account
+    /// 0, which owns accounts 0 and 1, for everything else.
     fn record<T>(
         &mut self,
+        op: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> (EventKind, T),
+    ) -> T {
+        self.record_by(None, op)
+    }
+
+    /// `record`, sent by `caller`.
+    fn record_as<T>(
+        &mut self,
+        caller: Principal,
+        op: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> (EventKind, T),
+    ) -> T {
+        self.record_by(Some(caller), op)
+    }
+
+    fn record_by<T>(
+        &mut self,
+        caller: Option<Principal>,
         op: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> (EventKind, T),
     ) -> T {
         let number = u64::try_from(self.events.len()).unwrap();
@@ -505,9 +526,16 @@ impl Log {
         };
         let mut ov = Overlay::new(&self.live);
         let (kind, out) = op(&mut ov, commit);
+        let caller = caller.unwrap_or_else(|| {
+            if governs(&kind) {
+                self.live.config().sns_governance
+            } else {
+                account(0).owner
+            }
+        });
         let event = Event {
             time: commit.now,
-            caller: account(0).owner,
+            caller,
             kind,
             changes: ov.into_changes(),
             parent_hash: self.tip,
@@ -518,6 +546,31 @@ impl Log {
         self.events.push(event);
         out
     }
+}
+
+/// Whether only SNS governance may send an event of `kind`.
+fn governs(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::TokenApproved { .. }
+            | EventKind::FeeTierAdded { .. }
+            | EventKind::LimitsSet { .. }
+            | EventKind::GuardiansChanged { .. }
+            | EventKind::ProtocolFeeSet { .. }
+            | EventKind::ProtocolFeesCollected { .. }
+            | EventKind::PauseChanged {
+                by: PauseBy::Sns,
+                ..
+            }
+            | EventKind::TokenPauseChanged {
+                by: TokenPauseBy::Sns,
+                ..
+            }
+            | EventKind::TokenFeeUpdated {
+                by: TokenFeeBy::Sns,
+                ..
+            }
+    )
 }
 
 /// Install, two tokens, a deposit of each, a pool, a position and a swap.
@@ -1641,4 +1694,252 @@ fn journal_events_that_change_more_than_the_answer_diverge() {
     let (_, kind) = pending(&record, 0);
     log.record(|_, _| (kind, ()));
     assert_eq!(refused_last(&log.events), RerunFailure::Record(record.id));
+}
+
+/// The guardian of `authority_log`.
+fn guardian() -> Principal {
+    Principal::from_slice(&[0x47; 10])
+}
+
+/// `engine_run`, then the kinds `every_kind_log` leaves out: a guardian pauses swaps and
+/// token 0, SNS governance stores a fee and lifts both pauses, and account 1's position pays
+/// its fees and all its liquidity back to its DEX balance.
+fn authority_log() -> Vec<Event> {
+    let mut log = engine_run();
+    govern(&mut log, &Change::SetGuardians(vec![guardian()]));
+    let swaps = PauseState {
+        swaps: true,
+        ..PauseState::default()
+    };
+    let changes = [
+        Change::SetPaused {
+            paused: swaps,
+            by: PauseBy::Guardian,
+        },
+        Change::SetTokenPaused {
+            token: TokenId(0),
+            paused: true,
+            by: TokenPauseBy::Guardian,
+        },
+    ];
+    for change in changes {
+        log.record_as(guardian(), |ov, commit| {
+            (
+                governance::apply_change(ov, &change, commit.event).unwrap(),
+                (),
+            )
+        });
+    }
+    let fee = Change::UpdateTokenFee {
+        token: TokenId(0),
+        fee: 12,
+        by: TokenFeeBy::Sns,
+    };
+    govern(&mut log, &fee);
+    let resume = Change::SetTokenPaused {
+        token: TokenId(0),
+        paused: false,
+        by: TokenPauseBy::Sns,
+    };
+    govern(&mut log, &resume);
+    let resume = Change::SetPaused {
+        paused: PauseState::default(),
+        by: PauseBy::Sns,
+    };
+    govern(&mut log, &resume);
+    let to = Destination::DexBalance(account(1));
+    log.record(|ov, commit| {
+        let args = CollectFeesArgs {
+            caller: account(1).owner,
+            position: PositionId(0),
+            to,
+        };
+        let collected = ops::collect_fees(ov, &args, commit).unwrap();
+        (EventKind::FeesCollected(Box::new(collected)), ())
+    });
+    log.record(|ov, commit| {
+        let args = RemoveLiquidityArgs {
+            caller: account(1).owner,
+            position: PositionId(0),
+            liquidity: None,
+            amount0_min: 0,
+            amount1_min: 0,
+            to,
+            deadline: None,
+        };
+        let removed = ops::remove_liquidity(ov, &args, commit).unwrap();
+        (EventKind::LiquidityRemoved(Box::new(removed)), ())
+    });
+    log.events
+}
+
+/// The divergences of `events` in both re-runs, which must agree on them.
+fn divergences_of(events: &[Event]) -> Vec<(EventId, Option<RerunFailure>)> {
+    let report = rerun_all(events, &dex()).unwrap();
+    let engine = rerun(events).unwrap();
+    let found: Vec<(EventId, Option<RerunFailure>)> = report
+        .divergences
+        .iter()
+        .map(|divergence| (divergence.event, divergence.refused.clone()))
+        .collect();
+    let engine_found: Vec<(EventId, Option<RerunFailure>)> = engine
+        .divergences
+        .iter()
+        .map(|divergence| (divergence.event, divergence.refused.clone()))
+        .collect();
+    assert_eq!(found, engine_found);
+    found
+}
+
+/// FR31: an event whose recorded caller lacks the authority its kind needs, under the config
+/// before it, is a divergence in both re-runs, for every kind that needs one. The settings,
+/// the token rows and the protocol fees need SNS governance; a withdrawal and a swap need the
+/// owner of the account they spend from; an add needs the owner of the account it spends from
+/// and of the position; a remove and a collect run through the engine's owner check with the
+/// recorded caller. The logs as recorded have no divergence.
+#[test]
+fn every_kind_that_needs_an_authority_diverges_without_it() {
+    let outsider = Principal::from_slice(&[0x0B; 10]);
+    let mut kinds = BTreeSet::new();
+    for events in [every_kind_log(), authority_log()] {
+        assert_eq!(divergences_of(&events), Vec::new());
+        for (index, event) in events.iter().enumerate() {
+            let owner_checked = matches!(
+                event.kind,
+                EventKind::LiquidityRemoved(_) | EventKind::FeesCollected(_)
+            );
+            let needs = governs(&event.kind)
+                || owner_checked
+                || matches!(
+                    event.kind,
+                    EventKind::PauseChanged {
+                        by: PauseBy::Guardian,
+                        ..
+                    } | EventKind::TokenPauseChanged {
+                        by: TokenPauseBy::Guardian,
+                        ..
+                    } | EventKind::WithdrawStarted { .. }
+                        | EventKind::Swapped(_)
+                        | EventKind::LiquidityAdded(_)
+                );
+            if !needs {
+                continue;
+            }
+            let mut forged = events.clone();
+            forged[index].caller = outsider;
+            let id = EventId(u64::try_from(index).unwrap());
+            let found = divergences_of(&forged);
+            if owner_checked {
+                assert!(
+                    matches!(
+                        &found[..],
+                        [(event, Some(RerunFailure::Liquidity(LiquidityFailure::NotOwner { .. })))]
+                            if *event == id
+                    ),
+                    "{found:?}"
+                );
+            } else {
+                let unauthorized = RerunFailure::Unauthorized { caller: outsider };
+                assert_eq!(found, vec![(id, Some(unauthorized))], "{:?}", event.kind);
+            }
+            kinds.insert(event.kind.number());
+        }
+    }
+    // The nine governance kinds (the two guardian pauses share their numbers), a
+    // withdrawal, a swap, an add, a remove and a collect.
+    assert_eq!(kinds.len(), 14, "{kinds:?}");
+}
+
+/// The SNS governance that `engine_run`'s install names.
+fn governance_of_engine_log() -> Principal {
+    engine_run().live.config().sns_governance
+}
+
+/// FR31: a guardian may pause, never resume, and a principal that is not a guardian may do
+/// neither; SNS governance may do both.
+#[test]
+fn a_guardian_may_pause_but_never_resume() {
+    let swaps = PauseState {
+        swaps: true,
+        ..PauseState::default()
+    };
+    let both = PauseState {
+        add_liquidity: true,
+        ..swaps
+    };
+    let cases = [
+        (guardian(), PauseBy::Guardian, both, true),
+        (guardian(), PauseBy::Guardian, PauseState::default(), false),
+        (dex(), PauseBy::Guardian, both, false),
+        (
+            governance_of_engine_log(),
+            PauseBy::Sns,
+            PauseState::default(),
+            true,
+        ),
+    ];
+    for (caller, by, paused, allowed) in cases {
+        let mut log = engine_run();
+        govern(&mut log, &Change::SetGuardians(vec![guardian()]));
+        log.record_as(guardian(), |ov, commit| {
+            let change = Change::SetPaused {
+                paused: swaps,
+                by: PauseBy::Guardian,
+            };
+            (
+                governance::apply_change(ov, &change, commit.event).unwrap(),
+                (),
+            )
+        });
+        log.record_as(caller, |ov, commit| {
+            let change = Change::SetPaused { paused, by };
+            (
+                governance::apply_change(ov, &change, commit.event).unwrap(),
+                (),
+            )
+        });
+        let found = divergences_of(&log.events);
+        let expected = (!allowed).then(|| {
+            (
+                last_event(&log.events),
+                Some(RerunFailure::Unauthorized { caller }),
+            )
+        });
+        assert_eq!(found, Vec::from_iter(expected), "{caller} {paused:?}");
+    }
+    // A token: a guardian may pause it, never resume it.
+    for (paused, allowed) in [(true, true), (false, false)] {
+        let mut log = engine_run();
+        govern(&mut log, &Change::SetGuardians(vec![guardian()]));
+        if !paused {
+            let pause = Change::SetTokenPaused {
+                token: TokenId(0),
+                paused: true,
+                by: TokenPauseBy::Sns,
+            };
+            govern(&mut log, &pause);
+        }
+        log.record_as(guardian(), |ov, commit| {
+            let change = Change::SetTokenPaused {
+                token: TokenId(0),
+                paused,
+                by: TokenPauseBy::Guardian,
+            };
+            (
+                governance::apply_change(ov, &change, commit.event).unwrap(),
+                (),
+            )
+        });
+        let expected = (!allowed).then(|| {
+            (
+                last_event(&log.events),
+                Some(RerunFailure::Unauthorized { caller: guardian() }),
+            )
+        });
+        assert_eq!(
+            divergences_of(&log.events),
+            Vec::from_iter(expected),
+            "token paused {paused}"
+        );
+    }
 }
