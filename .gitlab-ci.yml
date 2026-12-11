@@ -6,9 +6,12 @@ default:
   interruptible: true
   before_script:
     - dfx --version
-  # Build and test jobs run again after a runner failure. Every job that sends
-  # an SNS proposal or publishes a release sets "retry: 0" instead (h25.1): a
-  # rerun after the proposal was sent would submit a second one.
+  # A job runs again after a runner failure, unless it sends an SNS proposal,
+  # publishes a release or deploys to production: those jobs set "retry: 0"
+  # (h25.1). A rerun after the proposal was sent would submit a second one,
+  # and a production change runs again only by hand. The gldt bridge pause
+  # jobs keep the retry on purpose: a pause must go through, and a second
+  # pause transaction only reverts.
   retry:
     max: 2
     when:
@@ -328,7 +331,9 @@ ogy landing page staging:
 ogy landing page production:
   stage: deploy
   interruptible: false
-  # No automatic rerun (h25.1): a production release runs again only by hand.
+  # Deploys the site to production on its own when its tag is created, and
+  # sends no proposal. No automatic rerun (h25.1): after a runner failure,
+  # someone runs it again by hand.
   retry: 0
   resource_group: frontend production deployment
   variables:
