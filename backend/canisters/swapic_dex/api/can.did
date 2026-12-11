@@ -29,17 +29,20 @@ type AddLiquidityError = variant {
   };
   // Nothing moved.
   Rejected : LiquidityFailure;
-  // Your deposits landed, but the DEX could not save them or their refunds; nothing was
-  // added. The settle timer sends each back to your wallet when it settles it, and settles
-  // the deposits whose answers were lost, `pending_transfer_ids`, too.
+  // Your deposits landed (`landed`) or may land, but the DEX could not save them or their
+  // refunds; nothing was added. The settle timer sends each back to your wallet when it
+  // settles it, and settles the deposits whose answers were lost too; `pending_transfer_ids`
+  // names those it has records for.
   DepositNotSaved : record {
     landed : vec DepositBlock;
     message : text;
     pending_transfer_ids : vec nat64;
   };
   // A deposit's answer was lost, or the settle timer took a deposit over; it goes back to
-  // the wallet when it settles. `error` is why the add failed when it ran after the
-  // deposits landed; null when it never ran.
+  // the wallet when it settles. `transfer_ids` names the journal records that settle them;
+  // a lost answer the DEX could not save has no record yet, and the settle timer finds it.
+  // `error` is why the add failed when it ran after the deposits landed, or InternalError
+  // when the DEX itself failed on a deposit; null otherwise.
   DepositPending : record {
     transfer_ids : vec nat64;
     error : opt LiquidityFailure;
@@ -238,11 +241,12 @@ type DepositError = variant {
   DepositFailed : TransferFromError;
   // Nothing moved.
   Rejected : CommonError;
-  // Your deposit landed at `block_index`, but the DEX could not save it; the settle timer
-  // credits it when it settles it.
+  // Your deposit landed at `block_index`, or may land when `block_index` is null (the
+  // ledger's answer was lost), but the DEX could not save it; the settle timer credits it
+  // when it settles it.
   DepositNotSaved : record {
     token : principal;
-    block_index : nat;
+    block_index : opt nat;
     message : text;
   };
   // The ledger's answer was lost. If the deposit went through, your DEX balance is
@@ -900,11 +904,12 @@ type SwapError = variant {
   DepositFailed : LedgerErrorRecord;
   // Nothing moved.
   Rejected : SwapFailure;
-  // Your deposit landed at `block_index`, but the DEX could not save it or its refund; no
-  // swap. The settle timer sends it back to your wallet when it settles it.
+  // Your deposit landed at `block_index`, or may land when `block_index` is null (the
+  // ledger's answer was lost), but the DEX could not save it or its refund; no swap. The
+  // settle timer sends it back to your wallet when it settles it.
   DepositNotSaved : record {
     token : principal;
-    block_index : nat;
+    block_index : opt nat;
     message : text;
   };
   // The ledger's answer was lost, or the settle timer took the deposit over; no swap. If
@@ -999,8 +1004,8 @@ type TickView = record {
 // Who stored a token's new fee.
 type TokenFeeBy = variant {
   // The DEX: after a withdrawal of the token was refused with BadFee it reads the fee from
-  // the ledger again; after a deposit was refused with BadFee it stores the fee the ledger
-  // named.
+  // the ledger again; after a deposit on a DFINITY ledger was refused with BadFee it stores
+  // the fee the ledger named.
   Dex;
   // An SNS proposal: RefreshTokenFee, or the unpause of the token.
   Sns;
