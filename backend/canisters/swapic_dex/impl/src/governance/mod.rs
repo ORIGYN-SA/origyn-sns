@@ -269,7 +269,16 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     async fn read(&self, target: Target) -> Read {
         match target {
             Target::Facts(ledger) => Read::Facts(self.reader().facts(ledger).await),
-            Target::Fee(ledger) => Read::Fee(self.reader().fee(ledger).await),
+            Target::Fee(ledger) => {
+                let held = read_state(|state| {
+                    let token = state.store.token_by_ledger(&ledger)?;
+                    state.store.token(token).map(|row| row.fee)
+                });
+                Read::Fee {
+                    fee: self.reader().fee(ledger).await,
+                    held,
+                }
+            }
         }
     }
 

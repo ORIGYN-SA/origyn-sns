@@ -61,7 +61,12 @@ pub enum Read {
     /// Nothing yet: the action takes the values its proposal states, or the fee the DEX holds.
     Unread,
     Facts(Result<LedgerFacts, ReadError>),
-    Fee(Result<u128, ReadError>),
+    /// The fee the ledger answered, and the fee the DEX held for the token when the read
+    /// began (`None` without a token).
+    Fee {
+        fee: Result<u128, ReadError>,
+        held: Option<u128>,
+    },
     /// Nothing: the executor's plan before the reads found the action done, so its ledger was
     /// not read. Still done, the action stays skipped. No longer done, it is planned when it
     /// needs no read, and refused (`ChangedDuringReads`) when it needs the read it skipped.
@@ -234,6 +239,7 @@ pub fn plan<S: Store>(
     actions: &[(Action<'_>, Read)],
 ) -> Result<Vec<Planned>, Refused> {
     let mut planner = Planner {
+        store,
         overlay: Overlay::new(store),
         context,
         next_event: context.first_event,
@@ -377,16 +383,6 @@ fn expected_facts(approval: &Approval, pins: &Pins) -> LedgerFacts {
     }
 }
 
-/// The fee read for an action, or `current` before the reads.
-fn read_fee(read: &Read, current: u128) -> Result<u128, Problem> {
-    match read {
-        Read::Unread => Ok(current),
-        Read::Fee(fee) => fee.clone().map_err(Problem::Read),
-        Read::Facts(_) => Err(Problem::NotRead),
-        Read::Skip => Err(Problem::ChangedDuringReads),
-    }
-}
-
 /// What a SetLimits action gives each limit, in the order of `limit_ranges`.
 fn limit_values(update: &LimitsUpdate) -> [Option<u32>; 11] {
     [
@@ -434,6 +430,8 @@ fn updated_limits(limits: Limits, update: &LimitsUpdate) -> Limits {
 }
 
 struct Planner<'a, S: Store> {
+    /// The state the plan starts from, without the changes of the actions before.
+    store: &'a S,
     overlay: Overlay<'a, S>,
     context: Context,
     next_event: EventId,
@@ -470,6 +468,33 @@ impl<S: Store> Planner<'_, S> {
 
     fn token(&self, ledger: &Principal) -> Result<(TokenId, TokenInfo), Problem> {
         approved_token(&self.overlay, ledger).map_err(Problem::Rule)
+    }
+
+    /// The fee to store for `token`: the fee read, or before the reads `current`, the fee the
+    /// DEX holds. `None` when the DEX stored another fee for the token while its ledger was
+    /// read: custody learned that fee from the ledger meanwhile, and the read may be the
+    /// older of the two. An executor then keeps the stored fee; a validator refuses.
+    fn fee_to_store(
+        &self,
+        read: &Read,
+        token: TokenId,
+        current: u128,
+    ) -> Result<Option<u128>, Problem> {
+        match read {
+            Read::Unread => Ok(Some(current)),
+            Read::Fee { fee, held } => {
+                let fee = fee.clone().map_err(Problem::Read)?;
+                if self.store.token(token).map(|row| row.fee) == *held {
+                    Ok(Some(fee))
+                } else if self.context.stage == Stage::Execution {
+                    Ok(None)
+                } else {
+                    Err(Problem::ChangedDuringReads)
+                }
+            }
+            Read::Facts(_) => Err(Problem::NotRead),
+            Read::Skip => Err(Problem::ChangedDuringReads),
+        }
     }
 
     /// Whether the plan skips `change`: an executor's plan, and the DEX already has what
@@ -537,7 +562,9 @@ impl<S: Store> Planner<'_, S> {
             }
             SettingsAction::RefreshTokenFee { ledger } => {
                 let (token, info) = self.token(ledger)?;
-                let fee = read_fee(read, info.fee)?;
+                let Some(fee) = self.fee_to_store(read, token, info.fee)? else {
+                    return Ok(Planned::skipped());
+                };
                 let change = Change::UpdateTokenFee {
                     token,
                     fee,
@@ -572,7 +599,7 @@ impl<S: Store> Planner<'_, S> {
         let facts = match read {
             Read::Unread => expected_facts(&approval, pins),
             Read::Facts(facts) => facts.clone().map_err(Problem::Read)?,
-            Read::Fee(_) => return Err(Problem::NotRead),
+            Read::Fee { .. } => return Err(Problem::NotRead),
             Read::Skip => return Err(Problem::ChangedDuringReads),
         };
         pins.check(&facts)?;
@@ -648,12 +675,15 @@ impl<S: Store> Planner<'_, S> {
         if self.skips(&change) {
             return Ok(Planned::skipped());
         }
-        let fee = read_fee(read, info.fee)?;
-        let refresh = (fee != info.fee).then_some(Change::UpdateTokenFee {
-            token,
-            fee,
-            by: TokenFeeBy::Sns,
-        });
+        let fee = self.fee_to_store(read, token, info.fee)?;
+        let refresh = fee
+            .filter(|fee| *fee != info.fee)
+            .map(|fee| Change::UpdateTokenFee {
+                token,
+                fee,
+                by: TokenFeeBy::Sns,
+            });
+        let fee = fee.unwrap_or(info.fee);
         let steps = refresh
             .into_iter()
             .chain([change])

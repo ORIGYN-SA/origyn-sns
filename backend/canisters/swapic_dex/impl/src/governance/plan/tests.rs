@@ -53,6 +53,14 @@ fn treasury(action: &TreasuryAction) -> (Action<'_>, Read) {
     (Action::Treasury(action), Read::Unread)
 }
 
+/// A fee read that began while the DEX held fee 10 for the token, as `state()` stores it.
+fn fee_read(fee: Result<u128, ReadError>) -> Read {
+    Read::Fee {
+        fee,
+        held: Some(10),
+    }
+}
+
 fn plan_on<S: Store>(store: &S, actions: &[(Action<'_>, Read)]) -> Result<Vec<Planned>, Refused> {
     plan(store, context(10), actions)
 }
@@ -392,7 +400,7 @@ fn an_approval_after_the_reads_checks_what_the_ledger_answered() {
         Problem::Read(failed)
     );
     assert_eq!(
-        problem(&state.store, (Action::Settings(&action), Read::Fee(Ok(1)))),
+        problem(&state.store, (Action::Settings(&action), fee_read(Ok(1)))),
         Problem::NotRead
     );
 }
@@ -411,9 +419,9 @@ fn a_fee_refresh_stores_the_fee_read_or_the_current_one_before_the_reads() {
     };
     assert_eq!(steps(&state.store, settings(&action)), refresh(10));
     let read = |read| (Action::Settings(&action), read);
-    assert_eq!(steps(&state.store, read(Read::Fee(Ok(25)))), refresh(25));
+    assert_eq!(steps(&state.store, read(fee_read(Ok(25)))), refresh(25));
     assert_eq!(
-        problem(&state.store, read(Read::Fee(Err(ReadError::FeeTooLarge)))),
+        problem(&state.store, read(fee_read(Err(ReadError::FeeTooLarge)))),
         Problem::Read(ReadError::FeeTooLarge)
     );
     assert_eq!(
@@ -640,12 +648,9 @@ fn a_token_pause_names_the_sns_and_an_unpause_stores_a_changed_fee_first() {
     assert_eq!(steps(&paused, safety(&pause(false))), vec![resume.clone()]);
     let unpause = pause(false);
     let read = |read| (Action::Safety(&unpause), read);
+    assert_eq!(steps(&paused, read(fee_read(Ok(10)))), vec![resume.clone()]);
     assert_eq!(
-        steps(&paused, read(Read::Fee(Ok(10)))),
-        vec![resume.clone()]
-    );
-    assert_eq!(
-        steps(&paused, read(Read::Fee(Ok(30)))),
+        steps(&paused, read(fee_read(Ok(30)))),
         vec![
             Step::Change(Change::UpdateTokenFee {
                 token,
@@ -656,7 +661,7 @@ fn a_token_pause_names_the_sns_and_an_unpause_stores_a_changed_fee_first() {
         ]
     );
     assert_eq!(
-        problem(&paused, read(Read::Fee(Err(ReadError::FeeTooLarge)))),
+        problem(&paused, read(fee_read(Err(ReadError::FeeTooLarge)))),
         Problem::Read(ReadError::FeeTooLarge)
     );
     assert_eq!(
@@ -1094,7 +1099,7 @@ fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it()
         ledger: ledger(1),
         paused: false,
     };
-    let read = (Action::Safety(&resume), Read::Fee(Ok(10)));
+    let read = (Action::Safety(&resume), fee_read(Ok(10)));
     assert_eq!(
         plan(&store, executing(10), &[read]).unwrap()[0].steps,
         vec![Step::Change(Change::SetTokenPaused {

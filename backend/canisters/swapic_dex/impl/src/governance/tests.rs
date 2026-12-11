@@ -1798,3 +1798,72 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
     );
     assert_log_rebuilds();
 }
+
+/// Stores `fee` for `token` as custody does when a ledger answered BadFee.
+fn custody_stores_fee(env: &TestEnv, token: TokenId, fee: u128) {
+    let mut row = token_row(token);
+    let kind = EventKind::TokenFeeUpdated {
+        token,
+        old_fee: row.fee,
+        new_fee: fee,
+        by: TokenFeeBy::Dex,
+    };
+    row.fee = fee;
+    change_books(env, kind, |overlay| overlay.set_token(token, row));
+}
+
+/// Custody stores a fee it learned from the ledger while the DEX waits for the fee a proposal
+/// reads, and the read then answers 20, an older fee. The DEX holds a fee the read did not
+/// see, so the executor keeps it: a refresh writes nothing, and an unpause resumes the token
+/// with the newer fee. A validator refuses instead, as its text would show a stale fee.
+#[test]
+fn fix_refresh_token_fee_keeps_a_newer_fee() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    let refresh = || vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
+
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_settings(refresh()).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 30);
+    let after_custody = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(token_row(token).fee, 30);
+    assert_eq!(log_len(), after_custody);
+
+    let release = test.hold_fee();
+    let validator = governance.clone();
+    let mut running = start(async move { validator.validate_settings(refresh()).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 40);
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(
+        running.poll(),
+        Some(Err(changed_during_reads("RefreshTokenFee", 1)))
+    );
+    assert_eq!(token_row(token).fee, 40);
+
+    self_pause(&env, token);
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running =
+        start(async move { executor.execute_safety(vec![pause_token(1, false)]).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 30);
+    let after_custody = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(
+        events_since(after_custody),
+        vec![EventKind::TokenPauseChanged {
+            token,
+            paused: false,
+            by: TokenPauseBy::Sns,
+        }]
+    );
+    let row = token_row(token);
+    assert_eq!((row.paused, row.fee), (false, 30));
+    assert_log_rebuilds();
+}
