@@ -178,15 +178,18 @@ pub fn minter() -> Account {
 /// `fee`, ICRC-1 to ICRC-3, the minter, two controllers, a module hash of `0xAB` bytes, and a
 /// refused ICRC-2 check.
 pub fn honest(test: &TestLedger, symbol: &str, decimals: u8, fee: u128) {
+    listing(test, symbol, decimals, fee, &["ICRC-1", "ICRC-2", "ICRC-3"]);
+}
+
+/// Queues the answers of `honest`, but with the standard names `names`.
+pub fn listing(test: &TestLedger, symbol: &str, decimals: u8, fee: u128, names: &[&str]) {
     test.reply_metadata(LedgerOutcome::Ok(metadata(symbol, u64::from(decimals))));
     test.reply_fee(LedgerOutcome::Ok(Nat::from(fee)));
     test.reply_minting_account(LedgerOutcome::Ok(Some(IcrcAccount {
         owner: minter().owner,
         subaccount: minter().wire_subaccount(),
     })));
-    test.reply_supported_standards(LedgerOutcome::Ok(standards(&[
-        "ICRC-1", "ICRC-2", "ICRC-3",
-    ])));
+    test.reply_supported_standards(LedgerOutcome::Ok(standards(names)));
     test.reply_canister_info(LedgerOutcome::Ok(canister_info(Some(vec![0xAB; 32]))));
     test.reply_transfer_from(LedgerOutcome::LedgerError(
         TransferFromError::InsufficientAllowance {

@@ -275,7 +275,7 @@ fn an_approval_after_the_reads_checks_what_the_ledger_answered() {
             facts: Box::new(facts()),
         })]
     );
-    assert!(planned[0].text.starts_with("Approve ckUSDC (ledger "));
+    assert!(planned[0].text.starts_with("Approve \"ckUSDC\" (ledger "));
     let other_fee = LedgerFacts {
         fee: 20_000,
         ..facts()
@@ -587,10 +587,10 @@ fn collecting_protocol_fees_plans_one_withdrawal() {
     );
     assert!(planned[0]
         .text
-        .starts_with("Send 400 (0.000004 TKN) of protocol fees"));
+        .starts_with("Send 400 (0.000004 \"TKN\") of protocol fees"));
     let all = plan_on(&fees, &[treasury(&collect(ledger(1), None, wire(user(5))))]).unwrap();
     assert!(
-        all[0].text.ends_with(": 990 (0.0000099 TKN) now."),
+        all[0].text.ends_with(": 990 (0.0000099 \"TKN\") now."),
         "{}",
         all[0].text
     );

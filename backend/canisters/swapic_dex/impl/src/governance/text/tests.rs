@@ -54,7 +54,7 @@ fn whole_tokens_put_the_point_where_the_decimals_say() {
     }
     let tiny = format!("0.{}5", "0".repeat(254));
     assert_eq!(whole_tokens(5, u8::MAX), tiny);
-    assert_eq!(amount(10_000, "ckUSDC", 6), "10000 (0.01 ckUSDC)");
+    assert_eq!(amount(10_000, "ckUSDC", 6), "10000 (0.01 \"ckUSDC\")");
 }
 
 #[test]
@@ -137,12 +137,12 @@ fn snapshot_approve_token_for_dfinity_ledger_code() {
     assert_eq!(
         approve_token(&approval(LedgerKind::Dfinity), &facts()),
         format!(
-            "Approve ckUSDC (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
-             ckUSDC). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: \
+            "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 \
+             (0.01 \"ckUSDC\"). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: \
              sv3dd-oaaaa-aaaar-qacoa-cai. Ledger controllers: [r7inp-6aaaa-aaaaa-aaabq-cai]. \
              Module hash: {hash}. Kind: DFINITY ledger code; compare this hash with DFINITY's \
              published ledger releases before voting. After approval anyone can create pools \
-             pairing ckUSDC with any other approved token."
+             pairing \"ckUSDC\" with any other approved token."
         )
     );
 }
@@ -157,55 +157,62 @@ fn snapshot_approve_token_for_a_custom_ledger_without_minter_or_code() {
     };
     assert_eq!(
         approve_token(&approval(LedgerKind::Other), &facts),
-        "Approve ckUSDC (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
-         ckUSDC). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: none. Ledger \
+        "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
+         \"ckUSDC\"). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: none. Ledger \
          controllers: []. Module hash: none. Kind: custom ledger. If a reply from this ledger \
          is lost, that transfer stays open until an SNS upgrade settles it. After approval \
-         anyone can create pools pairing ckUSDC with any other approved token."
+         anyone can create pools pairing \"ckUSDC\" with any other approved token."
     );
 }
 
 #[test]
-fn an_approval_names_ten_standards_at_most_each_cut_short() {
-    let long = "X".repeat(40);
+fn an_approval_names_ten_icrc_standards_at_most_and_counts_the_rest() {
     let mut names: Vec<String> = (1..=11).map(|n| format!("ICRC-{n}")).collect();
-    names.insert(0, long);
+    names.insert(0, "X".repeat(40));
     let facts = LedgerFacts {
         standards: names,
         ..facts()
     };
     let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
-    let shown = format!(
-        "Standards: {}, ICRC-1, ICRC-2, ICRC-3, ICRC-4, ICRC-5, ICRC-6, ICRC-7, ICRC-8, ICRC-9 \
-         and 2 more.",
-        "X".repeat(32)
-    );
-    assert!(text.contains(&shown), "{text}");
-    // A name is cut between two characters.
+    let shown =
+        "Standards: ICRC-1, ICRC-2, ICRC-3, ICRC-4, ICRC-5, ICRC-6, ICRC-7, ICRC-8, ICRC-9, \
+                 ICRC-10 and 1 more; 1 other entry not shown. Minting account";
+    assert!(text.contains(shown), "{text}");
+    // An escaped text is cut between two characters.
     assert_eq!(escaped("ééé", 3), "é");
     assert_eq!(escaped("abc", 0), "");
 }
 
-/// A hostile ledger's text grows when it is escaped: a control byte shows as five or six. It
-/// is escaped first and cut after, so each of ten standard names of 32 control bytes stays
-/// within its 32 bytes, and none is cut inside an escape.
+/// Only "ICRC-" and one to five digits is a standard's name the text shows; a ledger that lists
+/// nothing else shows a count, and one that lists nothing shows none.
 #[test]
-fn standards_of_control_characters_stay_within_their_cap_after_escaping() {
-    let facts = LedgerFacts {
-        standards: vec!["\u{1}".repeat(32); 10],
-        ..facts()
-    };
-    let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
-    let shown = text
-        .split_once("Standards: ")
-        .and_then(|(_, rest)| rest.split_once(". Minting account"))
-        .map(|(names, _)| names)
-        .unwrap();
-    let names: Vec<&str> = shown.split(", ").collect();
-    assert_eq!(names.len(), 10);
-    for name in names {
-        assert!(name.len() <= MAX_STANDARD_BYTES, "{name}");
-        assert_eq!(name, "\\u{1}".repeat(6));
+fn standards_of_any_other_form_are_only_counted() {
+    for (names, shown) in [
+        (vec!["\u{1}".repeat(32); 10], "10 other entries not shown"),
+        (
+            [
+                "ICRC-123456",
+                "ICRC-",
+                "ICRC-1a",
+                "icrc-1",
+                " ICRC-1",
+                "ICRC-99999",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            "ICRC-99999; 5 other entries not shown",
+        ),
+        (Vec::new(), "none"),
+    ] {
+        let facts = LedgerFacts {
+            standards: names,
+            ..facts()
+        };
+        let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
+        assert!(
+            text.contains(&format!("Standards: {shown}. Minting account")),
+            "{text}"
+        );
     }
 }
 
@@ -226,9 +233,9 @@ fn snapshot_refresh_token_fee() {
     let token = token("ckBTC", 8, u128::MAX);
     assert_eq!(
         refresh_token_fee(&token, 10),
-        "Read the fee of ckBTC again: its ledger says 10 (0.0000001 ckBTC) now; the DEX has \
-         340282366920938463463374607431768211455 (3402823669209384634633746074317.68211455 \
-         ckBTC)."
+        "Read the fee of \"ckBTC\" again: its ledger says 10 (0.0000001 \"ckBTC\") now; the \
+         DEX has 340282366920938463463374607431768211455 \
+         (3402823669209384634633746074317.68211455 \"ckBTC\")."
     );
 }
 
@@ -339,8 +346,9 @@ fn snapshot_set_guardians() {
 fn snapshot_pause_token() {
     assert_eq!(
         pause_token(&token("ckBTC", 8, 10)),
-        "Pause ckBTC: deposits and withdrawals of ckBTC, swaps and quotes through its pools, \
-         and every liquidity action in its pools stop. Transfers already sent still settle."
+        "Pause \"ckBTC\": deposits and withdrawals of \"ckBTC\", swaps and quotes through its \
+         pools, and every liquidity action in its pools stop. Transfers already sent still \
+         settle."
     );
 }
 
@@ -351,10 +359,10 @@ fn snapshot_unpause_token_names_who_paused_it() {
         paused_by: by,
         ..token("ckBTC", 8, u128::MAX)
     };
-    let fees = "Its ledger's fee is 10 (0.0000001 ckBTC) now; the DEX has \
+    let fees = "Its ledger's fee is 10 (0.0000001 \"ckBTC\") now; the DEX has \
                 340282366920938463463374607431768211455 \
-                (3402823669209384634633746074317.68211455 ckBTC) and stores the ledger's fee \
-                first.";
+                (3402823669209384634633746074317.68211455 \"ckBTC\") and stores the ledger's \
+                fee first.";
     for (by, who) in [
         (
             Some(TokenPauseBy::Dex {
@@ -369,7 +377,7 @@ fn snapshot_unpause_token_names_who_paused_it() {
     ] {
         assert_eq!(
             unpause_token(&paused(by), 10),
-            format!("Unpause ckBTC{who}. {fees}")
+            format!("Unpause \"ckBTC\"{who}. {fees}")
         );
     }
 }
@@ -388,8 +396,8 @@ fn snapshot_collect_protocol_fees() {
             &to,
             false
         ),
-        "Send 1234500000 (1234.5 ckUSDC) of protocol fees to 2vxsx-fae. The protocol fees of \
-         ckUSDC pay it plus the ledger fee 10000 (0.01 ckUSDC)."
+        "Send 1234500000 (1234.5 \"ckUSDC\") of protocol fees to 2vxsx-fae. The protocol fees \
+         of \"ckUSDC\" pay it plus the ledger fee 10000 (0.01 \"ckUSDC\")."
     );
     assert_eq!(
         collect_protocol_fees(
@@ -401,8 +409,8 @@ fn snapshot_collect_protocol_fees() {
             &to,
             true
         ),
-        "Send all protocol fees of ckUSDC to 2vxsx-fae, less the ledger fee 10000 (0.01 \
-         ckUSDC): 990000 (0.99 ckUSDC) now."
+        "Send all protocol fees of \"ckUSDC\" to 2vxsx-fae, less the ledger fee 10000 (0.01 \
+         \"ckUSDC\"): 990000 (0.99 \"ckUSDC\") now."
     );
 }
 
@@ -417,6 +425,7 @@ fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
     );
     assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), "ckBTC\\u{3164}\\u{fe0f}");
     assert_eq!(all("a\\u{a}b"), "a\\\\u{a}b");
+    assert_eq!(all("say \"hi\""), "say \\\"hi\\\"");
     assert_eq!(all("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
 }
 
@@ -469,7 +478,7 @@ fn every_text_escapes_what_a_ledger_supplied() {
     }
     let standards_shown = approve_token(&stated, &answered);
     assert!(
-        standards_shown.contains(&format!("Standards: ICRC-1, {shown}.")),
+        standards_shown.contains("Standards: ICRC-1; 1 other entry not shown."),
         "{standards_shown}"
     );
 }

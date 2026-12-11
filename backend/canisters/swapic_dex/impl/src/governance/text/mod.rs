@@ -1,7 +1,9 @@
 //! The texts voters read before they vote. Amounts show the raw nat first and whole tokens in
-//! brackets after it ("10000 (0.01 ckUSDC)"), fee tiers show percent and pips, accounts use
-//! the ICRC-1 text form. Every text a ledger supplied is shown escaped, so it can add no line
-//! and turn no text around, and then cut short, so a hostile ledger cannot fill the proposal.
+//! brackets after it ("10000 (0.01 "ckUSDC")"), fee tiers show percent and pips, accounts use
+//! the ICRC-1 text form. Every text a ledger or a proposal supplied is shown escaped, so it
+//! can add no line and turn no text around, and then cut short, so a hostile ledger cannot
+//! fill the proposal. A symbol always stands in double quotes and a ledger's standards show
+//! only names of the form ICRC-n, so neither can pass for the DEX's own words.
 
 use candid::Principal;
 use swapic_dex_core::governance::{
@@ -16,8 +18,6 @@ use crate::state::config::limit_ranges;
 
 /// The most standards an approval text names.
 const MAX_STANDARDS_SHOWN: usize = 10;
-/// The longest standard name an approval text shows, in bytes.
-const MAX_STANDARD_BYTES: usize = 32;
 /// Pips in one percent.
 const PIPS_PER_PERCENT: u32 = 10_000;
 
@@ -92,18 +92,22 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `text`, which a ledger supplied, as voters and the SNS read it: each hidden character
-/// (`is_hidden`) escaped as in Rust source and each backslash doubled, so a newline shows as
-/// `\u{a}` and a right-to-left override as `\u{202e}`; then cut to at most `max` bytes,
-/// between two characters and never inside an escape. So the text can add no line, turn
-/// nothing around, and grow no longer than `max`, however much escaping adds.
+/// `text`, which a ledger or a proposal supplied, as voters and the SNS read it: each hidden
+/// character (`is_hidden`) escaped as in Rust source, and each backslash and double quote
+/// escaped with a backslash, so a newline shows as `\u{a}`, a right-to-left override as
+/// `\u{202e}` and a quote as `\"`; then cut to at most `max` bytes, between two characters and
+/// never inside an escape. So the text can add no line, turn nothing around, end no quote,
+/// and grow no longer than `max`, however much escaping adds.
 pub fn escaped(text: &str, max: usize) -> String {
     let mut shown = String::new();
     let mut next = String::new();
     for character in text.chars() {
         next.clear();
         match character {
-            '\\' => next.push_str("\\\\"),
+            '\\' | '"' => {
+                next.push('\\');
+                next.push(character);
+            }
             hidden if is_hidden(hidden) => next.extend(hidden.escape_unicode()),
             visible => next.push(visible),
         }
@@ -115,21 +119,50 @@ pub fn escaped(text: &str, max: usize) -> String {
     shown
 }
 
-/// A token symbol a ledger supplied, escaped and cut to `MAX_SYMBOL_BYTES`.
+/// The most bytes a symbol the DEX accepts takes once escaped: escaping at most doubles a
+/// character with no hidden one, so no such symbol is ever cut.
+const MAX_SHOWN_SYMBOL_BYTES: usize = 2 * MAX_SYMBOL_BYTES;
+
+/// A token symbol, escaped and in double quotes, so a reader always sees where it starts and
+/// ends: a symbol such as `OK. Kind: DFINITY ledger code` cannot pass for the DEX's own words.
 fn shown_symbol(symbol: &str) -> String {
-    escaped(symbol, MAX_SYMBOL_BYTES)
+    format!("\"{}\"", escaped(symbol, MAX_SHOWN_SYMBOL_BYTES))
 }
 
+/// Whether `name` has the form of an ICRC standard's name: "ICRC-" and one to five digits.
+fn is_icrc_name(name: &str) -> bool {
+    name.strip_prefix("ICRC-").is_some_and(|number| {
+        (1..=5).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// The ICRC standards a ledger lists, at most `MAX_STANDARDS_SHOWN` of them. Entries of any
+/// other form are only counted, so a ledger cannot write a sentence of its own into the text.
 fn standards(names: &[String]) -> String {
-    let shown: Vec<String> = names
-        .iter()
-        .take(MAX_STANDARDS_SHOWN)
-        .map(|name| escaped(name, MAX_STANDARD_BYTES))
-        .collect();
-    let more = names.len().saturating_sub(MAX_STANDARDS_SHOWN);
-    match more {
-        0 => shown.join(", "),
-        more => format!("{} and {more} more", shown.join(", ")),
+    let icrc: Vec<&String> = names.iter().filter(|name| is_icrc_name(name)).collect();
+    let mut parts = Vec::new();
+    if !icrc.is_empty() {
+        let mut shown = icrc
+            .iter()
+            .take(MAX_STANDARDS_SHOWN)
+            .map(|name| escaped(name, usize::MAX))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = icrc.len().saturating_sub(MAX_STANDARDS_SHOWN);
+        if more > 0 {
+            shown.push_str(&format!(" and {more} more"));
+        }
+        parts.push(shown);
+    }
+    match names.len().saturating_sub(icrc.len()) {
+        0 => {}
+        1 => parts.push("1 other entry not shown".to_owned()),
+        other => parts.push(format!("{other} other entries not shown")),
+    }
+    if parts.is_empty() {
+        "none".to_owned()
+    } else {
+        parts.join("; ")
     }
 }
 

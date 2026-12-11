@@ -262,8 +262,8 @@ fn hardening_30_a_token_is_approved_only_if_its_ledger_reports_what_the_proposal
             .unwrap();
         let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         for part in [
-            format!("1. Approve ckTEST (ledger {}).", fake.id),
-            "Decimals 6, fee 7 (0.000007 ckTEST).".to_string(),
+            format!("1. Approve \"ckTEST\" (ledger {}).", fake.id),
+            "Decimals 6, fee 7 (0.000007 \"ckTEST\").".to_string(),
             format!("Ledger controllers: [{minter}]."),
             format!("Module hash: {hex}."),
             "Kind: custom ledger.".to_string(),
@@ -471,9 +471,10 @@ fn the_sns_alone_unpauses_a_token_the_dex_paused_itself() {
         let text = voter_text(&proposal.unwrap());
         assert!(
             text.ends_with(&format!(
-                "\n1. Unpause FAKE (paused by the DEX itself when its ledger answered withdrawal \
-                 {transfer} with InsufficientFunds). Its ledger's fee is 10 (0.0000001 FAKE) now; \
-                 the DEX has 10 (0.0000001 FAKE) and stores the ledger's fee first."
+                "\n1. Unpause \"FAKE\" (paused by the DEX itself when its ledger answered \
+                 withdrawal {transfer} with InsufficientFunds). Its ledger's fee is 10 (0.0000001 \
+                 \"FAKE\") now; the DEX has 10 (0.0000001 \"FAKE\") and stores the ledger's fee \
+                 first."
             )),
             "{text}"
         );
@@ -525,8 +526,8 @@ fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
         let text = voter_text(&proposal.unwrap());
         assert!(
             text.ends_with(
-                "\n1. Read the fee of FAKE again: its ledger says 12 (0.00000012 FAKE) now; the \
-                 DEX has 10 (0.0000001 FAKE)."
+                "\n1. Read the fee of \"FAKE\" again: its ledger says 12 (0.00000012 \"FAKE\") \
+                 now; the DEX has 10 (0.0000001 \"FAKE\")."
             ),
             "{text}"
         );
@@ -553,8 +554,8 @@ fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
         let text = voter_text(&proposal.unwrap());
         assert!(
             text.ends_with(
-                "\n1. Unpause FAKE (paused by a guardian key). Its ledger's fee is 15 \
-                 (0.00000015 FAKE) now; the DEX has 12 (0.00000012 FAKE) and stores the \
+                "\n1. Unpause \"FAKE\" (paused by a guardian key). Its ledger's fee is 15 \
+                 (0.00000015 \"FAKE\") now; the DEX has 12 (0.00000012 \"FAKE\") and stores the \
                  ledger's fee first."
             ),
             "{text}"

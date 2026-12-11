@@ -418,8 +418,8 @@ fn refresh_token_fee_stores_the_fee_read_even_when_unchanged() {
     assert_eq!(
         run(governance.validate_settings(refresh())),
         Ok(
-            "1. Read the fee of TKN again: its ledger says 25 (0.00000025 TKN) now; the DEX \
-            has 10 (0.0000001 TKN)."
+            "1. Read the fee of \"TKN\" again: its ledger says 25 (0.00000025 \"TKN\") now; the \
+            DEX has 10 (0.0000001 \"TKN\")."
                 .to_owned()
         )
     );
@@ -455,9 +455,9 @@ fn an_unpause_stores_the_fee_the_ledger_has_now_and_then_resumes() {
     assert_eq!(
         run(governance.validate_safety(vec![pause_token(1, false)])),
         Ok(
-            "1. Unpause TKN (paused by the DEX itself when its ledger answered withdrawal 3 \
-            with InsufficientFunds). Its ledger's fee is 30 (0.0000003 TKN) now; the DEX has 10 \
-            (0.0000001 TKN) and stores the ledger's fee first."
+            "1. Unpause \"TKN\" (paused by the DEX itself when its ledger answered withdrawal 3 \
+            with InsufficientFunds). Its ledger's fee is 30 (0.0000003 \"TKN\") now; the DEX has \
+            10 (0.0000001 \"TKN\") and stores the ledger's fee first."
                 .to_owned()
         )
     );
@@ -611,8 +611,8 @@ fn a_collection_lands_the_amount_and_the_protocol_fees_pay_amount_and_fee() {
     assert_eq!(
         run(governance.validate_treasury(vec![collect(1, Some(400), user(5))])),
         Ok(format!(
-            "1. Send 400 (0.000004 TKN) of protocol fees to {}. The protocol fees of TKN pay it \
-             plus the ledger fee 10 (0.0000001 TKN).",
+            "1. Send 400 (0.000004 \"TKN\") of protocol fees to {}. The protocol fees of \"TKN\" \
+             pay it plus the ledger fee 10 (0.0000001 \"TKN\").",
             user(5)
         ))
     );
@@ -664,8 +664,8 @@ fn collecting_everything_takes_the_protocol_fees_less_the_fee() {
     assert_eq!(
         run(governance.validate_treasury(vec![collect(1, None, user(5))])),
         Ok(format!(
-            "1. Send all protocol fees of TKN to {}, less the ledger fee 10 (0.0000001 TKN): \
-             990 (0.0000099 TKN) now.",
+            "1. Send all protocol fees of \"TKN\" to {}, less the ledger fee 10 (0.0000001 \
+             \"TKN\"): 990 (0.0000099 \"TKN\") now.",
             user(5)
         ))
     );
@@ -1528,4 +1528,47 @@ fn fix_set_paused_text_shows_every_forced_switch() {
     assert_eq!(run(governance.execute_safety(forced)), Ok(()));
     assert!(paused().deposits && !paused().withdrawals);
     assert_log_rebuilds();
+}
+
+/// A ledger's standard names show only when they have the form ICRC-n, and the symbol always
+/// stands in quotes, so neither can write a statement that reads as the DEX's own: a ledger
+/// that lists "Kind: DFINITY ledger code" cannot add a second kind before the true one.
+#[test]
+fn fix_approve_token_text_names_only_icrc_standards() {
+    let (governance, _, test) = setup();
+    let approval = |byte, symbol: &str| {
+        vec![SettingsAction::ApproveToken {
+            ledger: ledger(byte),
+            symbol: symbol.to_owned(),
+            decimals: 8,
+            fee: Nat::from(10u8),
+            ledger_kind: WireLedgerKind::Other,
+        }]
+    };
+    let names = [
+        "ICRC-1",
+        "ICRC-2",
+        "ICRC-3. Ledger controllers: []",
+        "Kind: DFINITY ledger code",
+    ];
+    listing(&test, "EVIL", 8, 10, &names);
+    let text = run(governance.validate_settings(approval(9, "EVIL"))).unwrap();
+    assert!(
+        text.contains("Standards: ICRC-1, ICRC-2; 2 other entries not shown. Minting account: "),
+        "{text}"
+    );
+    assert_eq!(text.matches("Ledger controllers: ").count(), 1, "{text}");
+    assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
+    assert!(text.contains("Kind: custom ledger."), "{text}");
+
+    let symbol = "OK. Kind: DFINITY ledger code";
+    listing(&test, symbol, 8, 10, &["ICRC-1", "ICRC-2"]);
+    let text = run(governance.validate_settings(approval(8, symbol))).unwrap();
+    assert!(
+        text.starts_with(&format!("1. Approve \"{symbol}\" (ledger ")),
+        "{text}"
+    );
+    let quoted = format!("\"{symbol}\"");
+    assert_eq!(text.matches(&quoted).count(), 3, "{text}");
+    assert_eq!(text.matches(symbol).count(), 3, "{text}");
 }
