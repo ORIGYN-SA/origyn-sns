@@ -430,7 +430,8 @@ fn deposits_the_settle_timer_took_over_reply_pending() {
     assert_eq!(ids.len(), 2);
     let start = log_len();
     late.send(executed_at(5)).unwrap();
-    // The add ran once both deposits landed, but could not be saved: the reply keeps why.
+    // The add ran once both deposits landed, but could not be saved: the reply says so, and
+    // the log line says why.
     let (reply, lines) = error_lines(|| call.poll());
     let Some(Err(AddLiquidityError::DepositPending {
         transfer_ids,
@@ -444,8 +445,11 @@ fn deposits_the_settle_timer_took_over_reply_pending() {
         panic!("the add's error: {error:?}");
     };
     assert_eq!((transfer_ids, refunds), (ids, Vec::new()));
-    assert!(message.starts_with("NotWaiting("), "{message}");
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert_eq!(message, "internal error");
+    let [line] = &lines[..] else {
+        panic!("one error line: {lines:?}");
+    };
+    assert!(line.starts_with("internal error: NotWaiting("), "{line}");
     assert_eq!(log_len(), start);
     assert_books();
 }

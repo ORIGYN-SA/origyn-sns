@@ -557,7 +557,8 @@ fn a_deposit_the_settle_timer_took_over_replies_deposit_pending() {
     };
     let start = log_len();
     late.send(executed_at(4)).unwrap();
-    // The swap ran once the deposit landed, but could not be saved: the reply keeps why.
+    // The swap ran once the deposit landed, but could not be saved: the reply says so, and the
+    // log line says why.
     let (reply, lines) = error_lines(|| call.poll());
     let Some(Err(SwapError::DepositPending {
         transfer_id,
@@ -567,8 +568,11 @@ fn a_deposit_the_settle_timer_took_over_replies_deposit_pending() {
         panic!("the deposit is pending with the swap's error: {reply:?}");
     };
     assert_eq!(transfer_id, record.id.0);
-    assert!(message.starts_with("NotWaiting("), "{message}");
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert_eq!(message, "internal error");
+    let [line] = &lines[..] else {
+        panic!("one error line: {lines:?}");
+    };
+    assert!(line.starts_with("internal error: NotWaiting("), "{line}");
     assert_eq!(log_len(), start, "the timer's record settles it");
     assert_books();
 }
@@ -709,10 +713,14 @@ fn a_committed_refund_the_reply_cannot_show_is_an_internal_error_never_deposit_n
         let SwapError::Rejected(SwapFailure::InternalError { message }) = reply else {
             panic!("an internal error: {reply:?}");
         };
-        assert!(message.contains(named), "{message}");
-        assert!(message.contains(&format!("{block:?}")), "{message}");
-        assert!(message.contains("EmptyPath"), "{message}");
-        assert_eq!(lines, [format!("internal error: {message}")]);
+        assert_eq!(message, "internal error");
+        let [line] = &lines[..] else {
+            panic!("one error line: {lines:?}");
+        };
+        assert!(line.starts_with("internal error: "), "{line}");
+        assert!(line.contains(named), "{line}");
+        assert!(line.contains(&format!("{block:?}")), "{line}");
+        assert!(line.contains("EmptyPath"), "{line}");
     }
 }
 
