@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+show_help() {
+  cat << EOF
+Publishes the GitHub release of a swapic_dex release tag: the production build's
+swapic_dex_canister.wasm.gz, its sha256 and can.did, on the tagged commit, with the sha256 in
+the release notes. The job "swapic_dex github release" (scripts/ci-cd/.swapic_dex.yml) runs it
+in the tag pipeline, from the repository's root folder.
+
+Usage:
+  scripts/github-release-swapic_dex.sh
+
+It reads CI_COMMIT_TAG (swapic_dex-vX.Y.Z) and CI_COMMIT_SHA, and GITHUB_TOKEN and GITHUB_REPO
+(<owner>/<repo>), the protected CI/CD variables of the environment github_release.
+
+It fails closed:
+- it checks the variables, the tag, the commit, the three files and the sha256 before its
+  first call to GitHub, and stops at the first check that fails;
+- a tag GitHub has already must be on the same commit, since GitHub ignores target_commitish
+  for it;
+- the release is made as a draft and published only once its three files are uploaded; when
+  the script fails before that, it deletes the draft.
+EOF
+}
+
+if [[ $# -gt 0 ]]; then
+  show_help
+  [[ $1 == -h || $1 == --help ]] && exit 0
+  exit 2
+fi
+
+RELEASE_PATH="backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release"
+WASM_GZ="$RELEASE_PATH/swapic_dex_canister.wasm.gz"
+SHA256_FILE="$WASM_GZ.sha256"
+CAN_DID="backend/canisters/swapic_dex/api/can.did"
+API="https://api.github.com"
+
+fail() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+# The checks that need no call to GitHub. Nothing is sent before all of them passed.
+[[ -n ${GITHUB_TOKEN:-} ]] \
+  || fail "GITHUB_TOKEN is not set: it is a protected CI/CD variable of the environment github_release"
+[[ ${GITHUB_REPO:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+  || fail "GITHUB_REPO is not <owner>/<repo>: '${GITHUB_REPO:-}'"
+[[ ${CI_COMMIT_TAG:-} =~ ^swapic_dex-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] \
+  || fail "'${CI_COMMIT_TAG:-}' is not a release tag swapic_dex-vX.Y.Z"
+VERSION=${BASH_REMATCH[1]}
+[[ ${CI_COMMIT_SHA:-} =~ ^[0-9a-f]{40}$ ]] \
+  || fail "CI_COMMIT_SHA is not a full commit sha: '${CI_COMMIT_SHA:-}'"
+for file in "$WASM_GZ" "$SHA256_FILE" "$CAN_DID"; do
+  [[ -s $file ]] || fail "$file is missing or empty: it comes from the job swapic_dex production build"
+done
+# The production build's sha256 file has one line, for the wasm, and the wasm matches it.
+[[ $(wc -l < "$SHA256_FILE") -eq 1 ]] || fail "$SHA256_FILE does not have exactly one line"
+read -r EXPECTED_SHA256 NAMED_FILE < "$SHA256_FILE"
+[[ $EXPECTED_SHA256 =~ ^[0-9a-f]{64}$ && $NAMED_FILE == "$WASM_GZ" ]] \
+  || fail "$SHA256_FILE is not the sha256 line of $WASM_GZ"
+SHA256=$(sha256sum "$WASM_GZ" | cut -d ' ' -f 1)
+[[ $SHA256 == "$EXPECTED_SHA256" ]] \
+  || fail "the sha256 of $WASM_GZ is $SHA256, not $EXPECTED_SHA256 as the production build wrote"
+
+NOTES=$(printf '%s\n' \
+  "swapic_dex $VERSION, built from the commit $CI_COMMIT_SHA by the production build of its tag pipeline." \
+  "" \
+  "sha256 of swapic_dex_canister.wasm.gz: \`$SHA256\`" \
+  "" \
+  "To check a download: \`sha256sum -c swapic_dex_canister.wasm.gz.sha256\`")
+
+WORK=$(mktemp -d)
+DRAFT_ID=""
+
+# One call to the GitHub API. The token reaches curl in a header file, never on its command
+# line. Writes the body of the answer to $WORK/answer and prints its HTTP status (000 when
+# there is no answer).
+github() {
+  : > "$WORK/answer"
+  curl -sS -o "$WORK/answer" -w '%{http_code}' -H "@$WORK/auth" \
+    -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@" || true
+}
+
+# Fails unless the last answer, to $2, has the status $1.
+expect() {
+  [[ $STATUS == "$1" ]] \
+    || fail "GitHub answered '$STATUS' to $2, not $1: $(head -c 2000 "$WORK/answer" 2> /dev/null)"
+}
+
+# When the script stops after it made the draft and before it published it: deletes the draft.
+# A release that is public is never deleted.
+cleanup() {
+  if [[ -n $DRAFT_ID ]]; then
+    if [[ $(github "$API/repos/$GITHUB_REPO/releases/$DRAFT_ID") == 200 ]] \
+      && jq -e '.draft == true' "$WORK/answer" > /dev/null \
+      && [[ $(github -X DELETE "$API/repos/$GITHUB_REPO/releases/$DRAFT_ID") == 204 ]]; then
+      echo "Deleted the draft release $DRAFT_ID: nothing was published." >&2
+    else
+      echo "Check the release $DRAFT_ID of $GITHUB_REPO on GitHub by hand." >&2
+    fi
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+(umask 077 && printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$WORK/auth")
+
+# A tag GitHub has already must be on this commit: GitHub ignores target_commitish for it.
+STATUS=$(github "$API/repos/$GITHUB_REPO/git/matching-refs/tags/$CI_COMMIT_TAG")
+expect 200 "the tag lookup"
+TAG_OBJECT=$(jq -c --arg ref "refs/tags/$CI_COMMIT_TAG" \
+  'map(select(.ref == $ref)) | .[0].object // empty' "$WORK/answer")
+if [[ -n $TAG_OBJECT ]]; then
+  TAG_TYPE=$(jq -r '.type' <<< "$TAG_OBJECT")
+  TAG_SHA=$(jq -r '.sha' <<< "$TAG_OBJECT")
+  if [[ $TAG_TYPE == tag && $TAG_SHA =~ ^[0-9a-f]{40}$ ]]; then
+    STATUS=$(github "$API/repos/$GITHUB_REPO/git/tags/$TAG_SHA")
+    expect 200 "the annotated tag lookup"
+    TAG_TYPE=$(jq -r '.object.type' "$WORK/answer")
+    TAG_SHA=$(jq -r '.object.sha' "$WORK/answer")
+  fi
+  [[ $TAG_TYPE == commit && $TAG_SHA == "$CI_COMMIT_SHA" ]] \
+    || fail "the tag $CI_COMMIT_TAG on GitHub is on the $TAG_TYPE $TAG_SHA, not on the commit $CI_COMMIT_SHA"
+fi
+
+STATUS=$(github "$API/repos/$GITHUB_REPO/releases/tags/$CI_COMMIT_TAG")
+[[ $STATUS != 200 ]] || fail "GitHub has a release of $CI_COMMIT_TAG already"
+expect 404 "the release lookup"
+
+# A draft on the tagged commit: nothing is public until the release has its three files.
+jq -n --arg tag "$CI_COMMIT_TAG" --arg sha "$CI_COMMIT_SHA" --arg name "swapic_dex $VERSION" \
+  --arg body "$NOTES" \
+  '{tag_name: $tag, target_commitish: $sha, name: $name, body: $body, draft: true, prerelease: false}' \
+  > "$WORK/release.json"
+STATUS=$(github -X POST -H "Content-Type: application/json" --data-binary "@$WORK/release.json" \
+  "$API/repos/$GITHUB_REPO/releases")
+expect 201 "the draft release"
+ID=$(jq -r '.id // empty' "$WORK/answer")
+[[ $ID =~ ^[0-9]+$ ]] || fail "the answer to the draft release has no id: $(head -c 2000 "$WORK/answer")"
+DRAFT_ID=$ID
+jq -e '.draft == true' "$WORK/answer" > /dev/null || fail "GitHub did not make the release $ID a draft"
+UPLOAD_URL=$(jq -r '.upload_url // empty' "$WORK/answer")
+UPLOAD_URL=${UPLOAD_URL%%\{*}
+[[ $UPLOAD_URL == https://uploads.github.com/repos/*/releases/"$ID"/assets ]] \
+  || fail "the answer to the draft release has an unexpected upload_url: '$UPLOAD_URL'"
+
+# Uploads the file $1 as the asset $2, and checks that GitHub kept it as it was sent.
+upload() {
+  local size sha256
+  size=$(wc -c < "$1" | tr -d ' ')
+  sha256=$(sha256sum "$1" | cut -d ' ' -f 1)
+  STATUS=$(github -X POST -H "Content-Type: application/octet-stream" --data-binary "@$1" \
+    "$UPLOAD_URL?name=$2")
+  expect 201 "the upload of $2"
+  jq -e --arg name "$2" --argjson size "$size" --arg digest "sha256:$sha256" \
+    '.name == $name and .size == $size and .state == "uploaded" and (.digest == null or .digest == $digest)' \
+    "$WORK/answer" > /dev/null \
+    || fail "GitHub did not keep $2 as it was sent: $(head -c 2000 "$WORK/answer")"
+}
+
+# The release's sha256 file names the wasm as it is published, so sha256sum -c checks a
+# download.
+printf '%s  swapic_dex_canister.wasm.gz\n' "$SHA256" > "$WORK/swapic_dex_canister.wasm.gz.sha256"
+upload "$WASM_GZ" swapic_dex_canister.wasm.gz
+upload "$WORK/swapic_dex_canister.wasm.gz.sha256" swapic_dex_canister.wasm.gz.sha256
+upload "$CAN_DID" can.did
+
+# Published last. GitHub makes the tag on target_commitish now, when it has none.
+STATUS=$(github -X PATCH -H "Content-Type: application/json" --data-binary '{"draft":false}' \
+  "$API/repos/$GITHUB_REPO/releases/$ID")
+expect 200 "the publication of the release"
+jq -e --arg tag "$CI_COMMIT_TAG" '.draft == false and .tag_name == $tag' "$WORK/answer" > /dev/null \
+  || fail "the answer to the publication does not show the release $CI_COMMIT_TAG as public"
+DRAFT_ID=""
+echo "Published the release $CI_COMMIT_TAG of $GITHUB_REPO: $(jq -r '.html_url' "$WORK/answer")"
