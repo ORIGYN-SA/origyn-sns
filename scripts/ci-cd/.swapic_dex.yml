@@ -1,0 +1,128 @@
+# swapic_dex: its build, its export gate, the unit tests of its integration-test code, and its
+# release path. The shared templates (.canister_builds.yml, .canister_deploys.yml) are not used
+# for swapic_dex, because its release path is stricter than theirs:
+# - the production build runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z: never for a
+#   branch of that name, and never for a -reinstall tag, since a reinstall would wipe the
+#   DEX's books and its transfer journal;
+# - both builds below fail unless their wasm exports exactly the functions of a release build
+#   (scripts/check-swapic_dex-exports.sh), so an integration-test wasm, which also exports
+#   the test hooks, never reaches a proposal;
+# - the production deploy never retries: a retry after quill sent the proposal would submit a
+#   second one;
+# - the production deploy fails closed, before it loads any key, while canister_ids.json has
+#   no swapic_dex id on ic, as now.
+# The integration-test build and the integration tests of swapic_dex stay in
+# .integration_tests.yml.
+
+# Builds the release wasm on a merge request and on develop, and runs the export gate on it.
+# There is no swapic_dex staging canister, so nothing deploys this build.
+swapic_dex build:
+  extends: .rust template
+  stage: build
+  rules:
+    # A staging reinstall of a named canister builds nothing else.
+    - if: $REINSTALL_STAGING
+      when: never
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes: &swapic_dex_changes
+        - "Cargo.{lock,toml}"
+        - "backend/libraries/**/*.{rs,toml,lock,md,did,wasm,gz}"
+        - "backend/external_canisters/**/*.{rs,toml,lock,md,did,wasm,gz}"
+        - "backend/canisters/swapic_dex/**/*.{rs,toml,lock,md,did,wasm,gz}"
+        - "scripts/{build-canister,canister-prebuilds,generate-did,check-swapic_dex-exports}.sh"
+        - "scripts/ci-cd/.swapic_dex.yml"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_COMMIT_REF_NAME != "develop"
+      changes: *swapic_dex_changes
+  script:
+    - scripts/build-canister.sh --wasmonly swapic_dex
+    - scripts/generate-did.sh swapic_dex
+    - scripts/build-canister.sh swapic_dex
+    - scripts/check-swapic_dex-exports.sh backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
+  artifacts:
+    name: "${CI_PROJECT_NAME}-swapic_dex-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-wasm"
+    paths:
+      - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
+      - backend/canisters/swapic_dex/api/can.did
+    expire_in: 1 day
+
+# The unit tests of the integration-test code (feature inttest): the test hooks keep their
+# caller guards and stay out of can.did. The workspace job of .canister_unit_test_coverage.yml
+# builds without the feature, so it never compiles them.
+swapic_dex inttest unit tests:
+  stage: test
+  extends: .rust template
+  variables:
+    KUBERNETES_MEMORY_REQUEST: "2Gi"
+    KUBERNETES_MEMORY_LIMIT: "5Gi"
+    KUBERNETES_CPU_REQUEST: "1"
+    KUBERNETES_CPU_LIMIT: "2"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: &swapic_dex_test_changes
+        - "Cargo.{lock,toml}"
+        - "rust-toolchain"
+        - "backend/libraries/**/*.{rs,toml,did}"
+        - "backend/external_canisters/**/*.{rs,toml,did}"
+        - "backend/canisters/swapic_dex/**/*.{rs,toml,did}"
+        - "scripts/ci-cd/.swapic_dex.yml"
+    - if: $CI_COMMIT_REF_NAME == "develop"
+      changes: *swapic_dex_test_changes
+  script:
+    - cargo test -p swapic_dex --features inttest --lib
+
+# The wasm a proposal installs. It is built only in the tag pipeline of a release tag; a tag
+# with -reinstall gets no build, so it can get no deploy.
+swapic_dex production build:
+  extends: .rust template
+  stage: build
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+  script:
+    - scripts/build-canister.sh --wasmonly swapic_dex
+    - scripts/generate-did.sh swapic_dex
+    - scripts/build-canister.sh --checksum swapic_dex
+    - ic-wasm backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm info
+    - scripts/check-swapic_dex-exports.sh backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
+    # The production deploy checks the wasm it proposes against this hash
+    - sha256sum backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz > backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
+  artifacts:
+    name: "${CI_PROJECT_NAME}-swapic_dex-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-wasm"
+    paths:
+      - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm
+      - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
+      - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
+      - backend/canisters/swapic_dex/api/can.did
+    expire_in: 6 months
+
+# Submits the SNS proposal that upgrades swapic_dex, by hand, after every earlier stage passed,
+# the integration tests included. It runs once: no retry.
+swapic_dex production deploy:
+  stage: deploy
+  interruptible: false
+  retry: 0
+  resource_group: production
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+      when: manual
+  variables:
+    TARGET_NETWORK: ic
+    PEM_FILE: "${PEM_FILE_PRODUCTION}"
+  # Only the production build's files. The integration-test build's wasm files have the same
+  # paths, and the hash check below would refuse them.
+  dependencies: ["swapic_dex production build"]
+  before_script:
+    # Fails closed before the key is loaded: no swapic_dex id on ic, no proposal.
+    - |
+      if [[ -z $(jq -r '.swapic_dex.ic // empty' canister_ids.json) ]]; then
+        echo "canister_ids.json has no swapic_dex id on ic: there is no DEX to upgrade yet."
+        exit 1
+      fi
+    - !reference [.import dfx identity, before_script]
+  script:
+    # Stop unless the wasm is the one the production build made and gated
+    - sha256sum -c backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
+    - . scripts/canister-deploy/deploy-swapic_dex.sh $TARGET_NETWORK
+  environment:
+    name: production/swapic_dex
+    deployment_tier: production
+    action: start
