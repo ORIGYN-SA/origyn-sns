@@ -6,6 +6,9 @@ default:
   interruptible: true
   before_script:
     - dfx --version
+  # Build and test jobs run again after a runner failure. Every job that sends
+  # an SNS proposal or publishes a release sets "retry: 0" instead (h25.1): a
+  # rerun after the proposal was sent would submit a second one.
   retry:
     max: 2
     when:
@@ -271,6 +274,9 @@ ogy dashboard preprod:
 ogy dashboard production:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): a rerun after the proposal was sent would
+  # submit a second one.
+  retry: 0
   resource_group: frontend production deployment
   variables:
     CANISTER_NAME: "ogy_dashboard"
@@ -322,6 +328,8 @@ ogy landing page staging:
 ogy landing page production:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): a production release runs again only by hand.
+  retry: 0
   resource_group: frontend production deployment
   variables:
     CANISTER_NAME: "origyn_landing_page"
