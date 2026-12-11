@@ -19,7 +19,8 @@ It fails closed:
   the production build, and the sha256 of the wasm and of the committed can.did, and stops at
   the first check that fails;
 - it stops when GitHub has a release or a draft of the tag already;
-- the tag must be on GitHub already, copied by the mirror, and on the same commit: the script
+- the tag must be on GitHub already, on the same commit. GitLab's mirror copies the tags to
+  ORIGYN-SA/origyn-sns (checked 2026-12-12), the repository GITHUB_REPO must name. The script
   makes no tag of its own; it looks again right before the publication and right after it;
 - the release is made as a draft and published only once its three files are uploaded; when
   the script fails before that, it deletes the draft. It never deletes a public release: when

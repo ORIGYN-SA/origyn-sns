@@ -125,11 +125,12 @@ publish_release() {
   shift 2
   [[ $(($# % 2)) -eq 0 ]] || fail "publish_release takes its files in pairs: the file, then its name"
 
-  # GitLab mirrors the repository to GitHub, tags included, as it does the other repositories.
-  # The mirror makes the tag on GitHub, never the release: nothing is written until GitHub has
-  # the tag, on this commit. So the release takes the mirror's tag and makes no lightweight tag
-  # of its own that would clash with the mirror's annotated one. target_commitish names the
-  # same commit; GitHub ignores it for a tag it has.
+  # GitLab's mirror copies the repository to ORIGYN-SA/origyn-sns on GitHub, tags included:
+  # every GitLab tag is there, on the same commit (checked 2026-12-12). GITHUB_REPO must name
+  # that repository. The mirror makes the tag on GitHub, never the release: nothing is written
+  # until GitHub has the tag, on this commit. So the release takes the mirror's tag and makes no
+  # lightweight tag of its own that would clash with the mirror's annotated one.
+  # target_commitish names the same commit; GitHub ignores it for a tag it has.
   find_tag
   [[ -n $TAG_AT ]] || fail "GitHub has no tag $CI_COMMIT_TAG yet: the mirror has not copied it." \
     "Nothing was written. Wait for the mirror, then run the job again."
