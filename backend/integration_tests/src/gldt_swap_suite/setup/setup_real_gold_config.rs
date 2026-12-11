@@ -3,6 +3,7 @@ use crate::gldt_swap_suite::setup::setup_gldt_swap::setup_gldt_swap_canister;
 use crate::origyn_nft_test_env::origyn_nft_test_env::OrigynNftTestEnv;
 use crate::origyn_nft_test_env::origyn_nft_test_env::OrigynNftTestEnvBuilder;
 use crate::utils::random_principal;
+use crate::wasms::GLDT_SWAP;
 use bity_ic_icrc3::config::ICRC3Config;
 use bity_ic_icrc3::config::ICRC3Properties;
 use bity_ic_types::BuildVersion;
@@ -167,6 +168,7 @@ impl RealDataTestEnvBuilder {
             self.controller,
             self.gldt_swap_canister_id,
             gldt_swap_init_args,
+            GLDT_SWAP.clone(),
         );
 
         RealDataTestEnv {

@@ -1,9 +1,14 @@
+use crate::bridge::inbound::{classify_mint, IcMinter, MintResult, Minter};
 use crate::guards::{balancer_running, reject_anonymous_caller, GuardNft};
-use crate::model::nft_batches::{nft_transfer_outcome, GroupedNftsByCanister, NftTransferOutcome};
+use crate::model::nft_batches::{
+    nft_transfer_outcome, FromError, GroupedNftsByCanister, NftTransferOutcome,
+};
+use crate::model::settlement::mint_call;
 use crate::state::{icrc3_commit_prepared_transaction, mutate_state, read_state, RuntimeState};
 use crate::utils::prepare_transactions;
 use bity_ic_canister_time::SECOND_IN_MS;
-use candid::{Nat, Principal};
+use candid::Principal;
+use futures::future::join_all;
 use gldt_swap_api_canister::swap_nft_for_tokens::SwapNftForTokensErrors;
 pub use gldt_swap_api_canister::swap_nft_for_tokens::{
     Args as SwapNftForTokensArgs, Response as SwapNftForTokensResponse,
@@ -14,13 +19,11 @@ use gldt_swap_common::nft::Nft;
 use gldt_swap_common::swap::{SwapIndex, SwapInfo, SwapStatus, SwapType};
 use ic_cdk::api::msg_caller;
 use ic_cdk::update;
-use icrc_ledger_canister_c2c_client::icrc1_transfer;
-use icrc_ledger_types::icrc1::account::Account;
-use icrc_ledger_types::icrc1::transfer::TransferArg;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use tracing::{error, info};
+use utils::env::Environment;
 
-#[update]
+#[update(guard = "crate::guards::small_arg")]
 async fn swap_nft_for_tokens(args: SwapNftForTokensArgs) -> SwapNftForTokensResponse {
     swap_nft_for_tokens_impl(args).await
 }
@@ -72,6 +75,9 @@ pub(crate) struct Issued {
     pub issued: Vec<SwapIndex>,
     /// The swaps whose GLDT was not issued, each with the reason; their NFT is given back.
     pub failed: Vec<(SwapIndex, String)>,
+    /// The swaps whose GLDT may have been issued: they stay `NftTransferredFrom`, and the
+    /// settlement finishes them.
+    pub unknown: Vec<SwapIndex>,
 }
 
 /// `swap_nft_for_tokens`: the GLDT is minted to the caller on ICP.
@@ -85,81 +91,62 @@ impl ForwardPayout for MintOnIcp {
         Ok(())
     }
 
+    /// One mint per swap, with the memo `GLDT-MT` and the swap index and a `created_at_time`
+    /// stored in the step that sends it ([`mint_call`]). A mint with no answer that settles it
+    /// leaves its swap `NftTransferredFrom`, and the settlement sends the same mint again: the
+    /// ledger mints at most once (audit finding A2).
     async fn issue(
         &mut self,
-        caller: Principal,
-        swaps: &HashMap<SwapIndex, SwapInfo>,
+        _caller: Principal,
+        _swaps: &HashMap<SwapIndex, SwapInfo>,
         moved: Vec<SwapIndex>,
     ) -> Result<Issued, Self::Error> {
-        // one mint per ledger, of the moved swaps' recorded values
-        let mut tokens_amount: BTreeMap<Principal, Nat> = BTreeMap::new();
-        for swap in moved.iter().filter_map(|id| swaps.get(id)) {
-            *tokens_amount
-                .entry(swap.tokens_amount.ledger_id)
-                .or_insert_with(|| Nat::from(0u8)) += Nat::from(swap.tokens_amount.division);
-        }
+        // every timestamp stored, then every call sent, with no return between them
+        let calls = mutate_state(|s| {
+            let now = s.env.now_nanos();
+            moved
+                .into_iter()
+                .map(|index| {
+                    let call = mint_call(&mut s.data.swap_system, &index, now);
+                    (index, call)
+                })
+                .collect::<Vec<_>>()
+        });
+        let replies = join_all(calls.iter().map(|(_, call)| async move {
+            match call {
+                Ok((ledger, args)) => Ok(IcMinter { ledger: *ledger }.transfer(args.clone()).await),
+                Err(e) => Err(e.clone()),
+            }
+        }))
+        .await;
 
-        let transfer_args: Vec<_> = tokens_amount
-            .iter()
-            .map(|(canister_id, amount)| {
-                (
-                    *canister_id,
-                    TransferArg {
-                        from_subaccount: None,
-                        to: Account {
-                            owner: caller,
-                            subaccount: None,
-                        },
-                        fee: None,
-                        created_at_time: None,
-                        memo: None,
-                        amount: amount.clone(),
-                    },
-                )
-            })
-            .collect();
-
-        let transfers_futures = transfer_args
-            .iter()
-            .map(|(token_canister_id, transfer_arg)| {
-                icrc1_transfer(*token_canister_id, transfer_arg)
-            })
-            .collect::<Vec<_>>();
-
-        let transfer_results = futures::future::join_all(transfers_futures).await;
-        let minted: HashMap<Principal, Result<(), String>> = transfer_args
-            .iter()
-            .zip(transfer_results)
-            .map(|((ledger_id, _transfer_arg), result)| {
-                let result = match result {
-                    Ok(Ok(_block_index)) => Ok(()),
-                    Ok(Err(transfer_err)) => {
-                        Err(format!("Token transfer failed: {:?}", transfer_err))
-                    }
-                    Err(call_err) => Err(format!("IC call failed: {:?}", call_err)),
-                };
-                (*ledger_id, result)
-            })
-            .collect();
-
-        // each moved swap by the mint of its own ledger
         let mut issued = Issued {
             issued: Vec::new(),
             failed: Vec::new(),
+            unknown: Vec::new(),
         };
-        for swap_id in moved {
-            let mint = swaps
-                .get(&swap_id)
-                .and_then(|swap| minted.get(&swap.tokens_amount.ledger_id));
-            match mint {
-                Some(Ok(())) => issued.issued.push(swap_id),
-                Some(Err(reason)) => {
-                    error!("Mint failed for swap {:?}: {}", swap_id, reason);
-                    issued.failed.push((swap_id, reason.clone()));
+        for ((index, _), reply) in calls.into_iter().zip(replies) {
+            let reply = match reply {
+                Ok(reply) => reply,
+                // nothing was sent
+                Err(e) => {
+                    error!(%index, error = %e, "mint not sent");
+                    issued.failed.push((index, e));
+                    continue;
                 }
-                None => issued
-                    .failed
-                    .push((swap_id, "No mint for this swap's ledger".to_string())),
+            };
+            match classify_mint(reply, false) {
+                MintResult::Ok(_) | MintResult::Duplicate(_) => issued.issued.push(index),
+                MintResult::Refused(e) => {
+                    error!(%index, error = ?e, "mint refused");
+                    issued
+                        .failed
+                        .push((index, format!("Token transfer failed: {e:?}")));
+                }
+                result @ (MintResult::NoAnswer | MintResult::TooOld) => {
+                    error!(%index, ?result, "the mint's outcome is not known; the settlement sends it again");
+                    issued.unknown.push(index);
+                }
             }
         }
         Ok(issued)
@@ -228,6 +215,21 @@ pub(crate) async fn forward_swap<P: ForwardPayout>(
             ))
         })?;
 
+    // An NFT another swap is on, or reserved for a failed swap that is not settled, is not
+    // free: the settlement of that swap decides what it owes by where the NFT is. This check
+    // and the guards below run with no await between them, so no other swap can take one of
+    // these NFTs after the check.
+    let in_use = read_state(|s| s.data.swap_system.nfts_in_use());
+    if let Some(nft) = args.iter().find(|nft| in_use.contains(nft)) {
+        return Err(
+            SwapNftForTokensErrors::GeneralError(GeneralError::AlreadyProcessing(format!(
+                "NFT {} of {} is held for another swap",
+                nft.id, nft.canister_id
+            )))
+            .into(),
+        );
+    }
+
     let _nft_guards: Vec<_> = args
         .iter()
         .map(|nft| {
@@ -257,28 +259,62 @@ pub(crate) async fn forward_swap<P: ForwardPayout>(
 
     let swap_ids: Vec<candid::Nat> = swaps.keys().cloned().collect();
 
-    let result =
-        transfer_issue_and_reimburse(caller, &batched_nfts, &swaps, &swap_ids, payout).await;
+    let mut dropped = Vec::new();
+    let result = transfer_issue_and_reimburse(
+        caller,
+        &batched_nfts,
+        &swaps,
+        &swap_ids,
+        payout,
+        &mut dropped,
+    )
+    .await;
     // however the steps ended, this call's swaps leave the active swaps
     mutate_state(|s| {
         s.data
             .swap_system
             .finalize_call_swaps(&swap_ids, &s.data.nft_guards)
     });
-    Ok((swap_ids, result?))
+    let receipt = result?;
+    Ok((
+        swap_ids
+            .into_iter()
+            .filter(|id| !dropped.contains(id))
+            .collect(),
+        receipt,
+    ))
+}
+
+/// Removes the swaps `ids`, whose NFT never moved: they leave no record, so a caller cannot
+/// grow the failed swaps for free with NFTs it did not approve (audit finding A17).
+fn drop_swaps(ids: &[SwapIndex]) {
+    mutate_state(|s| {
+        for id in ids {
+            s.data.swap_system.remove_swap(id);
+        }
+    });
 }
 
 /// Steps 2 to 4 of the forward swap, for the swaps [`forward_swap`] just created. It finalizes
-/// them however this returns.
+/// them however this returns. The swaps whose NFT the NFT canister refused to move are
+/// removed, and their ids added to `dropped`.
 async fn transfer_issue_and_reimburse<P: ForwardPayout>(
     caller: Principal,
     batched_nfts: &GroupedNftsByCanister,
     swaps: &HashMap<SwapIndex, SwapInfo>,
     swap_ids: &[SwapIndex],
     payout: &mut P,
+    dropped: &mut Vec<SwapIndex>,
 ) -> Result<P::Receipt, P::Error> {
-    let prepared_transactions =
-        prepare_transactions(swaps).map_err(SwapNftForTokensErrors::from)?;
+    let prepared_transactions = match prepare_transactions(swaps) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // nothing was sent and no NFT moved
+            drop_swaps(swap_ids);
+            dropped.extend_from_slice(swap_ids);
+            return Err(SwapNftForTokensErrors::from(e).into());
+        }
+    };
     ic_cdk::println!("prepared_transactions {:?}", prepared_transactions);
 
     // 2. Transfer NFTs
@@ -286,6 +322,7 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
 
     let mut successful_swap_ids = Vec::new();
     let mut failed_swaps: HashMap<SwapIndex, String> = HashMap::new();
+    let mut unknown = 0usize;
 
     // each swap by its own NFT's result
     for swap in swaps.values() {
@@ -293,8 +330,22 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
             NftTransferOutcome::Moved => {
                 successful_swap_ids.push(swap.index.clone());
             }
-            NftTransferOutcome::Failed(err) => {
-                failed_swaps.insert(swap.index.clone(), format!("Transfer error: {:?}", err));
+            // the NFT did not move: the swap leaves no record (audit finding A17)
+            NftTransferOutcome::Failed(FromError::Refused(err)) => {
+                info!(
+                    "swap {}: NFT {} of {} not moved: {err:?}",
+                    swap.index, swap.nft.id, swap.nft.canister_id
+                );
+                dropped.push(swap.index.clone());
+            }
+            // the NFT may have moved: the swap stays `Init`, which reserves the NFT, and the
+            // settlement asks the NFT canister who holds it (audit finding A2)
+            NftTransferOutcome::Failed(FromError::Unknown(reason)) => {
+                unknown += 1;
+                error!(
+                    "swap {}: whether NFT {} of {} moved is not known: {reason}",
+                    swap.index, swap.nft.id, swap.nft.canister_id
+                );
             }
             NftTransferOutcome::NoEntry => {
                 failed_swaps.insert(
@@ -305,6 +356,7 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
         }
     }
 
+    drop_swaps(dropped);
     mutate_state(|s| {
         let swap_system = &mut s.data.swap_system;
 
@@ -319,12 +371,15 @@ async fn transfer_issue_and_reimburse<P: ForwardPayout>(
     });
 
     if successful_swap_ids.is_empty() {
-        return Err(
-            SwapNftForTokensErrors::GeneralError(GeneralError::CallError(
-                "No NFT transfers succeeded; tokens are not transferred.".into(),
-            ))
-            .into(),
-        );
+        let msg = if unknown > 0 {
+            format!(
+                "Whether {unknown} NFT(s) moved is not known; no GLDT was sent. Those swaps are \
+                 settled later: an NFT that moved is given back."
+            )
+        } else {
+            "No NFT transfers succeeded; tokens are not transferred.".to_string()
+        };
+        return Err(SwapNftForTokensErrors::GeneralError(GeneralError::CallError(msg)).into());
     }
 
     // 3. Issue the GLDT

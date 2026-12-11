@@ -59,7 +59,8 @@ impl SwapConfigs {
             .iter()
             .any(|nft| !nft_canisters.contains(&nft.canister_id))
         {
-            error!("Invalid NFT canisters provided: {:?}", args);
+            // not the NFTs themselves: a caller chooses them, and the log keeps what it is given
+            error!(nfts = args.len(), "NFTs of an unknown canister");
 
             return Err(GeneralError::InvalidNftCanister(format!(
                 "You may not specify an unknown GLD NFT canister. \
@@ -108,6 +109,23 @@ impl SwapConfigs {
                 .or_insert_with(|| Nat::from(0u8)) += Nat::from(value.division);
         }
         Ok(totals)
+    }
+
+    /// The value of the smallest NFT the configs value on `ledger`, in its e8s; `None` when no
+    /// config issues on it. An NFT valued at 0 is left out: it issues nothing, and would make
+    /// the balancer's ceiling 0.
+    pub fn smallest_nft_value(&self, ledger: Principal) -> Option<u64> {
+        self.configs
+            .iter()
+            .flat_map(|cfg| match &cfg.fractionalization_config {
+                FractionalizationConfig::General(gen_cfg) => vec![gen_cfg],
+                FractionalizationConfig::Custom(custom_cfg) => {
+                    custom_cfg.per_token_config.values().collect()
+                }
+            })
+            .filter(|value| value.ledger_id == ledger && value.division > 0)
+            .map(|value| value.division)
+            .min()
     }
 
     pub fn get_token_ledger_for_nft(

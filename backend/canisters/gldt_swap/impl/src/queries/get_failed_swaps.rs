@@ -5,7 +5,7 @@ use ic_cdk::query;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn get_failed_swaps(_: GetFailedSwapsArgs) -> GetFailedSwapsResponse {
     read_state(|s| s.data.swap_system.get_failed_swaps())
 }

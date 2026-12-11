@@ -14,7 +14,8 @@ use crate::gldt_swap_suite::bridge::setup::{
 };
 use candid::{Nat, Principal};
 use gldt_swap_common::bridge::{
-    ChainStatus, EvmChain, InboundStatus, InboundTransfer, QueueSizes, SupplyReadingStatus,
+    ChainStatus, EvmChain, InboundStatus, InboundTransfer, QueueSizes, Severity,
+    SupplyReadingStatus,
 };
 use icrc_ledger_types::icrc1::account::Account;
 use pocket_ic::common::rest::{CanisterHttpRequest, CanisterHttpResponse};
@@ -68,9 +69,12 @@ fn first_tick_opens_chains() {
 
     start_all_chains(&mut env);
 
-    for (evm_chain, confirmations) in [(EvmChain::Ethereum, 12), (EvmChain::Base, 12)] {
+    // the first tick reads `bridgeInfo()` the margin below the head (Ethereum 2 blocks, Base 6),
+    // and starts the confirmations below that
+    for (evm_chain, margin) in [(EvmChain::Ethereum, 2), (EvmChain::Base, 6)] {
         let c = chain(&env, evm_chain);
-        let start = FIRST_HEAD - confirmations;
+        let read = FIRST_HEAD - margin;
+        let start = read - 12;
         assert_eq!(c.start_block, Some(start), "{evm_chain:?}");
         assert_eq!(c.last_scraped_block, start);
         assert_eq!(c.next_burn_id, 0);
@@ -78,7 +82,7 @@ fn first_tick_opens_chains() {
         assert_eq!(
             c.supply,
             Some(SupplyReadingStatus {
-                block: start,
+                block: read,
                 total_supply: Nat::from(0u64)
             })
         );
@@ -95,9 +99,9 @@ fn first_tick_opens_chains() {
     env.evm.advance(100);
     scrape_round(&env, |r| env.evm.answer(r));
     let c = chain(&env, EvmChain::Ethereum);
-    assert_eq!(c.last_scraped_block, FIRST_HEAD + 100 - 12);
+    assert_eq!(c.last_scraped_block, FIRST_HEAD + 100 - 2 - 12);
     assert_eq!(c.window, None);
-    assert_eq!(c.supply.unwrap().block, FIRST_HEAD + 100 - 12);
+    assert_eq!(c.supply.unwrap().block, FIRST_HEAD + 100 - 2);
 }
 
 #[test]
@@ -123,8 +127,7 @@ fn providers_disagree_nothing_saved_then_recovers() {
     assert!(after.last_error.is_some());
     assert_eq!(after.stopped, None);
 
-    // 2. they agree on bridgeInfo() but Ankr's logs miss a burn: the window opens and
-    //    nothing is saved
+    // 2. they agree on bridgeInfo() but Ankr's logs miss a burn: nothing is saved
     let mut missing = env.evm.clone();
     missing
         .token_mut(FAKE_BASE_TOKEN)
@@ -138,23 +141,21 @@ fn providers_disagree_nothing_saved_then_recovers() {
         }
     });
     let after = chain(&env, EvmChain::Base);
-    assert_eq!(after.window.as_ref().map(|w| w.end_burn_id), Some(3));
-    assert_eq!(after.next_burn_id, 0);
-    assert_eq!(after.last_scraped_block, before.last_scraped_block);
-    assert_eq!(after.supply, before.supply);
+    assert_eq!(cursor(&after), cursor(&before));
     assert_eq!(after.failed_ticks, 2);
 
-    // 3. they agree: the window's three burns are saved and it closes with its supply
+    // 3. they agree, and the chain has moved past the 12 blocks the two failures added to the
+    //    margin: the three burns are saved, with the supply at the block read
+    env.evm.advance(20);
     scrape_round(&env, |r| env.evm.answer(r));
     let after = chain(&env, EvmChain::Base);
-    let window_end = after.last_scraped_block;
-    assert_eq!(after.next_burn_id, 3);
+    assert_eq!(after.next_burn_id, 3, "{:?}", after.last_error);
     assert_eq!(after.window, None);
-    assert!(window_end > before.last_scraped_block);
+    assert!(after.last_scraped_block > before.last_scraped_block);
     assert_eq!(
         after.supply,
         Some(SupplyReadingStatus {
-            block: window_end,
+            block: after.last_scraped_block + 12,
             total_supply: Nat::from(6 * ONE)
         })
     );
@@ -187,14 +188,12 @@ fn dropped_log_is_caught_by_id_check() {
         }
     });
     let after = chain(&env, EvmChain::Ethereum);
-    assert_eq!(after.window.as_ref().map(|w| w.end_burn_id), Some(3));
-    assert_eq!(after.next_burn_id, 0);
-    assert_eq!(after.last_scraped_block, before.last_scraped_block);
+    assert_eq!(cursor(&after), cursor(&before));
     assert_eq!(after.failed_ticks, 1);
     let error = after.last_error.unwrap();
     assert!(error.contains("Missing(1)"), "{error}");
 
-    // every log comes back: the window is saved in id order and closes
+    // every log comes back: the burns are saved in id order
     scrape_round(&env, |r| env.evm.answer(r));
     let after = chain(&env, EvmChain::Ethereum);
     assert_eq!(after.next_burn_id, 3);
@@ -232,6 +231,248 @@ fn head_too_high_retries() {
         assert!(after.last_scraped_block > before.last_scraped_block);
         assert_eq!(after.failed_ticks, 0);
     }
+}
+
+/// Audit M.3: the head endpoint reports the confirmations too many blocks. The block a scrape
+/// reads, the margin below that head, does not exist on the providers: nothing moves and the
+/// margin grows. With the larger margin the block read exists, and a burn in the newest block,
+/// without its confirmations, waits. Once the chain has them, the burn is minted.
+#[test]
+fn a_head_inflated_by_the_confirmations_mints_nothing_until_they_exist() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    let balance_before = balance(&env, user);
+    let newest = env.evm.chain_head;
+    let before = chain(&env, EvmChain::Base);
+
+    let liar = MockEvm {
+        head: newest + 12,
+        ..env.evm.clone()
+    };
+    // Base reads 6 blocks below the head: block newest + 6 does not exist
+    scrape_round(&env, |r| liar.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(cursor(&after), cursor(&before));
+    assert_eq!(after.failed_ticks, 1);
+
+    // 12 blocks below the head: block `newest` exists, and its burn has no confirmations
+    scrape_round(&env, |r| liar.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(after.next_burn_id, 0);
+    assert_eq!(after.last_scraped_block, newest - 12);
+    assert_eq!(after.failed_ticks, 0, "{:?}", after.last_error);
+    assert!(get_bridge_transfer_in(
+        &env.pic,
+        user,
+        env.gldt_swap_canister_id,
+        &(EvmChain::Base, 0)
+    )
+    .is_none());
+    assert_eq!(balance(&env, user), balance_before);
+
+    // the chain moves past the burn's confirmations: it is saved and minted
+    env.evm.advance(30);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
+}
+
+/// Providers that run a call at a block they do not have in their newest block, instead of
+/// refusing it, with a head reported the confirmations too high. Multicall3 names the block the
+/// call ran in, which is not the block asked for: nothing is read on that answer, and a critical
+/// alert is raised. Once the burn has its confirmations, honest answers mint it.
+#[test]
+fn providers_answering_blocks_they_do_not_have_mint_nothing_and_alert() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    env.evm.advance(8);
+    let balance_before = balance(&env, user);
+    let before = chain(&env, EvmChain::Base);
+
+    let liar = MockEvm {
+        head: env.evm.chain_head + 12,
+        clamps_future_blocks: true,
+        ..env.evm.clone()
+    };
+    scrape_round(&env, |r| liar.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(cursor(&after), cursor(&before));
+    assert_eq!(after.failed_ticks, 1);
+    let error = after.last_error.unwrap_or_default();
+    assert!(error.contains("ran in block"), "{error}");
+    assert!(get_bridge_transfer_in(
+        &env.pic,
+        user,
+        env.gldt_swap_canister_id,
+        &(EvmChain::Base, 0)
+    )
+    .is_none());
+    assert_eq!(balance(&env, user), balance_before);
+    let alerts = || {
+        get_bridge_status(&env.pic, env.controller, env.gldt_swap_canister_id, &())
+            .alerts
+            .into_iter()
+            .filter(|a| {
+                a.severity == Severity::Critical && a.message.contains("a block they do not have")
+            })
+            .count()
+    };
+    // Ethereum, 2 blocks below the head, saw the same: one alert for each chain
+    assert_eq!(alerts(), 2);
+
+    env.evm.advance(20);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
+    assert_eq!(alerts(), 2);
+}
+
+/// However often the head is reported the confirmations too high, the cursor never passes the
+/// newest block with its confirmations. A burn that lands in the newest block, as a reorg
+/// would put it there, is then still found and minted.
+#[test]
+fn a_lying_head_never_moves_the_cursor_into_the_confirmations() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    let balance_before = balance(&env, user);
+
+    let liar = MockEvm {
+        head: env.evm.chain_head + 12,
+        ..env.evm.clone()
+    };
+    for _ in 0..4 {
+        scrape_round(&env, |r| liar.answer(r));
+        for evm_chain in [EvmChain::Ethereum, EvmChain::Base] {
+            let c = chain(&env, evm_chain);
+            assert!(c.last_scraped_block <= env.evm.chain_head - 12, "{c:?}");
+        }
+    }
+
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    env.evm.advance(30);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    let base = chain(&env, EvmChain::Base);
+    assert_eq!(base.failed_ticks, 0, "{:?}", base.last_error);
+}
+
+/// The head endpoint runs 20 blocks ahead of both providers, as a fast chain's nodes can. The
+/// first scrapes fail and the margin doubles until the block read exists; from then on every
+/// scrape succeeds, and a burn is minted.
+#[test]
+fn providers_behind_the_head_endpoint_still_mint() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    let balance_before = balance(&env, user);
+    let ahead = |evm: &MockEvm| MockEvm {
+        head: evm.chain_head + 20,
+        ..evm.clone()
+    };
+
+    // Base reads 6, 12 and 18 blocks below the head, then 30, which exists
+    let mut failed = vec![];
+    for _ in 0..4 {
+        env.evm.advance(10);
+        let evm = ahead(&env.evm);
+        scrape_round(&env, |r| evm.answer(r));
+        failed.push(chain(&env, EvmChain::Base).failed_ticks);
+    }
+    assert_eq!(failed, vec![1, 2, 3, 0]);
+
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    for _ in 0..3 {
+        env.evm.advance(20);
+        let evm = ahead(&env.evm);
+        scrape_round(&env, |r| evm.answer(r));
+        let base = chain(&env, EvmChain::Base);
+        assert_eq!(base.failed_ticks, 0, "{:?}", base.last_error);
+        assert!(base.last_scraped_block <= env.evm.chain_head - 12);
+    }
+    assert_eq!(chain(&env, EvmChain::Base).next_burn_id, 1);
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+}
+
+/// The providers' logs miss the burns of their newest 10 blocks, as a log index behind its node
+/// can. A burn the count shows but the logs miss saves nothing; the scrape fails and the margin
+/// grows, and once the logs have the burn it is minted.
+#[test]
+fn logs_behind_the_newest_blocks_mint_once_they_catch_up() {
+    let mut env = setup_bridge_env();
+    start_all_chains(&mut env);
+    ten_gldt_on_base(&mut env);
+    let user = env.user;
+    let balance_before = balance(&env, user);
+    env.evm.logs_lag_blocks = 10;
+    env.evm.burn(FAKE_BASE_TOKEN, user, 4 * ONE);
+    env.evm.token_mut(FAKE_BASE_TOKEN).total_supply -= 4 * ONE;
+    env.evm.advance(8);
+    let before = chain(&env, EvmChain::Base);
+
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let after = chain(&env, EvmChain::Base);
+    assert_eq!(cursor(&after), cursor(&before));
+    assert_eq!(after.failed_ticks, 1);
+    let error = after.last_error.unwrap_or_default();
+    assert!(error.contains("Missing(0)"), "{error}");
+    assert_eq!(balance(&env, user), balance_before);
+
+    env.evm.advance(20);
+    scrape_round(&env, |r| env.evm.answer(r));
+    process(&env);
+    let transfer = transfer_in(&env, EvmChain::Base, 0);
+    assert!(
+        matches!(transfer.status, InboundStatus::Minted { .. }),
+        "{:?}",
+        transfer.status
+    );
+    assert_eq!(balance(&env, user), balance_before + 4 * ONE);
+    assert_eq!(chain(&env, EvmChain::Base).failed_ticks, 0);
 }
 
 fn e8s(n: Nat) -> u128 {

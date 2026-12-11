@@ -5,7 +5,7 @@ use ic_cdk::query;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_swap_configs(_: GetSwapConfigsArgs) -> GetSwapConfigsResponse {
     read_state(|s| s.data.swap_configs.configs.clone())
 }

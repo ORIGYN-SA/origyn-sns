@@ -4,7 +4,7 @@ pub use gldt_swap_api_canister::icrc3_supported_block_types::{
 };
 use ic_cdk::query;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn icrc3_supported_block_types(
     _: GetSupportedBlockTypesArg,
 ) -> GetSupportedBlockTypesResponse {

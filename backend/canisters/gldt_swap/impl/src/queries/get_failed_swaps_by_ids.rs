@@ -5,7 +5,7 @@ use ic_cdk::query;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_failed_swaps_by_ids(args: GetFailedSwapsByIdsArgs) -> GetFailedSwapsByIdsResponse {
     read_state(|s| s.data.swap_system.get_failed_swap_by_ids(&args))
 }

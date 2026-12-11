@@ -13,7 +13,7 @@ use crate::client::gldt_swap::{
     get_bridge_transfer_out,
 };
 use crate::client::icrc1_icrc2_token::icrc1_balance_of;
-use crate::gldt_swap_suite::bridge::outcalls::serve_outcalls;
+use crate::gldt_swap_suite::bridge::outcalls::{serve_outcalls, MULTICALL3};
 use crate::gldt_swap_suite::bridge::setup::{
     anvil_chain_config, bridge_out, wait_for_signers, BridgeEnv, BridgeEnvBuilder,
 };
@@ -32,6 +32,9 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+
+/// The runtime code of Multicall3 on Ethereum and Base, from `cast code`.
+const MULTICALL3_RUNTIME: &str = include_str!("multicall3_runtime.hex");
 
 /// Anvil's public account 0, which deploys.
 const DEPLOYER: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
@@ -68,6 +71,14 @@ impl Anvil {
         let anvil = Anvil { child, port };
         for _ in 0..100 {
             if anvil.post(&json_rpc_body("eth_chainId", json!([]))).is_ok() {
+                // anvil has no Multicall3: put the runtime code of Ethereum's and Base's
+                // (code hash 0xd5c15df6...0891) at its address
+                anvil
+                    .post(&json_rpc_body(
+                        "anvil_setCode",
+                        json!([MULTICALL3, MULTICALL3_RUNTIME.trim()]),
+                    ))
+                    .expect("anvil_setCode");
                 return anvil;
             }
             std::thread::sleep(Duration::from_millis(100));

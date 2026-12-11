@@ -4,7 +4,7 @@ pub use gldt_swap_api_canister::icrc3_get_tip_certificate::{
 };
 use ic_cdk::query;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn icrc3_get_tip_certificate(_: GetTipCertificateArg) -> GetTipCertificateResponse {
     icrc3_get_tip_certificate_impl()
 }

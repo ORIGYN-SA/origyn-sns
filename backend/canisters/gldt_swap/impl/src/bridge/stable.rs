@@ -199,6 +199,8 @@ mod tests {
                 cursor_moved_at: Some(4),
                 stale_alerted: true,
                 skip_to_head: true,
+                lag_blocks: 24,
+                lag_raised_at: Some(6),
             },
         );
         state

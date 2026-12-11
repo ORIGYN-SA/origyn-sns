@@ -20,6 +20,7 @@ bity-ic-canister-time = { workspace = true }
 bity-ic-canister-tracing-macros = { workspace = true }
 http_request = { path = '../../../libraries/http_request' }
 ic-cdk = { workspace = true }
+ic0 = { workspace = true }
 ic-cdk-macros = { workspace = true }
 ic-stable-structures = { workspace = true }
 icrc-ledger-types = { workspace = true }

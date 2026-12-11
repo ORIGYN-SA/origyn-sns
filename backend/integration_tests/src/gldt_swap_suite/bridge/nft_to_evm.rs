@@ -19,7 +19,6 @@ use gldt_swap_common::bridge::{
     BridgeError, BridgePauseArgs, BridgeSnsAction, EvmChain, OutboundCounts, OutboundStatus,
 };
 use gldt_swap_common::nft::Nft;
-use gldt_swap_common::swap::SwapStatus;
 use icrc_ledger_types::icrc::generic_value::ICRC3Value;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc3::blocks::GetBlocksRequest;
@@ -315,8 +314,9 @@ fn swap_nft_for_evm_pays_for_the_nfts_that_moved() {
     );
     assert_eq!(owner(&env, &unapproved), Some(Account::from(env.user)));
 
-    // both swaps are finished: the approved one complete and logged, the other failed
-    assert_eq!(reply.swap_ids.len(), 2);
+    // the approved NFT's swap is complete and logged; the other NFT never moved, so its swap
+    // leaves no record (audit finding A17)
+    assert_eq!(reply.swap_ids.len(), 1);
     assert!(get_active_swap_ids_by_user(
         &env.pic,
         env.user,
@@ -330,22 +330,9 @@ fn swap_nft_for_evm_pays_for_the_nfts_that_moved() {
         env.gldt_swap_canister_id,
         &Some(env.user),
     );
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    let failed_swap = failed.values().next().unwrap();
-    assert_eq!(failed_swap.nft, unapproved);
-    assert!(
-        matches!(failed_swap.status, SwapStatus::NftTransferFromFailed(_)),
-        "{:?}",
-        failed_swap.status
-    );
-    let complete = reply
-        .swap_ids
-        .iter()
-        .find(|id| **id != failed_swap.index)
-        .unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(
-        logged_swap_status(&env, complete).as_deref(),
+        logged_swap_status(&env, &reply.swap_ids[0]).as_deref(),
         Some("Complete")
     );
-    assert_eq!(logged_swap_status(&env, &failed_swap.index), None);
 }

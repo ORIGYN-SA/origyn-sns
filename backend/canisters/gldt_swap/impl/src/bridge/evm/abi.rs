@@ -69,6 +69,23 @@ sol! {
         address executor;
     }
 
+    /// The Multicall3 function the scraper calls: `bridgeInfo()` and the number of the block it
+    /// ran in, in one answer. With `requireSuccess` false a failing inner call does not revert.
+    interface IMulticall3 {
+        struct InnerCall {
+            address target;
+            bytes callData;
+        }
+        struct InnerResult {
+            bool success;
+            bytes returnData;
+        }
+        function tryBlockAndAggregate(bool requireSuccess, InnerCall[] calls)
+            external
+            payable
+            returns (uint256 blockNumber, bytes32 blockHash, InnerResult[] returnData);
+    }
+
     /// The only endpoint functions `execute` lets a call reach.
     interface ILayerZeroEndpointV2 {
         function setConfig(address oapp, address lib, SetConfigParam[] params) external;
@@ -420,6 +437,70 @@ pub fn decode_bridge_info(ret: &[u8]) -> Result<BridgeInfo, String> {
         admin_signer: r.adminSigner.into_array(),
         icp_signer: r.icpSigner.into_array(),
     })
+}
+
+/// `bridgeInfo()` of `token` and the block it ran in, as one Multicall3 answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockAndInfo {
+    /// The number of the block the call ran in.
+    pub block: u64,
+    /// `bridgeInfo()`, or why it did not return one.
+    pub info: Result<BridgeInfo, InfoError>,
+}
+
+/// Why `bridgeInfo()` inside Multicall3 gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InfoError {
+    /// The call reverted.
+    Reverted,
+    /// It returned something that is not `bridgeInfo()`'s answer: no GLDT token at the address.
+    BadReturn(String),
+}
+
+impl std::fmt::Display for InfoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InfoError::Reverted => write!(f, "bridgeInfo() reverted"),
+            InfoError::BadReturn(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// The calldata of Multicall3's `tryBlockAndAggregate(false, [(token, bridgeInfo())])`.
+pub fn block_and_bridge_info_calldata(token: [u8; 20]) -> Vec<u8> {
+    IMulticall3::tryBlockAndAggregateCall {
+        requireSuccess: false,
+        calls: vec![IMulticall3::InnerCall {
+            target: Address::from(token),
+            callData: bridge_info_calldata().into(),
+        }],
+    }
+    .abi_encode()
+}
+
+/// The answer of [block_and_bridge_info_calldata]. An `Err` means the answer is not Multicall3's
+/// (no Multicall3 at its address); a bad inner `bridgeInfo()` is `Ok` with `info` an `Err`.
+pub fn decode_block_and_bridge_info(ret: &[u8]) -> Result<BlockAndInfo, String> {
+    let r = IMulticall3::tryBlockAndAggregateCall::abi_decode_returns_with_config(ret, strict())
+        .map_err(|e| format!("bad Multicall3 tryBlockAndAggregate() return: {e}"))?;
+    let block = u64::try_from(r.blockNumber).map_err(|_| {
+        format!(
+            "Multicall3 returned block number {} above u64",
+            r.blockNumber
+        )
+    })?;
+    let [inner] = r.returnData.as_slice() else {
+        return Err(format!(
+            "Multicall3 returned {} results for 1 call",
+            r.returnData.len()
+        ));
+    };
+    let info = if inner.success {
+        decode_bridge_info(&inner.returnData).map_err(InfoError::BadReturn)
+    } else {
+        Err(InfoError::Reverted)
+    };
+    Ok(BlockAndInfo { block, info })
 }
 
 /// A `BurnedToIcp` log from `token`. Rejects a removed log, a log from any other address,
@@ -905,6 +986,78 @@ mod tests {
             ENDPOINT
         )
         .is_ok());
+    }
+
+    /// The one-call calldata and answer, checked against `cast calldata` and `cast abi-encode`
+    /// for `tryBlockAndAggregate(bool,(address,bytes)[])` (selector `0x399542e9`).
+    #[test]
+    fn block_and_bridge_info_matches_cast() {
+        assert_eq!(
+            selector("tryBlockAndAggregate(bool,(address,bytes)[])"),
+            hex!("399542e9")
+        );
+        let calldata = hex!(
+            "399542e9"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000040"
+            "0000000000000000000000000000000000000000000000000000000000000001"
+            "0000000000000000000000000000000000000000000000000000000000000020"
+            "00000000000000000000000000000000000000000000000000000000000b1d6e"
+            "0000000000000000000000000000000000000000000000000000000000000040"
+            "0000000000000000000000000000000000000000000000000000000000000004"
+            "da95e65900000000000000000000000000000000000000000000000000000000"
+        );
+        assert_eq!(block_and_bridge_info_calldata(TOKEN), calldata.to_vec());
+
+        let admin = hex!("216c1e5f2b9eb767cec5c7d4dfa2d02b5a0aa143");
+        let claims = hex!("0a82d20142d067c8af32f48664bddfb65ecae507");
+        let answer = hex!(
+            "000000000000000000000000000000000000000000000000000000000195ca62"
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "0000000000000000000000000000000000000000000000000000000000000060"
+            "0000000000000000000000000000000000000000000000000000000000000001"
+            "0000000000000000000000000000000000000000000000000000000000000020"
+            "0000000000000000000000000000000000000000000000000000000000000001"
+            "0000000000000000000000000000000000000000000000000000000000000040"
+            "00000000000000000000000000000000000000000000000000000000000000a0"
+            "0000000000000000000000000000000000000000000000000000000000000007"
+            "00000000000000000000000000000000000000000000000000000000075bcd15"
+            "00000000000000000000000000000000000000000000000000000000000b1d6e"
+            "000000000000000000000000216c1e5f2b9eb767cec5c7d4dfa2d02b5a0aa143"
+            "0000000000000000000000000a82d20142d067c8af32f48664bddfb65ecae507"
+        );
+        assert_eq!(
+            decode_block_and_bridge_info(&answer).unwrap(),
+            BlockAndInfo {
+                block: 26_593_890,
+                info: Ok(BridgeInfo {
+                    next_burn_id: 7,
+                    total_supply: U256::from(123_456_789u64),
+                    owner: TOKEN,
+                    admin_signer: admin,
+                    icp_signer: claims,
+                }),
+            }
+        );
+
+        // the inner call failed: the block is still known, the info is not
+        let mut failed = answer.to_vec();
+        failed[5 * 32 + 31] = 0;
+        let got = decode_block_and_bridge_info(&failed).unwrap();
+        assert_eq!(got.block, 26_593_890);
+        assert_eq!(got.info, Err(InfoError::Reverted));
+
+        // no Multicall3 at the address: an empty answer is no Multicall3 answer
+        assert!(decode_block_and_bridge_info(&[]).is_err());
+        // a token that returns nothing (no contract there): the inner info does not decode
+        let mut empty_inner = answer[..8 * 32].to_vec();
+        empty_inner[7 * 32 + 31] = 0;
+        let got = decode_block_and_bridge_info(&empty_inner).unwrap();
+        assert!(matches!(got.info, Err(InfoError::BadReturn(_))));
+        // a block number above u64
+        let mut huge = answer.to_vec();
+        huge[0] = 1;
+        assert!(decode_block_and_bridge_info(&huge).is_err());
     }
 
     #[test]

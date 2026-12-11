@@ -1,6 +1,7 @@
 use ic_cdk::export_candid;
 pub mod bridge;
 mod guards;
+mod inspect_message;
 #[cfg(feature = "inttest")]
 mod inttest;
 mod jobs;

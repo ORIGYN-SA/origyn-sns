@@ -6,7 +6,7 @@ use utils::env::Environment;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn get_failed_swaps_by_user(args: GetFailedSwapsByUserArgs) -> GetFailedSwapsByUserResponse {
     let user_principal = args.unwrap_or(read_state(|s| s.env.caller()));
     read_state(|s| {

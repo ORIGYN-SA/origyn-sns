@@ -24,6 +24,8 @@ pub type Deployment = (u64, [u8; 20]);
 /// `get_bridge_status` shows this many recent alerts.
 pub const MAX_ALERTS: usize = 100;
 
+pub const DAY_NANOS: u64 = 24 * 60 * 60 * 1_000_000_000;
+
 /// One threshold ECDSA key of the canister.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct EvmSigner {
@@ -41,7 +43,9 @@ pub struct Window {
     pub total_supply: U256,
 }
 
-/// The chain's `totalSupply` at a block, saved with a window's last batch.
+/// What the chain holds that is not in the unminted total: its `totalSupply` at `block`, plus
+/// the burns not saved then, less the burns saved since. A scrape that reads every new burn id
+/// takes a new one.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SupplyReading {
     pub block: u64,
@@ -69,9 +73,14 @@ pub struct ChainState {
     pub cursor_moved_at: Option<u64>,
     /// A stale cursor alert was raised since the cursor last moved.
     pub stale_alerted: bool,
-    /// Set by an upgrade's `skip_to_head`: the next window opens at the confirmed head, past
-    /// `max_window_blocks`, if the token shows no burn since the cursor. Cleared by that tick.
+    /// Set by an upgrade's `skip_to_head` up to 2.1.2. A scrape with no new burn moves the
+    /// cursor to the confirmed head anyway now, so the flag is cleared and unused.
     pub skip_to_head: bool,
+    /// Blocks added to the scrape margin after calls that asked too close to the newest block
+    /// failed (`scraper::raise_lag`).
+    pub lag_blocks: u64,
+    /// When `lag_blocks` was last raised or halved.
+    pub lag_raised_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -154,6 +163,27 @@ impl BridgeState {
             .out_pending
             .checked_sub(e8s)
             .unwrap_or_else(|| panic!("out_pending underflow: {} - {e8s}", self.out_pending));
+    }
+
+    /// [Self::push_alert], unless an alert with the same message was pushed in the last
+    /// `period` nanoseconds: a check that runs again and finds the same thing does not push the
+    /// other alerts out. A repeat it holds back is still logged.
+    pub fn push_alert_unless_recent(
+        &mut self,
+        now: u64,
+        severity: Severity,
+        msg: String,
+        period: u64,
+    ) {
+        let recent = self
+            .alerts
+            .iter()
+            .any(|a| a.message == msg && now.saturating_sub(a.time) < period);
+        if recent {
+            warn!(alert = %msg, "bridge alert repeated, already raised in the period");
+        } else {
+            self.push_alert(now, severity, msg);
+        }
     }
 
     /// Records an alert, writes a log line and counts it. Never traps.
@@ -331,6 +361,23 @@ mod tests {
         state.sub_out_pending(70);
         assert_eq!(state.bridged_out, 300);
         assert_eq!(state.out_pending, 0);
+    }
+
+    #[test]
+    fn an_alert_pushed_in_the_period_is_not_pushed_again() {
+        let mut state = BridgeState::default();
+        let gone = || "the NFTs are gone".to_string();
+        state.push_alert_unless_recent(DAY_NANOS, Severity::Critical, gone(), DAY_NANOS);
+        state.push_alert(DAY_NANOS + 1, Severity::Warning, "something else".into());
+        state.push_alert_unless_recent(2 * DAY_NANOS - 1, Severity::Critical, gone(), DAY_NANOS);
+        assert_eq!(state.alerts.len(), 2);
+        assert_eq!(state.alerts_total, 2);
+
+        // a day later it is pushed again, still listed or not
+        state.push_alert_unless_recent(2 * DAY_NANOS, Severity::Critical, gone(), DAY_NANOS);
+        assert_eq!(state.alerts.len(), 3);
+        assert_eq!(state.alerts.back().unwrap().message, gone());
+        assert_eq!(state.alerts.back().unwrap().time, 2 * DAY_NANOS);
     }
 
     #[test]

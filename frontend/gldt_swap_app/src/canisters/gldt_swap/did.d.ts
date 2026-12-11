@@ -73,6 +73,13 @@ export interface BridgePauseArgs { 'inbound' : boolean, 'outbound' : boolean }
 export type BridgeSnsAction = { 'SignEvmAdmin' : Array<EvmAdminRequest> } |
   { 'Resolve' : Array<ResolveAction> } |
   {
+    /**
+     * SNS resolutions of failed swaps, each recording a fact a person checked on the ledger
+     * or the NFT canister.
+     */
+    'ResolveSwaps' : Array<ResolveSwap>
+  } |
+  {
     'SetIcpPaused' : { 'inbound' : [] | [boolean], 'outbound' : [] | [boolean] }
   };
 export interface BridgeStatus {
@@ -93,6 +100,11 @@ export interface BridgeStatus {
   'out_pending' : bigint,
   'bridged_out' : bigint,
   'outbound' : OutboundCounts,
+  /**
+   * The failed swaps not settled yet, and the supply balancer's known gaps: what still needs
+   * a person, whether or not its alert is still among `alerts`.
+   */
+  'settlement' : SettlementStatus,
 }
 export interface BridgeToEvmArgs {
   'chain' : EvmChain,
@@ -593,6 +605,48 @@ export interface QueueSizes {
   'queued' : bigint,
   'quarantined' : bigint,
 }
+export type RecoverSwapError = {
+    /**
+     * No failed swap has this index.
+     */
+    'NoSwapExists' : null
+  } |
+  {
+    /**
+     * Only the swap's user or an authorized principal may retry it.
+     */
+    'NotAllowed' : null
+  } |
+  {
+    /**
+     * Only an SNS resolution can settle the swap, for this reason.
+     */
+    'NeedsManualCheck' : string
+  } |
+  {
+    /**
+     * The swap is settled: nothing is owed.
+     */
+    'SwapIsNotStuck' : null
+  } |
+  {
+    /**
+     * The swap was tried less than 10 minutes ago; try again in this many milliseconds.
+     */
+    'TryAgainLater' : bigint
+  } |
+  {
+    /**
+     * The attempt did not settle the swap, for this reason. It is retried every hour.
+     */
+    'AttemptFailed' : string
+  } |
+  {
+    /**
+     * The swap is being settled right now.
+     */
+    'InProgress' : null
+  };
 export type ResolveAction = {
     'InboundReject' : {
       'token' : [] | [string],
@@ -629,6 +683,22 @@ export type ResolveAction = {
       'burn_id' : bigint,
     }
   };
+/**
+ * An SNS resolution of a failed swap: it moves the swap from `status` to `to`, as
+ * [`SwapInfo::sns_resolution`] allows.
+ */
+export interface ResolveSwap {
+  /**
+   * The status the swap moves to, with the reason text it records for a failure status.
+   */
+  'to' : SwapStatus,
+  /**
+   * The swap's status when the proposal was written. The action fails if the status is
+   * another one by then; the reason text of a failure status is not compared.
+   */
+  'status' : SwapStatus,
+  'index' : bigint,
+}
 export type Response = { 'Success' : null } |
   { 'InternalError' : string };
 export type Result = { 'Ok' : OutboundTransfer } |
@@ -639,14 +709,45 @@ export type Result_2 = { 'Ok' : Array<bigint> } |
   { 'Err' : GeneralError };
 export type Result_3 = { 'Ok' : ConsentInfo } |
   { 'Err' : Icrc21Error };
-export type Result_4 = { 'Ok' : SwapNftForEvmOk } |
+export type Result_4 = { 'Ok' : SwapInfo } |
+  { 'Err' : RecoverSwapError };
+export type Result_5 = { 'Ok' : SwapNftForEvmOk } |
   { 'Err' : SwapNftForEvmError };
-export type Result_5 = { 'Ok' : Array<bigint> } |
-  { 'Err' : SwapNftForTokensErrors };
 export type Result_6 = { 'Ok' : Array<bigint> } |
+  { 'Err' : SwapNftForTokensErrors };
+export type Result_7 = { 'Ok' : Array<bigint> } |
   { 'Err' : SwapTokensForNftErrors };
-export type Result_7 = { 'Ok' : string } |
+export type Result_8 = { 'Ok' : string } |
   { 'Err' : string };
+/**
+ * What `get_bridge_status` reports of the settlement of failed swaps and of the supply
+ * balancer.
+ */
+export interface SettlementStatus {
+  /**
+   * Failed swaps not settled yet: each reserves its NFT.
+   */
+  'unsettled' : bigint,
+  /**
+   * The oldest of them that only an SNS resolution (`ResolveSwaps`) can settle, with why
+   * and what to look for: at most 50.
+   */
+  'waiting_for_sns' : Array<SwapWaiting>,
+  /**
+   * How many wait for an SNS resolution in all.
+   */
+  'waiting_for_sns_total' : bigint,
+  /**
+   * The supply balancer's known gap on each ledger that has one: a shortfall it saw jump by
+   * an NFT's value and never mints.
+   */
+  'supply_gaps' : Array<SupplyGap>,
+  /**
+   * The oldest of them the hourly job stopped retrying, at most 50. `recover_stuck_swap`
+   * still retries them.
+   */
+  'job_stopped' : Array<bigint>,
+}
 export type Severity = { 'Info' : null } |
   { 'Critical' : null } |
   { 'Warning' : null };
@@ -668,6 +769,10 @@ export interface SignedEvmAdminAction {
   'chain_id' : bigint,
   'nonce' : bigint,
 }
+/**
+ * The supply balancer's known gap on a ledger, in its e8s.
+ */
+export interface SupplyGap { 'gap' : bigint, 'ledger' : Principal }
 /**
  * Both sides of the supply guard: minting holds while `evm_side > icp_side`.
  */
@@ -744,6 +849,10 @@ export type SwapTokensForNftErrors = { 'Limit' : string } |
   { 'SwapCreationError' : null };
 export type SwapType = { 'Forward' : null } |
   { 'Reverse' : null };
+/**
+ * A failed swap that waits for an SNS resolution.
+ */
+export interface SwapWaiting { 'index' : bigint, 'reason' : string }
 /**
  * The error return type for the
  * [ICRC-2 `transfer_from`](https://github.com/dfinity/ICRC-1/blob/main/standards/ICRC-2/README.md#icrc2_transfer_from)
@@ -912,6 +1021,13 @@ export interface _SERVICE {
     [null],
     Array<SupportedBlockType>
   >,
+  /**
+   * Tries now to settle a failed swap of the caller's that is not settled: a forward swap gets
+   * its NFT back, a reverse swap its GLDT, less the swap fee. The settlement job tries every
+   * such swap each hour; this is the same attempt, on demand. The swap's user or an authorized
+   * principal may call it, at most once every 10 minutes per swap.
+   */
+  'recover_stuck_swap' : ActorMethod<[bigint], Result_4>,
   'set_buyback_canister' : ActorMethod<[[] | [Account]], Response>,
   /**
    * Swaps the caller's gold NFTs for GLDT on Ethereum or Base in one call. The NFTs move to
@@ -919,15 +1035,15 @@ export interface _SERVICE {
    * signed claim voucher, which anyone may submit with `claimFromIcp` on the token. The caller
    * first approves gldt_swap for each NFT.
    */
-  'swap_nft_for_evm' : ActorMethod<[SwapNftForEvmArgs], Result_4>,
-  'swap_nft_for_tokens' : ActorMethod<[Array<Nft>], Result_5>,
-  'swap_tokens_for_nft' : ActorMethod<[Array<Nft>], Result_6>,
+  'swap_nft_for_evm' : ActorMethod<[SwapNftForEvmArgs], Result_5>,
+  'swap_nft_for_tokens' : ActorMethod<[Array<Nft>], Result_6>,
+  'swap_tokens_for_nft' : ActorMethod<[Array<Nft>], Result_7>,
   /**
    * The SNS validator of `bridge_sns_action`: the text voters read, or why the action
    * would fail. Open to every caller, so proposers can preview the text; it only reads state.
    * An update, not a query, so SNS governance can call it.
    */
-  'validate_bridge_sns_action' : ActorMethod<[BridgeSnsAction], Result_7>,
+  'validate_bridge_sns_action' : ActorMethod<[BridgeSnsAction], Result_8>,
 }
 export declare const idlFactory: IDL.InterfaceFactory;
 export declare const init: (args: { IDL: typeof IDL }) => IDL.Type[];

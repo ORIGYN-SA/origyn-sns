@@ -22,7 +22,7 @@ use utils::env::Environment;
 /// gldt_swap and back the GLDT: nothing is minted or burned on ICP. The reply carries the
 /// signed claim voucher, which anyone may submit with `claimFromIcp` on the token. The caller
 /// first approves gldt_swap for each NFT.
-#[update(guard = "reject_anonymous_caller")]
+#[update(guard = "crate::guards::small_arg", guard = "reject_anonymous_caller")]
 pub async fn swap_nft_for_evm(args: SwapNftForEvmArgs) -> SwapNftForEvmResponse {
     swap_nft_for_evm_impl(args).await
 }
@@ -69,6 +69,7 @@ impl ForwardPayout for EvmPayout {
         Ok(Issued {
             issued: moved,
             failed: Vec::new(),
+            unknown: Vec::new(),
         })
     }
 

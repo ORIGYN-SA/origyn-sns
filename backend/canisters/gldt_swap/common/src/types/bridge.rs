@@ -4,6 +4,7 @@
 //! canister keeps it as a 256-bit integer internally and converts losslessly.
 //! EVM addresses and hashes are `0x` hex text.
 
+use crate::swap::{ResolveSwap, SwapIndex};
 use candid::{CandidType, Nat, Principal};
 use ic_stable_structures::{storable::Bound, Storable};
 use icrc_ledger_types::icrc1::account::{Account, Subaccount};
@@ -55,7 +56,8 @@ pub struct ChainConfig {
     /// Exactly two distinct providers: both built-in for the chain id, or both `Custom`.
     pub providers: Vec<EvmProvider>,
     pub scrape_interval_secs: u64,
-    /// At most 500.
+    /// At most 500: the most blocks one `eth_getLogs` call spans. A scrape with new burns
+    /// further than this past the cursor reads them this far.
     pub max_window_blocks: u64,
     /// 1 to 50.
     pub log_batch_size: u32,
@@ -86,9 +88,8 @@ pub struct BridgeUpgrade {
     /// Replaces the whole config when present.
     pub config: Option<BridgeConfig>,
     pub chain_resets: Vec<ChainReset>,
-    /// Chains whose next scrape moves the cursor straight to the confirmed head, once, if the
-    /// token shows no burn since the cursor. With a burn in between, the chain scrapes on as
-    /// usual and keeps every burn.
+    /// Accepted for open chains and does nothing after 2.1.2: every scrape with no new burn
+    /// moves the cursor to the confirmed head.
     pub skip_to_head: Option<Vec<EvmChain>>,
 }
 
@@ -324,6 +325,9 @@ pub enum BridgeSnsAction {
         outbound: Option<bool>,
     },
     Resolve(Vec<ResolveAction>),
+    /// SNS resolutions of failed swaps, each recording a fact a person checked on the ledger
+    /// or the NFT canister.
+    ResolveSwaps(Vec<ResolveSwap>),
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -401,6 +405,7 @@ pub struct ChainStatus {
     pub start_block: Option<u64>,
     pub last_scraped_block: u64,
     pub next_burn_id: u64,
+    /// Always `None` after 2.1.2: burns are no longer read by windows.
     pub window: Option<WindowStatus>,
     pub supply: Option<SupplyReadingStatus>,
     pub failed_ticks: u32,
@@ -456,4 +461,40 @@ pub struct BridgeStatus {
     pub admin_signer: Option<String>,
     pub alerts: Vec<Alert>,
     pub alerts_total: u64,
+    /// The failed swaps not settled yet, and the supply balancer's known gaps: what still needs
+    /// a person, whether or not its alert is still among `alerts`.
+    pub settlement: SettlementStatus,
+}
+
+/// What `get_bridge_status` reports of the settlement of failed swaps and of the supply
+/// balancer.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SettlementStatus {
+    /// Failed swaps not settled yet: each reserves its NFT.
+    pub unsettled: u64,
+    /// The oldest of them that only an SNS resolution (`ResolveSwaps`) can settle, with why
+    /// and what to look for: at most 50.
+    pub waiting_for_sns: Vec<SwapWaiting>,
+    /// How many wait for an SNS resolution in all.
+    pub waiting_for_sns_total: u64,
+    /// The oldest of them the hourly job stopped retrying, at most 50. `recover_stuck_swap`
+    /// still retries them.
+    pub job_stopped: Vec<SwapIndex>,
+    /// The supply balancer's known gap on each ledger that has one: a shortfall it saw jump by
+    /// an NFT's value and never mints.
+    pub supply_gaps: Vec<SupplyGap>,
+}
+
+/// A failed swap that waits for an SNS resolution.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SwapWaiting {
+    pub index: SwapIndex,
+    pub reason: String,
+}
+
+/// The supply balancer's known gap on a ledger, in its e8s.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SupplyGap {
+    pub ledger: Principal,
+    pub gap: Nat,
 }

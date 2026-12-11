@@ -5,7 +5,7 @@ use ic_cdk::query;
 
 /// The saved burns of an EVM transaction, in burn id order. Lookup only: it never fetches.
 // full paths because `export_candid!` resolves argument types at the crate root
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_bridge_transfers_in_by_tx(
     chain: gldt_swap_common::bridge::EvmChain,
     tx_hash: String,

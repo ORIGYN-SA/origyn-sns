@@ -10,9 +10,9 @@ use std::cell::Cell;
 /// Which ledger call loses its answer.
 #[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerCall {
-    /// The next inbound `icrc1_transfer` mint.
+    /// The next `icrc1_transfer` mint: an inbound transfer's, a forward swap's or a refund.
     Mint,
-    /// The next outbound `icrc2_transfer_from` burn.
+    /// The next `icrc2_transfer_from` burn: an outbound transfer's or a reverse swap's.
     Burn,
 }
 

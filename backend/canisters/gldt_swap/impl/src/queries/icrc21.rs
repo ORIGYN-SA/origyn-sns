@@ -26,7 +26,7 @@ pub enum Icrc21Function {
     SwapNftForEvm,
 }
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn icrc21_canister_call_consent_message(args: Icrc21Args) -> Icrc21Response {
     if args.arg.len() > MAX_CONSENT_MESSAGE_ARG_SIZE_BYTES as usize {
         return Err(Icrc21Error::UnsupportedCanisterCall(ErrorInfo {

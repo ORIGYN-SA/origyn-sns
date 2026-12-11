@@ -479,6 +479,21 @@ pub async fn sign_new_transfer(record: OutboundTransfer) -> OutboundTransfer {
     transfer_out(id).unwrap_or(record)
 }
 
+/// Sends a burn, an `icrc2_transfer_from` to the minting account, once: an outbound transfer's
+/// or a reverse swap's. `None` when the call got no reply.
+pub async fn send_burn(ledger: Principal, args: TransferFromArgs) -> Option<TransferFromResponse> {
+    let reply = icrc2_transfer_from(ledger, args)
+        .await
+        .map_err(|e| warn!(error = ?e, "burn got no reply"))
+        .ok();
+    #[cfg(feature = "inttest")]
+    if crate::inttest::take_lost_reply(crate::inttest::LedgerCall::Burn) {
+        warn!(?reply, "burn answer dropped by the test hook");
+        return None;
+    }
+    reply
+}
+
 /// Sends the burn once and reads the answer.
 async fn burn(
     ledger: Principal,
@@ -486,21 +501,7 @@ async fn burn(
     minting_owner: Principal,
     retry: bool,
 ) -> BurnResult {
-    let reply = icrc2_transfer_from(ledger, burn_args(record, minting_owner))
-        .await
-        .map_err(|e| warn!(id = record.id, error = ?e, "outbound burn got no reply"))
-        .ok();
-    #[cfg(feature = "inttest")]
-    let reply = if crate::inttest::take_lost_reply(crate::inttest::LedgerCall::Burn) {
-        warn!(
-            id = record.id,
-            ?reply,
-            "outbound burn answer dropped by the test hook"
-        );
-        None
-    } else {
-        reply
-    };
+    let reply = send_burn(ledger, burn_args(record, minting_owner)).await;
     let result = classify_burn(reply, retry);
     info!(id = record.id, retry, ?result, "outbound burn answered");
     result

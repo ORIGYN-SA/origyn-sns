@@ -189,9 +189,30 @@ export const idlFactory = ({ IDL }) => {
       'burn_id' : IDL.Nat64,
     }),
   });
+  const SwapStatus = IDL.Variant({
+    'Burned' : IDL.Null,
+    'Failed' : IDL.Text,
+    'NftTransferredFrom' : IDL.Null,
+    'Init' : IDL.Null,
+    'NftTransferred' : IDL.Null,
+    'Complete' : IDL.Null,
+    'BurnFailed' : IDL.Text,
+    'ReimburseFailed' : IDL.Text,
+    'Minted' : IDL.Null,
+    'NftTransferFailed' : IDL.Text,
+    'NftTransferFromFailed' : IDL.Text,
+    'Reimbursed' : IDL.Null,
+    'MintFailed' : IDL.Text,
+  });
+  const ResolveSwap = IDL.Record({
+    'to' : SwapStatus,
+    'status' : SwapStatus,
+    'index' : IDL.Nat,
+  });
   const BridgeSnsAction = IDL.Variant({
     'SignEvmAdmin' : IDL.Vec(EvmAdminRequest),
     'Resolve' : IDL.Vec(ResolveAction),
+    'ResolveSwaps' : IDL.Vec(ResolveSwap),
     'SetIcpPaused' : IDL.Record({
       'inbound' : IDL.Opt(IDL.Bool),
       'outbound' : IDL.Opt(IDL.Bool),
@@ -253,21 +274,6 @@ export const idlFactory = ({ IDL }) => {
   });
   const Result = IDL.Variant({ 'Ok' : OutboundTransfer, 'Err' : BridgeError });
   const Nft = IDL.Record({ 'id' : IDL.Nat, 'canister_id' : IDL.Principal });
-  const SwapStatus = IDL.Variant({
-    'Burned' : IDL.Null,
-    'Failed' : IDL.Text,
-    'NftTransferredFrom' : IDL.Null,
-    'Init' : IDL.Null,
-    'NftTransferred' : IDL.Null,
-    'Complete' : IDL.Null,
-    'BurnFailed' : IDL.Text,
-    'ReimburseFailed' : IDL.Text,
-    'Minted' : IDL.Null,
-    'NftTransferFailed' : IDL.Text,
-    'NftTransferFromFailed' : IDL.Text,
-    'Reimbursed' : IDL.Null,
-    'MintFailed' : IDL.Text,
-  });
   const SwapType = IDL.Variant({ 'Forward' : IDL.Null, 'Reverse' : IDL.Null });
   const SwapInfo = IDL.Record({
     'nft' : Nft,
@@ -376,6 +382,15 @@ export const idlFactory = ({ IDL }) => {
     'burning' : IDL.Nat64,
     'burned' : IDL.Nat64,
   });
+  const SwapWaiting = IDL.Record({ 'index' : IDL.Nat, 'reason' : IDL.Text });
+  const SupplyGap = IDL.Record({ 'gap' : IDL.Nat, 'ledger' : IDL.Principal });
+  const SettlementStatus = IDL.Record({
+    'unsettled' : IDL.Nat64,
+    'waiting_for_sns' : IDL.Vec(SwapWaiting),
+    'waiting_for_sns_total' : IDL.Nat64,
+    'supply_gaps' : IDL.Vec(SupplyGap),
+    'job_stopped' : IDL.Vec(IDL.Nat),
+  });
   const BridgeStatus = IDL.Record({
     'claims_signer' : IDL.Opt(IDL.Text),
     'paused_out' : IDL.Bool,
@@ -391,6 +406,7 @@ export const idlFactory = ({ IDL }) => {
     'out_pending' : IDL.Nat,
     'bridged_out' : IDL.Nat,
     'outbound' : OutboundCounts,
+    'settlement' : SettlementStatus,
   });
   const InboundStatus = IDL.Variant({
     'Queued' : IDL.Null,
@@ -539,6 +555,16 @@ export const idlFactory = ({ IDL }) => {
     'certificate' : IDL.Vec(IDL.Nat8),
     'hash_tree' : IDL.Vec(IDL.Nat8),
   });
+  const RecoverSwapError = IDL.Variant({
+    'NoSwapExists' : IDL.Null,
+    'NotAllowed' : IDL.Null,
+    'NeedsManualCheck' : IDL.Text,
+    'SwapIsNotStuck' : IDL.Null,
+    'TryAgainLater' : IDL.Nat64,
+    'AttemptFailed' : IDL.Text,
+    'InProgress' : IDL.Null,
+  });
+  const Result_4 = IDL.Variant({ 'Ok' : SwapInfo, 'Err' : RecoverSwapError });
   const Response = IDL.Variant({
     'Success' : IDL.Null,
     'InternalError' : IDL.Text,
@@ -562,11 +588,11 @@ export const idlFactory = ({ IDL }) => {
     'Swap' : SwapNftForTokensErrors,
     'Bridge' : BridgeError,
   });
-  const Result_4 = IDL.Variant({
+  const Result_5 = IDL.Variant({
     'Ok' : SwapNftForEvmOk,
     'Err' : SwapNftForEvmError,
   });
-  const Result_5 = IDL.Variant({
+  const Result_6 = IDL.Variant({
     'Ok' : IDL.Vec(IDL.Nat),
     'Err' : SwapNftForTokensErrors,
   });
@@ -577,11 +603,11 @@ export const idlFactory = ({ IDL }) => {
     'NotOwnedBySwapCanister' : IDL.Null,
     'SwapCreationError' : IDL.Null,
   });
-  const Result_6 = IDL.Variant({
+  const Result_7 = IDL.Variant({
     'Ok' : IDL.Vec(IDL.Nat),
     'Err' : SwapTokensForNftErrors,
   });
-  const Result_7 = IDL.Variant({ 'Ok' : IDL.Text, 'Err' : IDL.Text });
+  const Result_8 = IDL.Variant({ 'Ok' : IDL.Text, 'Err' : IDL.Text });
   return IDL.Service({
     'bridge_pause' : IDL.Func([BridgePauseArgs], [], []),
     'bridge_sns_action' : IDL.Func([BridgeSnsAction], [], []),
@@ -707,11 +733,12 @@ export const idlFactory = ({ IDL }) => {
         [IDL.Vec(SupportedBlockType)],
         ['query'],
       ),
+    'recover_stuck_swap' : IDL.Func([IDL.Nat], [Result_4], []),
     'set_buyback_canister' : IDL.Func([IDL.Opt(Account)], [Response], []),
-    'swap_nft_for_evm' : IDL.Func([SwapNftForEvmArgs], [Result_4], []),
-    'swap_nft_for_tokens' : IDL.Func([IDL.Vec(Nft)], [Result_5], []),
-    'swap_tokens_for_nft' : IDL.Func([IDL.Vec(Nft)], [Result_6], []),
-    'validate_bridge_sns_action' : IDL.Func([BridgeSnsAction], [Result_7], []),
+    'swap_nft_for_evm' : IDL.Func([SwapNftForEvmArgs], [Result_5], []),
+    'swap_nft_for_tokens' : IDL.Func([IDL.Vec(Nft)], [Result_6], []),
+    'swap_tokens_for_nft' : IDL.Func([IDL.Vec(Nft)], [Result_7], []),
+    'validate_bridge_sns_action' : IDL.Func([BridgeSnsAction], [Result_8], []),
   });
 };
 export const init = ({ IDL }) => {

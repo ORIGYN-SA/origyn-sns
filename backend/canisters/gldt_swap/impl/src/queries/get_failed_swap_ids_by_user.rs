@@ -6,7 +6,7 @@ use utils::env::Environment;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 async fn get_failed_swap_ids_by_user(
     args: GetFailedSwapIndexsByUserArgs,
 ) -> GetFailedSwapIndexsByUserResponse {

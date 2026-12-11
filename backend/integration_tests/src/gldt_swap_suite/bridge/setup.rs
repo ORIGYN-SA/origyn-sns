@@ -29,9 +29,11 @@ use icrc_ledger_types::icrc3::transactions::{
     GetTransactionsRequest, GetTransactionsResponse, Transaction,
 };
 use origyn_nft_canister::{InitApprovalsArg, Permission, PermissionManager};
+use pocket_ic::common::rest::{CanisterHttpReject, CanisterHttpResponse};
 use pocket_ic::{ErrorCode, PocketIc, PocketIcBuilder, RejectResponse, Time};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
+use types::CanisterWasm;
 
 pub const GLDT_SWAP_CANISTER_ID: &str = "6f6ua-hqaaa-aaaar-qairq-cai";
 pub const GLDT_LEDGER_CANISTER_ID: &str = "6c7su-kiaaa-aaaar-qaira-cai";
@@ -170,6 +172,25 @@ pub fn upgrade_gldt_swap(
     bridge: Option<BridgeUpgrade>,
     authorized_principals: Option<Vec<Principal>>,
 ) -> Result<(), RejectResponse> {
+    upgrade_gldt_swap_to(
+        pic,
+        controller,
+        gldt_swap,
+        GLDT_SWAP.clone(),
+        bridge,
+        authorized_principals,
+    )
+}
+
+/// [upgrade_gldt_swap] with `wasm`, such as an older release.
+pub fn upgrade_gldt_swap_to(
+    pic: &PocketIc,
+    controller: Principal,
+    gldt_swap: Principal,
+    wasm: CanisterWasm,
+    bridge: Option<BridgeUpgrade>,
+    authorized_principals: Option<Vec<Principal>>,
+) -> Result<(), RejectResponse> {
     let args = encode_one(gldt_swap_api_canister::Args::Upgrade(UpgradeArgs {
         version: BuildVersion::min(),
         commit_hash: "bridge".to_string(),
@@ -180,7 +201,7 @@ pub fn upgrade_gldt_swap(
     // The subnet limits how many instructions install_code may spend on one canister in a
     // while, and gldt_swap's install and upgrade are heavy: rounds pay the debt off.
     for _ in 0..INSTALL_CODE_ATTEMPTS {
-        match pic.upgrade_canister(gldt_swap, GLDT_SWAP.clone(), args.clone(), Some(controller)) {
+        match pic.upgrade_canister(gldt_swap, wasm.clone(), args.clone(), Some(controller)) {
             Err(e) if e.error_code == ErrorCode::CanisterInstallCodeRateLimited => {
                 for _ in 0..ROUNDS_BETWEEN_ATTEMPTS {
                     pic.tick();
@@ -190,6 +211,30 @@ pub fn upgrade_gldt_swap(
         }
     }
     panic!("gldt_swap upgrade still rate limited after {INSTALL_CODE_ATTEMPTS} attempts");
+}
+
+/// Upgrades gldt_swap to `wasm` as an SNS upgrade proposal does: stopped, upgraded, then started
+/// again. A canister upgraded while its calls are in flight gets their replies in the new
+/// module, which runs them with the old module's callbacks and pointers into the old heap and
+/// corrupts its own heap. PocketIC answers no outcall by itself, so the outcalls still pending
+/// are rejected first, to let the stop finish.
+pub fn upgrade_gldt_swap_stopped(
+    pic: &PocketIc,
+    controller: Principal,
+    gldt_swap: Principal,
+    wasm: CanisterWasm,
+    bridge: Option<BridgeUpgrade>,
+) -> Result<(), RejectResponse> {
+    serve_outcalls(pic, |_| {
+        CanisterHttpResponse::CanisterHttpReject(CanisterHttpReject {
+            reject_code: 2,
+            message: "rejected before the upgrade".to_string(),
+        })
+    });
+    pic.stop_canister(gldt_swap, Some(controller))?;
+    let upgraded = upgrade_gldt_swap_to(pic, controller, gldt_swap, wasm, bridge, None);
+    pic.start_canister(gldt_swap, Some(controller))?;
+    upgraded
 }
 
 const INSTALL_CODE_ATTEMPTS: usize = 100;
@@ -407,6 +452,7 @@ pub struct BridgeEnvBuilder {
     starts_now: bool,
     user_nfts: Option<usize>,
     unapproved_nfts: usize,
+    gldt_swap_wasm: Option<CanisterWasm>,
 }
 
 impl Default for BridgeEnvBuilder {
@@ -417,6 +463,7 @@ impl Default for BridgeEnvBuilder {
             starts_now: false,
             user_nfts: None,
             unapproved_nfts: 0,
+            gldt_swap_wasm: None,
         }
     }
 }
@@ -464,6 +511,13 @@ impl BridgeEnvBuilder {
     /// gldt_swap.
     pub fn with_unapproved_nfts(mut self, count: usize) -> Self {
         self.unapproved_nfts = count;
+        self
+    }
+
+    /// Installs `wasm`, such as an older release, instead of the wasm under test.
+    /// [BridgeEnv::upgrade_gldt_swap] still upgrades to the wasm under test.
+    pub fn with_gldt_swap_wasm(mut self, wasm: CanisterWasm) -> Self {
+        self.gldt_swap_wasm = Some(wasm);
         self
     }
 
@@ -561,8 +615,13 @@ impl BridgeEnvBuilder {
                 upgrade
             }),
         });
-        let gldt_swap_canister_id =
-            setup_gldt_swap_canister(&pic, controller, gldt_swap_canister_id, init_args);
+        let gldt_swap_canister_id = setup_gldt_swap_canister(
+            &pic,
+            controller,
+            gldt_swap_canister_id,
+            init_args,
+            self.gldt_swap_wasm.unwrap_or_else(|| GLDT_SWAP.clone()),
+        );
 
         BridgeEnv {
             pic,

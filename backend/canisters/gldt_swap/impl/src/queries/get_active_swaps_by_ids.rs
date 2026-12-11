@@ -5,7 +5,7 @@ use ic_cdk::query;
 
 use crate::state::read_state;
 
-#[query]
+#[query(guard = "crate::guards::small_arg")]
 pub fn get_active_swaps_by_ids(args: GetActiveSwapsByIdsArgs) -> GetActiveSwapsByIdsResponse {
     read_state(|s| s.data.swap_system.get_active_swap_by_ids(&args))
 }
