@@ -16,13 +16,13 @@ use crate::journal::{
 };
 use crate::ops::{
     self, Commit, CreatePoolArgs, Destination, LiquidityAmounts, OpenPositionArgs, SwapArgs,
-    WithdrawStart, WithdrawStartFailure,
+    Unexpected, WithdrawStart, WithdrawStartFailure,
 };
 use crate::route::{self, PathKey, RouteRequest};
 use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Spoil, Tampered};
-use crate::store::{Overlay, Snapshot, Store, StoreMut};
+use crate::store::{Overlay, OverlayError, Snapshot, Store, StoreMut};
 use crate::types::{
-    BuildVersion, Config, FeeTier, IdCounters, Limits, PauseState, PauseSwitch, PoolState,
+    BuildVersion, Config, FeeTier, IdCounters, IdKind, Limits, PauseState, PauseSwitch, PoolState,
     TokenInfo, TokenPauseBy,
 };
 use candid::Principal;
@@ -1461,6 +1461,49 @@ fn settings_the_rules_refuse_diverge() {
         refused_last(&log.events),
         RerunFailure::Change(ActionError::Overlay(_))
     ));
+}
+
+/// A rule whose rows cannot be written is a refused divergence, as the canister's commit of
+/// them would fail: here a collection of protocol fees after a forged swap used every
+/// transfer id. The forged swap diverges in the counters alone.
+#[test]
+fn a_rule_whose_rows_cannot_be_written_is_refused() {
+    let mut log = engine_run();
+    govern(&mut log, &Change::SetProtocolFee { divisor: 4 });
+    record_swap(&mut log, 100_000);
+    record_collection(&mut log, None);
+    let mut events = log.events;
+    let collection = events.len() - 1;
+    let Some(counters) = events[collection].changes.counters else {
+        panic!("a collection takes a transfer id");
+    };
+    let exhausted = IdCounters {
+        next_transfer_id: TransferId(u64::MAX),
+        ..counters
+    };
+    // The swap records every transfer id as used; the collection then writes no record.
+    events[collection - 1].changes.counters = Some(exhausted);
+    events[collection].changes.counters = Some(exhausted);
+    events[collection].changes.transfers.clear();
+    let report = rerun_all(&events, &dex()).unwrap();
+    let last = last_event(&events);
+    let swap = Divergence {
+        event: EventId(last.0 - 1),
+        refused: None,
+        payload: None,
+        state: StateDiff {
+            counters: true,
+            ..StateDiff::default()
+        },
+    };
+    let exhausted = Unexpected::Overlay(OverlayError::IdsExhausted(IdKind::Transfer));
+    let refused = Divergence {
+        event: last,
+        refused: Some(RerunFailure::from(exhausted)),
+        payload: None,
+        state: StateDiff::default(),
+    };
+    assert_eq!(report.divergences, vec![swap, refused]);
 }
 
 /// Every transfer event but `DepositStarted` names a record the state before it holds.
