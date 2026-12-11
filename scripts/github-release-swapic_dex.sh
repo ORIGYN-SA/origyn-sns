@@ -35,6 +35,9 @@ WASM_GZ="$RELEASE_PATH/swapic_dex_canister.wasm.gz"
 SHA256_FILE="$WASM_GZ.sha256"
 CAN_DID="backend/canisters/swapic_dex/api/can.did"
 API="https://api.github.com"
+# The release list comes 100 releases a page. Past this many pages the script stops instead of
+# publishing with releases it did not check.
+MAX_RELEASE_PAGES=50
 
 fail() {
   echo "Error: $*" >&2
@@ -130,6 +133,19 @@ fi
 STATUS=$(github "$API/repos/$GITHUB_REPO/releases/tags/$CI_COMMIT_TAG")
 [[ $STATUS != 200 ]] || fail "GitHub has a release of $CI_COMMIT_TAG already"
 expect 404 "the release lookup"
+# The lookup by tag finds published releases only. The list has the drafts too: a draft of this
+# tag, left by an earlier run, also stops the script.
+for ((page = 1; ; page++)); do
+  [[ $page -le $MAX_RELEASE_PAGES ]] \
+    || fail "GitHub lists more than $MAX_RELEASE_PAGES pages of releases: they were not all checked"
+  STATUS=$(github "$API/repos/$GITHUB_REPO/releases?per_page=100&page=$page")
+  expect 200 "the release list"
+  COUNT=$(jq -r 'if type == "array" then length else "none" end' "$WORK/answer")
+  [[ $COUNT =~ ^[0-9]+$ ]] || fail "the release list is not a list: $(head -c 2000 "$WORK/answer")"
+  jq -e --arg tag "$CI_COMMIT_TAG" 'map(select(.tag_name == $tag)) | length == 0' "$WORK/answer" \
+    > /dev/null || fail "GitHub has a release or a draft of $CI_COMMIT_TAG already"
+  [[ $COUNT -eq 100 ]] || break
+done
 
 # A draft on the tagged commit: nothing is public until the release has its three files.
 jq -n --arg tag "$CI_COMMIT_TAG" --arg sha "$CI_COMMIT_SHA" --arg name "swapic_dex $VERSION" \
