@@ -286,7 +286,7 @@ fn snapshot_set_paused_shows_every_switch() {
         set_paused(old, &update),
         "Set the pause switches. swaps: running → paused; add_liquidity: unchanged (running); \
          remove_liquidity: unchanged (running); deposits: unchanged (paused); withdrawals: \
-         unchanged (running)."
+         running → running."
     );
     let all = PauseUpdate {
         add_liquidity: Some(true),
@@ -297,14 +297,15 @@ fn snapshot_set_paused_shows_every_switch() {
     assert_eq!(
         set_paused(old, &all),
         "Set the pause switches. swaps: unchanged (running); add_liquidity: running → paused; \
-         remove_liquidity: unchanged (running); deposits: paused → running; withdrawals: \
+         remove_liquidity: running → running; deposits: paused → running; withdrawals: \
          unchanged (running)."
     );
 }
 
-/// A switch set to the value it has reads "unchanged", never "running → running".
+/// A switch set to the value it has reads "running → running" or "paused → paused", never
+/// "unchanged": the executor writes it, whatever it is by then.
 #[test]
-fn a_switch_set_to_its_value_reads_unchanged() {
+fn a_switch_set_to_its_value_reads_old_to_new() {
     let old = PauseState {
         deposits: true,
         ..PauseState::default()
@@ -316,8 +317,8 @@ fn a_switch_set_to_its_value_reads_unchanged() {
     };
     assert_eq!(
         set_paused(old, &same),
-        "Set the pause switches. swaps: unchanged (running); add_liquidity: unchanged \
-         (running); remove_liquidity: unchanged (running); deposits: unchanged (paused); \
+        "Set the pause switches. swaps: running → running; add_liquidity: unchanged \
+         (running); remove_liquidity: unchanged (running); deposits: paused → paused; \
          withdrawals: unchanged (running)."
     );
 }

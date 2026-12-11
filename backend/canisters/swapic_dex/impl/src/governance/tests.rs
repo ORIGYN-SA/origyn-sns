@@ -1485,3 +1485,47 @@ fn switches_a_guardian_paused_during_the_vote_are_skipped_and_the_rest_runs() {
     assert!(read_state(|state| state.store.config().paused.swaps));
     assert_log_rebuilds();
 }
+
+/// A SetPaused text shows every switch the payload sets as old to new, even one that already
+/// has that value, and only a switch the payload leaves as unchanged: the executor writes
+/// every switch the payload sets. So a payload that forces withdrawals to running reads apart
+/// from one that leaves them, and after a guardian key pauses withdrawals during the vote the
+/// first sets them running again, as its text said, while the second keeps the pause.
+#[test]
+fn fix_set_paused_text_shows_every_forced_switch() {
+    let (governance, env, _) = setup();
+    let pause_deposits = |withdrawals| SafetyAction::SetPaused {
+        swaps: None,
+        add_liquidity: None,
+        remove_liquidity: None,
+        deposits: Some(true),
+        withdrawals,
+    };
+    let forced = vec![pause_deposits(Some(false))];
+    let left = vec![pause_deposits(None)];
+    let unchanged = "swaps: unchanged (running); add_liquidity: unchanged (running); \
+                     remove_liquidity: unchanged (running); deposits: running → paused";
+    assert_eq!(
+        run(governance.validate_safety(forced.clone())),
+        Ok(format!(
+            "1. Set the pause switches. {unchanged}; withdrawals: running → running."
+        ))
+    );
+    assert_eq!(
+        run(governance.validate_safety(left.clone())),
+        Ok(format!(
+            "1. Set the pause switches. {unchanged}; withdrawals: unchanged (running)."
+        ))
+    );
+
+    env.set_caller(GUARDIANS[0]);
+    let withdrawals = vec![WirePauseTarget::Switch(WirePauseSwitch::Withdrawals)];
+    assert!(governance.guardian_pause(withdrawals).is_ok());
+    env.set_caller(GOVERNANCE);
+    let paused = || read_state(|state| state.store.config().paused);
+    assert_eq!(run(governance.execute_safety(left)), Ok(()));
+    assert!(paused().deposits && paused().withdrawals);
+    assert_eq!(run(governance.execute_safety(forced)), Ok(()));
+    assert!(paused().deposits && !paused().withdrawals);
+    assert_log_rebuilds();
+}

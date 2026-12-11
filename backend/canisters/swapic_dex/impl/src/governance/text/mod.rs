@@ -244,21 +244,20 @@ fn running(paused: bool) -> &'static str {
     }
 }
 
-/// SetPaused: every switch, old state to new, or unchanged when the action leaves it or sets
-/// the value it has.
+/// SetPaused: every switch the action sets, old state to new even when the two are the same,
+/// and every other switch as unchanged. The executor writes each switch the action sets, so
+/// one that a guardian key or another proposal changes during the vote is set back:
+/// "withdrawals: running → running" says that withdrawals end up running.
 pub fn set_paused(old: PauseState, update: &PauseUpdate) -> String {
     let switches: Vec<String> = update
         .switches()
         .into_iter()
         .map(|(switch, value)| {
             let name = switch_name(switch);
-            let paused_now = old.is_paused(switch);
-            let before = running(paused_now);
+            let before = running(old.is_paused(switch));
             match value {
-                Some(paused) if paused != paused_now => {
-                    format!("{name}: {before} → {}", running(paused))
-                }
-                Some(_) | None => format!("{name}: unchanged ({before})"),
+                Some(paused) => format!("{name}: {before} → {}", running(paused)),
+                None => format!("{name}: unchanged ({before})"),
             }
         })
         .collect();
