@@ -7,8 +7,8 @@
 # - both builds below fail unless their wasm's interface is the committed api/can.did and the
 #   wasm exports exactly the functions of a release build (scripts/check-swapic_dex-exports.sh),
 #   so an integration-test wasm, which also exports the test hooks, never reaches a proposal;
-# - the GitHub release runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, after the
-#   integration tests passed, and publishes the tagged commit with the wasm's sha256 (h25.2);
+# - the GitHub release runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, by hand, after
+#   the integration tests passed, and publishes the tagged commit with the wasm's sha256 (h25.2);
 # - the production deploy never retries: a retry after quill sent the proposal would submit a
 #   second one;
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
@@ -115,9 +115,11 @@ swapic_dex production build:
 # names only the tag, so GitHub can make the tag at the head of its default branch (h25.2). This
 # job closes both gaps:
 # - it runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, never for a -reinstall tag or a
-#   branch, and starts on its own once the jobs it needs passed;
+#   branch, and only by hand, once the jobs it needs passed: a person decides when the release
+#   goes public, as with the shared job and the production deploy;
 # - it publishes the tagged commit (target_commitish is CI_COMMIT_SHA) with the production
-#   build's wasm, its sha256 and can.did, and the sha256 in the release notes;
+#   build's wasm, its sha256 and can.did, checked against the sha256 of the committed can.did,
+#   and the wasm's sha256 in the release notes;
 # - scripts/github-release-swapic_dex.sh fails closed before it calls GitHub, and a failed
 #   upload leaves no public release (see its help);
 # - it never retries, and a newer pipeline never cuts it off.
@@ -130,6 +132,7 @@ swapic_dex github release:
   resource_group: github_release
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+      when: manual
   needs:
     # The tag gate of .gitlab-ci.yml, which the production build waits for too
     - job: release tag is on master
