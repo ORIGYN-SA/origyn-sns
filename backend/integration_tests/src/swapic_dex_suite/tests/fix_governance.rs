@@ -1,14 +1,18 @@
 //! The governance fixes of the fix round, through real proposals under the SNS.
 
-use candid::{encode_one, Nat, Principal};
+use candid::{decode_one, encode_one, Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
+use icrc_ledger_types::icrc1::transfer::TransferArg;
+use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::{LedgerKind, SettingsAction};
 
+use crate::client::icrc1_icrc2_token::icrc1_transfer;
 use crate::swapic_dex_suite::setup::check_tool::with_custom_section;
 use crate::swapic_dex_suite::setup::fake_ledger::{self, FakeLedger};
 use crate::swapic_dex_suite::setup::governance::{
-    assert_executed, assert_failed, assert_refused, voter_text, FakeSpec, SETTINGS,
+    approve_token, assert_executed, assert_failed, assert_refused, voter_text, FakeSpec, SETTINGS,
 };
+use crate::swapic_dex_suite::setup::ledgers::{self, LedgerCode};
 use crate::swapic_dex_suite::setup::{with_installed_dex_and_two_neurons, DexEnv};
 use crate::utils::random_principal;
 
@@ -146,5 +150,72 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
             (token.ledger_module_hash, token.ledger_controllers),
             (Some(installed), controllers)
         );
+    });
+}
+
+/// CR12 on DFINITY's ledger with a fee of 0: once anyone sends the DEX's probe account one
+/// unit, the old ICRC-2 check, 0 tokens from that account, traps, which blocked the approval
+/// of every zero-fee token. The check asks 1 token now, which the ledger refuses for want of
+/// an allowance before it reads a balance, and the approval passes.
+#[test]
+fn fix_zero_fee_token_approval_cannot_be_blocked_on_a_dfinity_ledger() {
+    with_installed_dex_and_two_neurons(|env| {
+        env.register_functions();
+        let minter = random_principal();
+        let ledger = ledgers::install(&env.pic.borrow(), LedgerCode::Icrc, minter, 0);
+        let probe = Account {
+            owner: env.dex,
+            subaccount: Some([0xFF; 32]),
+        };
+        let unit = TransferArg {
+            from_subaccount: None,
+            to: probe,
+            fee: None,
+            created_at_time: None,
+            memo: None,
+            amount: Nat::from(1u8),
+        };
+        let sent = icrc1_transfer(&env.pic.borrow(), minter, ledger, &unit);
+        assert!(matches!(
+            sent,
+            crate::client::icrc1_icrc2_token::icrc1_transfer::Response::Ok(_)
+        ));
+        let check = |amount: u8| {
+            let arg = TransferFromArgs {
+                spender_subaccount: None,
+                from: probe,
+                to: Account {
+                    owner: env.dex,
+                    subaccount: None,
+                },
+                amount: Nat::from(amount),
+                fee: None,
+                memo: None,
+                created_at_time: None,
+            };
+            let reply = env.pic.borrow().update_call(
+                ledger,
+                env.dex,
+                "icrc2_transfer_from",
+                encode_one(arg).unwrap(),
+            );
+            reply.map(|bytes| decode_one::<Result<Nat, TransferFromError>>(&bytes).unwrap())
+        };
+        let old = check(0);
+        assert!(
+            old.is_err(),
+            "the check of 0 tokens no longer traps: {old:?}"
+        );
+        assert_eq!(
+            check(1),
+            Ok(Err(TransferFromError::InsufficientAllowance {
+                allowance: Nat::from(0u8)
+            }))
+        );
+
+        let approval = approve_token(ledger, "ICRC", 8, 0, LedgerKind::Dfinity);
+        assert_executed(&env.propose_settings(vec![approval]));
+        let [token] = env.tokens().try_into().unwrap();
+        assert_eq!((token.ledger, token.fee), (ledger, Nat::from(0u8)));
     });
 }

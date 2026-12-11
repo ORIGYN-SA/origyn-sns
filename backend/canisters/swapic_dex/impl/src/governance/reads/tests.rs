@@ -64,13 +64,13 @@ fn an_approval_reads_everything_it_checks_with_the_bounded_wait() {
     );
 }
 
-/// The ICRC-2 check moves nothing: 0 tokens from a DEX account that approved no spender, to
+/// The ICRC-2 check moves nothing: 1 token from a DEX account that approved no spender, to
 /// the DEX itself, with no fee, memo or time, so no ledger could ever take it as a transfer.
 #[test]
 fn the_icrc_2_check_moves_nothing() {
     let test = TestLedger::new();
     let probe = reader(&test).probe();
-    assert_eq!(probe.amount, Nat::from(0u8));
+    assert_eq!(probe.amount, Nat::from(1u8));
     assert_eq!(probe.from.owner, DEX);
     assert_eq!(probe.from.subaccount, Some(PROBE_SUBACCOUNT));
     assert_eq!(probe.to.owner, DEX);
@@ -408,5 +408,38 @@ fn a_ledger_message_shows_escaped_in_the_refusal() {
             "icrc1_fee: the canister failed the call (reject code 5): ",
             r"boom\\u\{a\}2\. Pause swaps\\u\{202e\} \*\*x\*\* \[y\]\(z\) \# h"
         )
+    );
+}
+
+/// CR12: DFINITY's ledger checks the allowance against the amount plus the fee before it
+/// reads a balance. With a fee of 0, a check of 0 tokens passed that test and trapped once
+/// anyone had sent the probe account a unit, which blocked the approval. The check asks 1
+/// token, so the allowance test refuses it whatever the fee, and a zero-fee token is approved.
+#[test]
+fn fix_zero_fee_token_approval_cannot_be_blocked() {
+    let test = TestLedger::new();
+    honest(&test, "ZERO", 8, 0);
+    assert_eq!(
+        block_on(reader(&test).facts(ledger(1))),
+        Ok(honest_facts("ZERO", 8, 0))
+    );
+    let probes: Vec<TransferFromArgs> = test
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::TransferFrom { arg, .. } => Some(arg),
+            _ => None,
+        })
+        .collect();
+    let [probe] = probes.as_slice() else {
+        panic!("one ICRC-2 check expected: {probes:?}");
+    };
+    assert_eq!(probe.amount, Nat::from(1u8));
+    assert_eq!(
+        probe.from,
+        IcrcAccount {
+            owner: DEX,
+            subaccount: Some(PROBE_SUBACCOUNT)
+        }
     );
 }

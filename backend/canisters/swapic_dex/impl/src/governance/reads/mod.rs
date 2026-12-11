@@ -4,8 +4,14 @@
 //! An approval reads the ledger's metadata, fee, minting account and standards, asks the
 //! management canister for its controllers and module hash, and makes one
 //! `icrc2_transfer_from` call that can move nothing: from an account of the DEX that never
-//! approved anyone, for 0 tokens. A ledger that lists ICRC-2 answers it with its own error; a
+//! approved anyone, for 1 token. A ledger that lists ICRC-2 answers it with its own error; a
 //! ledger that only claims ICRC-2 cannot answer it at all.
+//!
+//! The amount is 1, not 0: DFINITY's ledger checks the allowance against the amount plus the
+//! fee before it touches a balance. With a fee of 0 and an amount of 0 that check passes, and
+//! once anyone has sent the probe account a unit the call traps, so one unit would block the
+//! approval of every zero-fee token. With an amount of 1 the check always refuses: no spender
+//! was ever approved.
 
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
@@ -19,7 +25,7 @@ use super::text::escaped;
 use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::wire::u128_from_nat;
 
-/// The subaccount the `icrc2_transfer_from` of an approval takes 0 tokens from. The DEX
+/// The subaccount the `icrc2_transfer_from` of an approval asks 1 token from. The DEX
 /// approves no spender for any of its accounts, so no ledger can move anything from it.
 pub const PROBE_SUBACCOUNT: [u8; 32] = [0xFF; 32];
 
@@ -112,8 +118,8 @@ impl<L: LedgerClient> Reader<'_, L> {
         fee_value(value("icrc1_fee", outcome)?)
     }
 
-    /// The `icrc2_transfer_from` of an approval: 0 tokens from the DEX's probe subaccount to
-    /// its default account, which a real ICRC-2 ledger refuses.
+    /// The `icrc2_transfer_from` of an approval: 1 token from the DEX's probe subaccount to
+    /// its default account, which a real ICRC-2 ledger refuses for want of an allowance.
     pub fn probe(&self) -> TransferFromArgs {
         TransferFromArgs {
             spender_subaccount: None,
@@ -125,7 +131,7 @@ impl<L: LedgerClient> Reader<'_, L> {
                 owner: self.dex,
                 subaccount: None,
             },
-            amount: Nat::from(0u8),
+            amount: Nat::from(1u8),
             fee: None,
             memo: None,
             created_at_time: None,
