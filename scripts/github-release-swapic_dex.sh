@@ -34,6 +34,9 @@ RELEASE_PATH="backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release
 WASM_GZ="$RELEASE_PATH/swapic_dex_canister.wasm.gz"
 SHA256_FILE="$WASM_GZ.sha256"
 CAN_DID="backend/canisters/swapic_dex/api/can.did"
+# The sha256 of the committed can.did, which the production build writes right after it checked
+# that the wasm's interface is the committed one.
+CAN_DID_SHA256_FILE="$RELEASE_PATH/can.did.sha256"
 API="https://api.github.com"
 # The release list comes 100 releases a page. Past this many pages the script stops instead of
 # publishing with releases it did not check.
@@ -42,6 +45,18 @@ MAX_RELEASE_PAGES=50
 fail() {
   echo "Error: $*" >&2
   exit 1
+}
+
+# Fails unless the sha256 file $1 of the production build has one line, for the file $2, and $2
+# matches it. Sets CHECKED_SHA256 to the sha256 of $2.
+check_sha256() {
+  local expected named actual
+  [[ $(wc -l < "$1") -eq 1 ]] || fail "$1 does not have exactly one line"
+  read -r expected named < "$1"
+  [[ $expected =~ ^[0-9a-f]{64}$ && $named == "$2" ]] || fail "$1 is not the sha256 line of $2"
+  actual=$(sha256sum "$2" | cut -d ' ' -f 1)
+  [[ $actual == "$expected" ]] || fail "the sha256 of $2 is $actual, not $expected as $1 says"
+  CHECKED_SHA256=$actual
 }
 
 # The checks that need no call to GitHub. Nothing is sent before all of them passed.
@@ -55,17 +70,13 @@ fail() {
 VERSION=${BASH_REMATCH[1]}
 [[ ${CI_COMMIT_SHA:-} =~ ^[0-9a-f]{40}$ ]] \
   || fail "CI_COMMIT_SHA is not a full commit sha: '${CI_COMMIT_SHA:-}'"
-for file in "$WASM_GZ" "$SHA256_FILE" "$CAN_DID"; do
+for file in "$WASM_GZ" "$SHA256_FILE" "$CAN_DID" "$CAN_DID_SHA256_FILE"; do
   [[ -s $file ]] || fail "$file is missing or empty: it comes from the job swapic_dex production build"
 done
-# The production build's sha256 file has one line, for the wasm, and the wasm matches it.
-[[ $(wc -l < "$SHA256_FILE") -eq 1 ]] || fail "$SHA256_FILE does not have exactly one line"
-read -r EXPECTED_SHA256 NAMED_FILE < "$SHA256_FILE"
-[[ $EXPECTED_SHA256 =~ ^[0-9a-f]{64}$ && $NAMED_FILE == "$WASM_GZ" ]] \
-  || fail "$SHA256_FILE is not the sha256 line of $WASM_GZ"
-SHA256=$(sha256sum "$WASM_GZ" | cut -d ' ' -f 1)
-[[ $SHA256 == "$EXPECTED_SHA256" ]] \
-  || fail "the sha256 of $WASM_GZ is $SHA256, not $EXPECTED_SHA256 as the production build wrote"
+check_sha256 "$SHA256_FILE" "$WASM_GZ"
+SHA256=$CHECKED_SHA256
+# The can.did to publish is the one of the tagged commit.
+check_sha256 "$CAN_DID_SHA256_FILE" "$CAN_DID"
 
 NOTES=$(printf '%s\n' \
   "swapic_dex $VERSION, built from the commit $CI_COMMIT_SHA by the production build of its tag pipeline." \

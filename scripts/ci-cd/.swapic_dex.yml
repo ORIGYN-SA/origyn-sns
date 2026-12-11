@@ -93,6 +93,8 @@ swapic_dex production build:
     - scripts/build-canister.sh --wasmonly swapic_dex
     - scripts/generate-did.sh swapic_dex
     - diff -u "$COMMITTED_DID" backend/canisters/swapic_dex/api/can.did
+    # The sha256 of the committed can.did: the GitHub release publishes can.did only if it matches
+    - printf '%s  backend/canisters/swapic_dex/api/can.did\n' "$(sha256sum < "$COMMITTED_DID" | cut -d ' ' -f 1)" > backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/can.did.sha256
     - scripts/build-canister.sh --checksum swapic_dex
     - ic-wasm backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm info
     - scripts/check-swapic_dex-exports.sh backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
@@ -104,6 +106,7 @@ swapic_dex production build:
       - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm
       - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
       - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
+      - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/can.did.sha256
       - backend/canisters/swapic_dex/api/can.did
     expire_in: 6 months
 
