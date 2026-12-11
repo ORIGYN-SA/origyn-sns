@@ -244,10 +244,7 @@ fn hardening_30_a_token_is_approved_only_if_its_ledger_reports_what_the_proposal
             &refused,
             "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call",
         );
-        assert_refused(
-            &refused,
-            r"ICRC\-2 features are not enabled on the ledger\.",
-        );
+        assert_refused(&refused, "ICRC-2 features are not enabled on the ledger.");
         assert_eq!(env.config().token_count, 0);
 
         // A proposal that states exactly what the ledger reports passes, and voters read the

@@ -4,12 +4,16 @@
 //! only names of the form ICRC-n, so neither can pass for the DEX's own words.
 //!
 //! SNS governance puts these texts into a markdown document, which the NNS dapp renders. So
-//! every free text a ledger or a proposal supplied (symbols, standard names, a ledger's reject
-//! messages) is escaped for markdown too, as the consent texts escape their values: it can
-//! add no line, turn no text around, and start no heading, link, emphasis or HTML, and it is
-//! cut short, so a hostile ledger cannot fill the proposal. Principals, accounts, hashes and
-//! numbers show as they are: their text forms use only letters, digits, `-` and `.`, which
-//! mean nothing to markdown there, and voters copy them to check them.
+//! every free text a ledger or a proposal supplied (symbols, standard names) is escaped for
+//! markdown too, as the consent texts escape their values: it can add no line, turn no text
+//! around, and start no heading, link, emphasis or HTML, and it is cut short, so a hostile
+//! ledger cannot fill the proposal. Principals, accounts, hashes and numbers show as they are:
+//! their text forms use only letters, digits, `-` and `.`, which mean nothing to markdown
+//! there, and voters copy them to check them.
+//!
+//! A refusal (the validator's error to the proposer, the executor's failure reason) is plain
+//! text, read as written: its free texts, a ledger's reject messages among them, get `plain`,
+//! the same escape of hidden characters and the same cut, without the markdown escape.
 
 use candid::Principal;
 use swapic_dex_core::governance::{
@@ -100,16 +104,27 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `text`, which a ledger or a proposal supplied, as voters and the SNS read it. Each
-/// character is first escaped as in Rust source: a hidden one (`is_hidden`) as its code point,
-/// a backslash or a double quote with a backslash, so a newline reads `\u{a}`, a right-to-left
-/// override `\u{202e}` and a quote `\"`. Then every ASCII punctuation character of the result
-/// gets a backslash, as the consent texts' `escape` gives it, so markdown shows it as written.
-/// Rendered as markdown, the text reads exactly as the Rust escape. Last, the text is cut to
-/// at most `max` bytes, between two characters and never inside an escape. So it can add no
-/// line, turn nothing around, end no quote, start no markdown, and grow no longer than `max`,
-/// however much escaping adds.
+/// `text`, which a ledger or a proposal supplied, as a refusal shows it, in plain text. Each
+/// character is escaped as in Rust source: a hidden one (`is_hidden`) as its code point, a
+/// backslash or a double quote with a backslash, so a newline reads `\u{a}`, a right-to-left
+/// override `\u{202e}` and a quote `\"`. Then the text is cut to at most `max` bytes, between
+/// two characters and never inside an escape. So it can add no line, turn nothing around, end
+/// no quote, and grow no longer than `max`, however much escaping adds.
+pub fn plain(text: &str, max: usize) -> String {
+    cut_escaped(text, max, str::to_owned)
+}
+
+/// `text`, which a ledger or a proposal supplied, as voters read it in a proposal: `plain`, and
+/// every ASCII punctuation character of the Rust escape also gets a backslash, as the consent
+/// texts' `escape` gives it, so markdown shows it as written. Rendered as markdown, the text
+/// reads exactly as `plain` shows it. The cut comes last, so it can start no markdown either.
 pub fn escaped(text: &str, max: usize) -> String {
+    cut_escaped(text, max, escape)
+}
+
+/// Each character of `text` escaped as in Rust source, then by `markdown`, cut to `max` bytes
+/// between two escaped characters.
+fn cut_escaped(text: &str, max: usize, markdown: impl Fn(&str) -> String) -> String {
     let mut shown = String::new();
     let mut rust = String::new();
     for character in text.chars() {
@@ -122,7 +137,7 @@ pub fn escaped(text: &str, max: usize) -> String {
             hidden if is_hidden(hidden) => rust.extend(hidden.escape_unicode()),
             visible => rust.push(visible),
         }
-        let piece = escape(&rust);
+        let piece = markdown(&rust);
         if shown.len().saturating_add(piece.len()) > max {
             break;
         }
@@ -140,6 +155,11 @@ const MAX_SHOWN_SYMBOL_BYTES: usize = 4 * MAX_SYMBOL_BYTES;
 /// ends: a symbol such as `OK. Kind: DFINITY ledger code` cannot pass for the DEX's own words.
 pub fn shown_symbol(symbol: &str) -> String {
     format!("\"{}\"", escaped(symbol, MAX_SHOWN_SYMBOL_BYTES))
+}
+
+/// A token symbol as a refusal shows it: `plain`, in double quotes.
+pub fn plain_symbol(symbol: &str) -> String {
+    format!("\"{}\"", plain(symbol, MAX_SHOWN_SYMBOL_BYTES))
 }
 
 /// Whether `name` has the form of an ICRC standard's name: "ICRC-" and one to five digits.

@@ -525,7 +525,7 @@ fn an_unpause_whose_fee_read_fails_leaves_the_token_paused() {
         run(governance.execute_safety(vec![pause_token(1, false)])),
         Err(
             "action 1 of 1 (SetTokenPaused): icrc1_fee: no reply before the wait ended \
-             (reject code 6): Call deadline has expired\\."
+             (reject code 6): Call deadline has expired."
                 .to_owned()
         )
     );
@@ -1654,18 +1654,19 @@ fn fix_voter_texts_escape_markdown_in_collect_protocol_fees() {
     }
 }
 
-/// Refusals show a ledger's symbol and its reject messages escaped too: the SNS puts a
-/// refused validation's text in front of the proposer, and a failed execution's text in the
-/// proposal.
+/// Refusals are plain text: the SNS shows a refused validation's text to the proposer and a
+/// failed execution's text as the proposal's failure reason, both as written. So a ledger's
+/// symbol and its reject messages show there with their hidden characters escaped, and
+/// without the markdown escape of voter texts, which would show as stray backslashes.
 #[test]
-fn fix_voter_texts_escape_markdown_in_refusals() {
+fn fix_refusals_show_ledger_texts_plain() {
     let (governance, _, test) = setup();
     honest(&test, HOSTILE, 8, 10);
     let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
     assert_eq!(
         refusal,
         Err(format!(
-            "action 1 of 1 (ApproveToken): the ledger's symbol is {HOSTILE_SHOWN}, not \"TKN\""
+            "action 1 of 1 (ApproveToken): the ledger's symbol is \"{HOSTILE}\", not \"TKN\""
         ))
     );
     honest(&test, "TKN", 8, 10);
@@ -1673,7 +1674,7 @@ fn fix_voter_texts_escape_markdown_in_refusals() {
     assert_eq!(
         refusal,
         Err(format!(
-            "action 1 of 1 (ApproveToken): the ledger's symbol is \"TKN\", not {HOSTILE_SHOWN}"
+            "action 1 of 1 (ApproveToken): the ledger's symbol is \"TKN\", not \"{HOSTILE}\""
         ))
     );
 
@@ -1685,10 +1686,10 @@ fn fix_voter_texts_escape_markdown_in_refusals() {
     let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
     assert_eq!(
         refusal,
-        Err(
-            r"action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call (reject code 5): \*\*x\*\* \[y\]\(z\) \# h"
-                .to_owned()
-        )
+        Err(format!(
+            "action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call \
+             (reject code 5): {HOSTILE}"
+        ))
     );
 }
 

@@ -21,7 +21,7 @@ use swapic_dex_core::governance::LedgerFacts;
 use swapic_dex_core::journal::ErrorText;
 use swapic_dex_core::types::Account;
 
-use super::text::escaped;
+use super::text::plain;
 use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::wire::u128_from_nat;
 
@@ -49,8 +49,8 @@ pub enum NoReply {
 /// Why a ledger read gave no value the DEX can use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The call got no reply of its type; `message` is what the IC or the ledger said, so a
-    /// refusal shows it escaped.
+    /// The call got no reply of its type; `message` is what the IC or the ledger said, which a
+    /// refusal shows `plain`.
     NoAnswer {
         method: &'static str,
         why: NoReply,
@@ -234,8 +234,8 @@ impl NoReply {
 }
 
 impl ReadError {
-    /// The refusal as voters and the SNS read it. The message the IC or the ledger gave shows
-    /// escaped, and cut to `ErrorText::MAX_BYTES`.
+    /// The refusal as the proposer and the SNS read it, in plain text. The message the IC or
+    /// the ledger gave shows `plain`, cut to `ErrorText::MAX_BYTES`.
     pub fn text(&self) -> String {
         match self {
             Self::NoAnswer {
@@ -245,7 +245,7 @@ impl ReadError {
             } => format!(
                 "{method}: {}: {}",
                 why.text(),
-                escaped(message.as_str(), ErrorText::MAX_BYTES)
+                plain(message.as_str(), ErrorText::MAX_BYTES)
             ),
             Self::MissingMetadata { key } => format!("icrc1_metadata has no {key}"),
             Self::BadMetadata { key } => {

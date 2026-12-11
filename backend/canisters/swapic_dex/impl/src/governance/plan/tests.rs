@@ -961,7 +961,7 @@ fn every_rule_reads_as_text() {
                 expected: "X".to_owned(),
                 found: "X\n2. Pause swaps\u{202E}".to_owned(),
             },
-            r#"the ledger's symbol is "X\\u\{a\}2\. Pause swaps\\u\{202e\}", not "X""#,
+            r#"the ledger's symbol is "X\u{a}2. Pause swaps\u{202e}", not "X""#,
         ),
         (
             ActionError::DecimalsMismatch {

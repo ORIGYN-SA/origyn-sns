@@ -435,6 +435,22 @@ fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
     assert_eq!(all("**x** [y](z) # h"), r"\*\*x\*\* \[y\]\(z\) \# h");
 }
 
+/// A refusal's text is plain: the same Rust escape of hidden characters, backslashes and
+/// quotes, and the same cut after it, but no markdown escape, so it reads as written.
+#[test]
+fn a_plain_text_escapes_hidden_characters_but_not_markdown() {
+    let all = |text| plain(text, usize::MAX);
+    assert_eq!(all("X\n2. Pause swaps"), r"X\u{a}2. Pause swaps");
+    assert_eq!(all("ck\u{202E}CDSU"), r"ck\u{202e}CDSU");
+    assert_eq!(all(r"a\u{a}b"), r"a\\u{a}b");
+    assert_eq!(all(r#"say "hi""#), r#"say \"hi\""#);
+    assert_eq!(all("**x** [y](z) # h"), "**x** [y](z) # h");
+    assert_eq!(plain("a\n", 5), "a");
+    assert_eq!(plain("a\n", 6), r"a\u{a}");
+    assert_eq!(plain(r"a\b", 2), "a");
+    assert_eq!(plain_symbol("X\n**"), r#""X\u{a}**""#);
+}
+
 /// Escaping comes first and the cut after it, between two pieces: an escape or a doubled
 /// backslash shows whole or not at all.
 #[test]

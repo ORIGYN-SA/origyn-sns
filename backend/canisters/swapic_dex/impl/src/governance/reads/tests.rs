@@ -377,7 +377,7 @@ fn a_long_reason_is_cut_short() {
 
 /// A reject message of 256 control characters grows when it is escaped. It is escaped first
 /// and cut after, so the refusal shows at most 256 bytes of it, and none cut inside an escape:
-/// each control character takes eight bytes, `\\u\{1\}`.
+/// each control character takes five bytes, `\u{1}`.
 #[test]
 fn a_ledger_message_of_control_characters_stays_within_its_cap_after_escaping() {
     let error = ReadError::NoAnswer {
@@ -390,13 +390,14 @@ fn a_ledger_message_of_control_characters_stays_within_its_cap_after_escaping() 
         .strip_prefix("icrc1_fee: the reply does not decode: ")
         .unwrap();
     assert!(shown.len() <= ErrorText::MAX_BYTES, "{}", shown.len());
-    assert_eq!(shown, r"\\u\{1\}".repeat(32));
+    assert_eq!(shown, r"\u{1}".repeat(51));
 }
 
-/// A ledger's reject message shows escaped in the refusal the SNS shows, so it can add no line
-/// and start no markdown; the DEX's own words before it stay as they are.
+/// A ledger's reject message shows in the refusal as plain text, as the proposer and the SNS
+/// read it: its hidden characters escaped, so it can add no line and turn nothing around, and
+/// no markdown escape, which plain text would show as stray backslashes.
 #[test]
-fn a_ledger_message_shows_escaped_in_the_refusal() {
+fn a_ledger_message_shows_plain_in_the_refusal() {
     let error = ReadError::NoAnswer {
         method: "icrc1_fee",
         why: NoReply::CalleeFailed { reject_code: 5 },
@@ -406,7 +407,7 @@ fn a_ledger_message_shows_escaped_in_the_refusal() {
         error.text(),
         concat!(
             "icrc1_fee: the canister failed the call (reject code 5): ",
-            r"boom\\u\{a\}2\. Pause swaps\\u\{202e\} \*\*x\*\* \[y\]\(z\) \# h"
+            r"boom\u{a}2. Pause swaps\u{202e} **x** [y](z) # h"
         )
     );
 }

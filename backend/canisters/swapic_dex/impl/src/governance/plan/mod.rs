@@ -796,8 +796,8 @@ fn rule_text(error: &ActionError) -> String {
         ),
         ActionError::SymbolMismatch { expected, found } => format!(
             "the ledger's symbol is {}, not {}",
-            text::shown_symbol(found),
-            text::shown_symbol(expected)
+            text::plain_symbol(found),
+            text::plain_symbol(expected)
         ),
         ActionError::DecimalsMismatch { expected, found } => {
             format!("the ledger has {found} decimals, not {expected}")
