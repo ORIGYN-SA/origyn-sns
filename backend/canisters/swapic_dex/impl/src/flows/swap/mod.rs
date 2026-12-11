@@ -16,14 +16,16 @@ use swapic_dex_core::events::{DepositReceipt, EventKind, Source, Swapped};
 use swapic_dex_core::journal::Purpose;
 use swapic_dex_core::ops::{self, Commit, Destination};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{EventId, TokenId};
+use swapic_dex_core::types::EventId;
 
 use super::checks::{check_swap, provisional_receipt, CheckedSwap, Refusal};
 use super::deliveries::{self, Slot};
 use super::{
     admit, deposit_requests, give_back, next_commit, operation_failed, unsaved_failure, GivenBack,
 };
-use crate::custody::{Custody, DepositOutcome, LandedDeposit, Unsaved, LOST_NOT_SAVED_MESSAGE};
+use crate::custody::{
+    Custody, DepositOutcome, LandedDeposit, Opening, Reservation, Unsaved, LOST_NOT_SAVED_MESSAGE,
+};
 use crate::env::Env;
 use crate::guards::reject_anonymous;
 use crate::ledger::LedgerClient;
@@ -48,8 +50,12 @@ where
         .map_err(|error| SwapError::Rejected(error.into()))?;
     if dry.checked.args.source == Source::DexBalance {
         // Nothing was awaited since the build, so it commits as it is.
-        return finish(custody, dry, None).await;
+        return finish(custody, dry, None, None).await;
     }
+    // A wallet output opens its withdrawal only in finish's commit, after the deposit's await:
+    // its room is held from admission, so calls admitted meanwhile count it.
+    let output = matches!(dry.checked.args.to, Destination::Wallet(_))
+        .then(|| custody.reserve_withdrawal(dry.checked.route.token_out()));
     let landed = deposit(custody, &dry.checked).await?;
     let block = DepositBlock {
         token: dry.checked.ledger_in,
@@ -57,8 +63,11 @@ where
     };
     let paid = Paid { landed, block };
     match build_now(Paying::Landed(paid.landed.receipt())) {
-        Ok(built) => finish(custody, built, Some(paid)).await,
-        Err(failure) => Err(refund(custody, failure, paid).await),
+        Ok(built) => finish(custody, built, Some(paid), output).await,
+        Err(failure) => {
+            drop(output);
+            Err(refund(custody, failure, paid).await)
+        }
     }
 }
 
@@ -135,13 +144,20 @@ fn build(
     })
 }
 
-/// The tokens whose ledgers the swap reaches: the input for a wallet source (its deposit,
-/// and an exact output's unused input), the output for a wallet destination.
-fn reached(checked: &CheckedSwap) -> Vec<(TokenId, Principal)> {
+/// The transfers the swap opens: the deposit of the input for a wallet source (an exact
+/// output's unused input goes back in the commit that closes that deposit), and the
+/// withdrawal of the output for a wallet destination.
+fn reached(checked: &CheckedSwap) -> Vec<Opening> {
     let wallet_source = checked.args.source == Source::Wallet;
     let wallet_destination = matches!(checked.args.to, Destination::Wallet(_));
-    let input = wallet_source.then_some((checked.route.token_in(), checked.ledger_in));
-    let output = wallet_destination.then_some((checked.route.token_out(), checked.ledger_out));
+    let input = wallet_source.then_some(Opening::Deposit {
+        token: checked.route.token_in(),
+        ledger: checked.ledger_in,
+    });
+    let output = wallet_destination.then_some(Opening::Withdrawal {
+        token: checked.route.token_out(),
+        ledger: checked.ledger_out,
+    });
     input.into_iter().chain(output).collect()
 }
 
@@ -187,8 +203,14 @@ fn deposit_reply(
 }
 
 /// Commits a built swap with the landed deposit's credit, then sends its withdrawals and
-/// replies. A commit that saved nothing gives the deposit back.
-async fn finish<E, L>(custody: &Custody<E, L>, built: Built, paid: Option<Paid>) -> SwapResponse
+/// replies. A commit that saved nothing gives the deposit back. `output` is the room held for
+/// a wallet output since admission: the commit's withdrawal record takes its place.
+async fn finish<E, L>(
+    custody: &Custody<E, L>,
+    built: Built,
+    paid: Option<Paid>,
+    output: Option<Reservation>,
+) -> SwapResponse
 where
     E: Env + Clone + 'static,
     L: LedgerClient + Clone + 'static,
@@ -199,7 +221,11 @@ where
     };
     let (amount_in, amount_out) = (built.swapped.amount_in, built.swapped.amount_out);
     let kind = EventKind::Swapped(Box::new(built.swapped));
-    let event = match custody.commit_operation(kind, built.changes, landed) {
+    let committed = custody.commit_operation(kind, built.changes, landed);
+    // Committed, the output's withdrawal counts in place of its reservation; not committed,
+    // it never opens.
+    drop(output);
+    let event = match committed {
         Ok(event) => event,
         Err(unsaved) => {
             let Unsaved { error, mut landed } = *unsaved;

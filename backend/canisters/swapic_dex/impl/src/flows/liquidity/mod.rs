@@ -36,7 +36,7 @@ use super::{
     admit, deposit_blocks, deposit_requests, give_back, next_commit, operation_failed,
     unsaved_failure, GivenBack,
 };
-use crate::custody::{Custody, DepositOutcome, LandedDeposit, Unsaved};
+use crate::custody::{Custody, DepositOutcome, LandedDeposit, Opening, Unsaved};
 use crate::env::Env;
 use crate::guards::reject_anonymous;
 use crate::ledger::LedgerClient;
@@ -303,9 +303,10 @@ fn wallet(checked: &CheckedLiquidity) -> [(TokenId, u128); 2] {
     ]
 }
 
-/// The tokens whose ledgers an add reaches: a wallet source deposits its desired amounts and
-/// gets the unused parts back; a DEX balance source reaches no ledger.
-fn reached(checked: &CheckedLiquidity) -> Vec<(TokenId, Principal)> {
+/// The transfers an add opens: a wallet source deposits its desired amounts, and the unused
+/// parts go back in the commit that closes those deposits, so they need no room of their own;
+/// a DEX balance source reaches no ledger.
+fn reached(checked: &CheckedLiquidity) -> Vec<Opening> {
     if checked.add.source() == Source::DexBalance {
         return Vec::new();
     }
@@ -314,7 +315,7 @@ fn reached(checked: &CheckedLiquidity) -> Vec<(TokenId, Principal)> {
     [(token0, desired0), (token1, desired1)]
         .into_iter()
         .filter(|(_, amount)| *amount > 0)
-        .map(|(token, _)| token)
+        .map(|((token, ledger), _)| Opening::Deposit { token, ledger })
         .collect()
 }
 

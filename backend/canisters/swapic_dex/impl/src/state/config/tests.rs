@@ -1,12 +1,15 @@
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::transfer::TransferError;
+use icrc_ledger_types::icrc2::allowance::Allowance;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::swap::SwapError;
 use swapic_dex_core::types::{Fee, FeeTier, Limits, TickSpacing};
 
 use super::*;
 use crate::flows::swap;
-use crate::flows::testkit::{exact_input, executed_at, market, refusal, run, to_wallet, wallet};
+use crate::flows::testkit::{
+    exact_input, executed_at, market, refusal, run, to_wallet, wallet, DEPTH,
+};
 use crate::ledger::LedgerOutcome;
 use crate::testing::{user, LedgerCall};
 
@@ -151,6 +154,7 @@ fn methods(calls: &[LedgerCall]) -> Vec<&'static str> {
             LedgerCall::Transfer { .. } => "icrc1_transfer",
             LedgerCall::TransferFrom { .. } => "icrc2_transfer_from",
             LedgerCall::Fee { .. } => "icrc1_fee",
+            LedgerCall::Allowance { .. } => "icrc2_allowance",
             _ => "another method",
         })
         .collect()
@@ -160,7 +164,8 @@ fn methods(calls: &[LedgerCall]) -> Vec<&'static str> {
 /// wallet: the deposit, the same deposit again after TooOld, the withdrawal of the output,
 /// the rebuilt withdrawal again after TooOld, and the fee read after BadFee. Each call waits
 /// for the answer before it. A second TooOld ends each of them, so no chain is longer: 5
-/// calls of at most 50 s each leave 50 s of the 300 s stop window.
+/// calls of at most 50 s each leave 50 s of the 300 s stop window. On a ledger of another
+/// kind the allowance read comes first and takes the resend's place (see the next test).
 #[test]
 fn fix_longest_ledger_call_chain_fits_the_stop_window() {
     let market = market();
@@ -308,5 +313,77 @@ fn a_commit_hash_over_64_bytes_is_refused_with_its_length() {
     assert_eq!(
         check_commit_hash(&"x".repeat(400_000)),
         Err(CommitHashTooLong { bytes: 400_000 })
+    );
+}
+
+/// On a ledger of another kind the deposit reads the payer's allowance first, and a refused
+/// time refuses the deposit instead of sending it again: the read takes the resend's place.
+/// The longest chain stays 5 calls: the allowance read, the deposit, the withdrawal of the
+/// output, the rebuilt withdrawal after TooOld, and the fee read after BadFee.
+#[test]
+fn fix_longest_ledger_call_chain_fits_the_stop_window_on_other_ledgers() {
+    let market = market();
+    let icrc = &market.icrc;
+    let info = swapic_dex_core::types::TokenInfo {
+        ledger_kind: swapic_dex_core::types::LedgerKind::Other,
+        ..crate::testing::token_info(crate::testing::ledger(6))
+    };
+    crate::flows::testkit::approve_info(&market.env, info);
+    crate::flows::testkit::create_pool(&market.custody, 2, 6);
+    crate::flows::testkit::provide(&market.custody, &market.env, (2, 6), DEPTH);
+    let args = exact_input(&[6, 2], 1_000, 0, wallet(), to_wallet());
+    let enough = || {
+        LedgerOutcome::Ok(Allowance {
+            allowance: Nat::from(1_010u16),
+            expires_at: None,
+        })
+    };
+    icrc.reply_allowance(enough());
+    icrc.reply_transfer_from(executed_at(7));
+    icrc.reply_transfer(refusal(TransferError::TooOld));
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(20u8)));
+    assert!(run(swap(&market.custody, &args)).is_ok());
+    let chain = methods(&icrc.calls());
+    assert_eq!(
+        chain,
+        [
+            "icrc2_allowance",
+            "icrc2_transfer_from",
+            "icrc1_transfer",
+            "icrc1_transfer",
+            "icrc1_fee"
+        ]
+    );
+    let longest = u32::try_from(chain.len()).unwrap();
+    assert_eq!(longest, 5);
+    assert!(longest * timeout_range().max + STOP_MARGIN_SECONDS <= STOP_WINDOW_SECONDS);
+    // A refused time ends the deposit after the read, with the ledger's own error.
+    icrc.reply_allowance(enough());
+    icrc.reply_transfer_from(refusal(TransferFromError::TooOld));
+    assert_eq!(
+        run(swap(&market.custody, &args)),
+        Err(SwapError::DepositFailed(TransferFromError::TooOld))
+    );
+    icrc.reply_allowance(enough());
+    icrc.reply_transfer_from(refusal(TransferFromError::CreatedInFuture {
+        ledger_time: 1,
+    }));
+    assert_eq!(
+        run(swap(&market.custody, &args)),
+        Err(SwapError::DepositFailed(
+            TransferFromError::CreatedInFuture { ledger_time: 1 }
+        ))
+    );
+    assert_eq!(
+        methods(&icrc.calls()[5..]),
+        [
+            "icrc2_allowance",
+            "icrc2_transfer_from",
+            "icrc2_allowance",
+            "icrc2_transfer_from"
+        ]
     );
 }

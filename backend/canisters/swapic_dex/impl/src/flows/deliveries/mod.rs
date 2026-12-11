@@ -10,7 +10,7 @@ use swapic_dex_core::journal::TransferRecord;
 use swapic_dex_core::store::Store;
 use swapic_dex_core::types::{Account, TokenId, TokenInfo};
 
-use crate::custody::{credit_view, withdrawal_view, Custody};
+use crate::custody::{credit_view, withdrawal_view, Custody, Opening};
 use crate::env::Env;
 use crate::ledger::LedgerClient;
 
@@ -59,11 +59,14 @@ impl Slot {
         }
     }
 
-    /// The token and ledger a withdrawal reaches; `None` for a credit.
-    pub fn withdrawn(&self) -> Option<(TokenId, Principal)> {
+    /// The withdrawal a slot opens, with its token's ledger; `None` for a credit.
+    pub fn withdrawn(&self) -> Option<Opening> {
         match self {
             Self::Credit { .. } => None,
-            Self::Withdrawal { record, token } => Some((record.token, token.ledger)),
+            Self::Withdrawal { record, token } => Some(Opening::Withdrawal {
+                token: record.token,
+                ledger: token.ledger,
+            }),
         }
     }
 }
@@ -79,8 +82,8 @@ pub fn slots<'a>(
         .collect()
 }
 
-/// The tokens and ledgers the withdrawals among `slots` reach, for the caps.
-pub fn withdrawn<'a>(slots: impl IntoIterator<Item = &'a Slot>) -> Vec<(TokenId, Principal)> {
+/// The withdrawals among `slots`, for the caps.
+pub fn withdrawn<'a>(slots: impl IntoIterator<Item = &'a Slot>) -> Vec<Opening> {
     slots.into_iter().filter_map(Slot::withdrawn).collect()
 }
 

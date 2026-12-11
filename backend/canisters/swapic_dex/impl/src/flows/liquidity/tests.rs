@@ -13,7 +13,7 @@ use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, Limits, PositionId, TokenInfo};
 
 use super::*;
-use crate::custody::{fail_commits, with_waiting};
+use crate::custody::{fail_commits, used_room, with_waiting};
 use crate::flows::testkit::wallet;
 use crate::flows::testkit::*;
 use crate::testing::{ledger, token_info, user};
@@ -1953,5 +1953,64 @@ fn increase_liquidity_with_insufficient_fees() {
     let (fees, _, moved) = reinvest(&market, alice_id, |fee| fee * 2);
     assert!(within_tolerance(moved[0], -i128::try_from(fees.0).unwrap()));
     assert!(within_tolerance(moved[1], -i128::try_from(fees.1).unwrap()));
+    assert_books();
+}
+
+/// `token`'s withdrawal of `amount` to the caller's wallet.
+fn withdraw_of(byte: u8, amount: u128) -> api::withdraw::WithdrawArgs {
+    api::withdraw::WithdrawArgs {
+        token: ledger(byte),
+        amount: nat(amount),
+        subaccount: None,
+        to: None,
+    }
+}
+
+/// Two wallet adds whose first deposits landed wait on the ledger of their second token: the
+/// landed deposits leave token 1's room, and only token 2, whose ledger is slow, is busy. Its
+/// room of 2 is full, so a withdrawal and a third add of it are refused while token 1 still
+/// starts a withdrawal.
+#[test]
+fn fix_a_held_second_leg_leaves_the_landed_token_free() {
+    let market = market();
+    let [token1, token2, ..] = market.tokens;
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_open_transfers_per_token = 2;
+    });
+    let mut adds = Vec::new();
+    for block in [11u128, 12] {
+        market.icrc.reply_transfer_from(executed_at(block));
+        let held = market.icrc.hold_transfer_from();
+        let args = open_args((1, 2), 1_000, 1_000, wallet());
+        let custody = market.custody.clone();
+        let mut call = start(async move { open_position(&custody, &args).await });
+        assert!(call.poll().is_none(), "the second deposit waits");
+        adds.push((call, held));
+    }
+    assert_eq!((used_room(token1), used_room(token2)), (0, 2));
+    let carol = Account::new(user(3), None);
+    fund(&market.env, carol, token1, 10_000);
+    fund(&market.env, carol, token2, 10_000);
+    market.env.set_caller(carol.owner);
+    market.icrc.reply_transfer(executed_at(21));
+    assert!(run(market.custody.withdraw(withdraw_of(1, 1_000))).is_ok());
+    let busy = api::CommonError::TokenBusy { token: ledger(2) };
+    assert_eq!(
+        run(market.custody.withdraw(withdraw_of(2, 1_000))),
+        Err(api::withdraw::WithdrawError::Rejected(busy))
+    );
+    market.env.set_caller(alice().owner);
+    let third = open_args((1, 2), 1_000, 1_000, wallet());
+    assert_eq!(
+        run(open_position(&market.custody, &third)),
+        Err(AddLiquidityError::Rejected(LiquidityFailure::TokenBusy {
+            token: ledger(2)
+        }))
+    );
+    for ((mut call, held), block) in adds.into_iter().zip([13u128, 14]) {
+        held.send(executed_at(block)).unwrap();
+        assert!(call.poll().unwrap().is_ok());
+    }
+    assert_eq!((used_room(token1), used_room(token2)), (0, 0));
     assert_books();
 }

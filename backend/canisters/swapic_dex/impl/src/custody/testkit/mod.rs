@@ -319,6 +319,14 @@ pub fn garbled<T, E>() -> LedgerOutcome<T, E> {
     }
 }
 
+/// An allowance read's answer that covers any deposit.
+pub fn allowed() -> LedgerOutcome<Allowance> {
+    LedgerOutcome::Ok(Allowance {
+        allowance: Nat::from(u128::MAX),
+        expires_at: None,
+    })
+}
+
 /// A future started on a pool of its own and run until it waits for a held ledger reply.
 /// Dropping it drops the future, as ic-cdk does after a trap in a callback.
 pub struct Running<T> {

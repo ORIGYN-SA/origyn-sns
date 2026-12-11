@@ -11,6 +11,8 @@ use candid::Principal;
 use swapic_dex_api_canister::{CommonError, GuardianError};
 use swapic_dex_core::types::{Config, Limits};
 
+use crate::state::config::EXIT_SHARE_PERCENT;
+
 pub use ic::caller_is_sns_governance;
 
 /// Refuses the anonymous principal.
@@ -72,13 +74,23 @@ impl InFlight {
 
 impl InFlightGuard {
     /// Counts a call of `caller` until the guard drops, or refuses it when `caller` or the
-    /// whole DEX already has as many calls in flight as `limits` allow.
+    /// whole DEX already has as many calls in flight as `limits` allow. This is the rule of an
+    /// exit, a call that opens no deposit, such as a withdrawal: it may use the whole pool.
     pub fn new(caller: Principal, limits: &Limits) -> Result<Self, CommonError> {
+        Self::within(caller, limits, limits.max_in_flight_total)
+    }
+
+    /// `new` for an entry, a call that deposits: the whole DEX's calls in flight are compared
+    /// with the entry part of the pool only (`entry_room`), so the exit share stays free for
+    /// exits however many deposits wait on their ledgers.
+    pub fn entry(caller: Principal, limits: &Limits) -> Result<Self, CommonError> {
+        Self::within(caller, limits, entry_room(limits.max_in_flight_total))
+    }
+
+    fn within(caller: Principal, limits: &Limits, pool: u32) -> Result<Self, CommonError> {
         IN_FLIGHT.with_borrow_mut(|in_flight| {
             let mine = in_flight.per_caller.get(&caller).copied().unwrap_or(0);
-            if mine >= limits.max_in_flight_per_caller
-                || in_flight.total >= limits.max_in_flight_total
-            {
+            if mine >= limits.max_in_flight_per_caller || in_flight.total >= pool {
                 return Err(CommonError::TooManyInFlight);
             }
             Ok(in_flight.count(caller))
@@ -102,6 +114,14 @@ impl Drop for InFlightGuard {
             in_flight.total = in_flight.total.saturating_sub(1);
         });
     }
+}
+
+/// The part of an admission room that entries may use: all of it but the exit share
+/// (`EXIT_SHARE_PERCENT`, rounded down), which only exits use. A room of 4,000 keeps 1,000 for
+/// exits; a room below 4 keeps none, so a small room still admits deposits.
+pub fn entry_room(room: u32) -> u32 {
+    let kept = u64::from(room) * u64::from(EXIT_SHARE_PERCENT) / 100;
+    room.saturating_sub(u32::try_from(kept).unwrap_or(room))
 }
 
 /// Calls in flight now: of `caller`, and in total.

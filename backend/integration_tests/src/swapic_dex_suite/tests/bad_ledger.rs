@@ -394,8 +394,11 @@ fn row_7_a_fake_deposit_hurts_only_users_of_its_token() {
         for token in [c.fake, c.fake_other] {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
-            // Bob's wallet is empty, and the ledger answers Ok all the same. The DEX cannot
-            // know: it credits him, and the token's ledger balance falls short of its books.
+            // Bob's wallet is empty, yet the ledger shows his allowance to the DEX (which it
+            // reads first on a ledger of another kind) and answers Ok all the same. The DEX
+            // cannot know: it credits him, and the token's ledger balance falls short of its
+            // books.
+            fake.set_allowance(bob(), c.dex_account(), 50_000 + token.fee);
             fake.misbehave_next(
                 Method::TransferFrom,
                 Misbehaviour::FakeOk(Nat::from(77u8)),
@@ -424,6 +427,9 @@ fn row_8_a_fake_duplicate_hurts_only_users_of_its_token() {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
             // A deposit that never happened, answered Duplicate: credited, as a fake Ok is.
+            // The ledger shows bob's allowance, which the DEX reads first on a ledger of
+            // another kind.
+            fake.set_allowance(bob(), c.dex_account(), 30_000 + token.fee);
             fake.misbehave_next(
                 Method::TransferFrom,
                 Misbehaviour::FakeDuplicate(Nat::from(5u8)),
@@ -667,14 +673,21 @@ fn row_11_a_ledger_that_refuses_every_time() {
                 TransferError::CreatedInFuture { ledger_time: 5 },
             ),
         ];
-        // A first call is sent once more with a new time, then fails, on either kind.
+        // A withdrawal's first call is sent once more with a new time, then fails, on either
+        // kind. So is a deposit's on a DFINITY ledger. On a ledger of another kind the
+        // deposit's allowance read took the place of that resend: it fails at once.
         for token in [c.fake, c.fake_other] {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
+            fake.set_allowance(bob(), c.dex_account(), 1_000 + token.fee);
+            let deposit_calls = match token.kind {
+                LedgerKind::Dfinity => 2,
+                LedgerKind::Other => 1,
+            };
             for (error, as_transfer) in refusals.clone() {
                 let calls = fake.received().len();
                 fake.fail_next(Method::Transfer, error.clone(), 2);
-                fake.fail_next(Method::TransferFrom, error.clone(), 2);
+                fake.fail_next(Method::TransferFrom, error.clone(), deposit_calls);
                 assert_eq!(
                     c.withdraw(alice(), token, 1_000, None),
                     Err(WithdrawError::WithdrawFailed(as_transfer))
@@ -683,7 +696,7 @@ fn row_11_a_ledger_that_refuses_every_time() {
                     c.deposit(bob(), token, 1_000),
                     Err(DepositError::DepositFailed(error))
                 );
-                assert_eq!(fake.received().len(), calls + 4);
+                assert_eq!(fake.received().len(), calls + 2 + deposit_calls as usize);
             }
             assert_eq!(c.balance(alice(), token), 100_000);
         }
@@ -1348,13 +1361,19 @@ fn row_19_a_stopped_ledger_rejects_the_call() {
                     assert_eq!(c.wallet(token, alice()), 1_000);
                 }
                 LedgerKind::Other => {
+                    // The deposit reads bob's allowance first: the stopped ledger refuses the
+                    // read, so the deposit fails with nothing saved and nothing Stuck.
+                    assert!(
+                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
+                        "{deposit:?}"
+                    );
                     let withdrawal = CustodyEnv::pending_withdrawal(withdrawal);
-                    let deposit = CustodyEnv::pending_deposit(deposit);
-                    for id in [lost, withdrawal, deposit] {
+                    for id in [lost, withdrawal] {
                         assert_eq!(c.status_of(id), Open::Stuck);
                     }
                     c.start_ledger(token);
-                    settles_once_or_sticks(c, token, &[lost, withdrawal, deposit]);
+                    assert_eq!(c.wallet(token, bob()), 1_000 + FAKE_FEE);
+                    settles_once_or_sticks(c, token, &[lost, withdrawal]);
                 }
             }
         }
@@ -1536,7 +1555,8 @@ fn refused_for_balance(reply: &[u8], token: Token, balance: u128) {
 }
 
 /// Rows 7 and 8 for swaps: the ledger answers the deposit of a swap from bob's empty wallet
-/// with `lie`. The swap runs on the deposit that never happened and bob takes real tokens,
+/// with `lie`, and shows his allowance, which the DEX reads first on a ledger of another
+/// kind. The swap runs on the deposit that never happened and bob takes real tokens,
 /// but only out of the pools of the lying token; no pool pays more than it holds, and every
 /// other pool stays as it was.
 fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
@@ -1552,6 +1572,8 @@ fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
             let cost = raw(&c.quote(&quote_of(&route)).expect("no quote").amount_in);
             let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], take, cost);
             let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
+            c.fake_ledger(token)
+                .set_allowance(bob(), c.dex_account(), cost + token.fee);
             c.fake_ledger(token)
                 .misbehave_next(Method::TransferFrom, lie(Nat::from(77u8)), 1);
             let ok = c.swap(bob().owner, &args).expect("the swap failed");

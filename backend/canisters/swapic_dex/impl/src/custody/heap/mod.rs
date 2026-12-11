@@ -1,13 +1,17 @@
 //! What custody keeps on the heap: the open transfers of each token (journal records and
-//! waiting deposits), the holds of running calls on records and waiting entries, the waiting
-//! deposits the settle timer took over from calls that still run, and the settle timer's
-//! state. All of it starts empty after an upgrade, when no call is in flight; `restore`
-//! counts the open transfers again from stable memory.
+//! waiting deposits) and the open deposits of each payer and token, the room running calls
+//! hold for transfers they open after an await, the landed deposits that wait only for their
+//! call's commit, the waiting entries whose bytes do not decode, the holds of running calls on
+//! records and waiting entries, the waiting deposits the settle timer took over from calls
+//! that still run, and the settle timer's state. All of it starts empty after an upgrade,
+//! when no call is in flight; `restore` counts the open transfers, the open deposits and the
+//! damaged entries again from stable memory.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use swapic_dex_core::journal::TransferRecord;
+use candid::Principal;
+use swapic_dex_core::journal::{DepositCall, TransferKind, TransferRecord};
 use swapic_dex_core::types::{TokenId, TransferId};
 
 use super::lost_after;
@@ -16,6 +20,16 @@ use crate::ledger::CallTimeout;
 #[derive(Default)]
 struct Heap {
     open: BTreeMap<TokenId, u32>,
+    /// The open deposits of each payer and token: deposit records and waiting deposit calls.
+    deposits: BTreeMap<(Principal, TokenId), u32>,
+    /// Room running calls hold for transfers they open only after an await. Kept apart from
+    /// the open counts, which a recount from stable memory replaces.
+    reserved: BTreeMap<TokenId, u32>,
+    reserved_deposits: BTreeMap<(Principal, TokenId), u32>,
+    /// Landed deposits of each token that wait only for their call's commit or refund.
+    landed: BTreeMap<TokenId, u32>,
+    /// Waiting entries whose bytes do not decode, as `restore` counted them.
+    damaged: u64,
     holds: BTreeMap<Held, Hold>,
     /// The number the next hold gets.
     next_hold: u64,
@@ -189,44 +203,196 @@ pub fn taken(attempt: u64) -> Option<Taken> {
     HEAP.with_borrow(|heap| heap.taken.get(&attempt).cloned())
 }
 
+/// What one open transfer counts against: the room of its token and, for a deposit, the open
+/// deposits of its payer in that token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counted {
+    pub token: TokenId,
+    /// The principal whose wallet pays, for a deposit.
+    pub payer: Option<Principal>,
+}
+
+impl Counted {
+    pub fn deposit(token: TokenId, payer: Principal) -> Self {
+        Self {
+            token,
+            payer: Some(payer),
+        }
+    }
+
+    pub fn withdrawal(token: TokenId) -> Self {
+        Self { token, payer: None }
+    }
+
+    /// A journal record: a deposit counts against its payer too.
+    pub fn record(record: &TransferRecord) -> Self {
+        match record.kind {
+            TransferKind::Deposit { from } => Self::deposit(record.token, from.owner),
+            TransferKind::Withdrawal { .. } => Self::withdrawal(record.token),
+        }
+    }
+
+    /// A waiting deposit call.
+    pub fn call(call: &DepositCall) -> Self {
+        Self::deposit(call.token, call.from.owner)
+    }
+}
+
+/// Every count `restore` rebuilds from stable memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub open: BTreeMap<TokenId, u32>,
+    pub deposits: BTreeMap<(Principal, TokenId), u32>,
+    pub damaged: u64,
+}
+
+impl Counts {
+    /// Counts one more open transfer.
+    pub fn add(&mut self, counted: Counted) {
+        count_up(&mut self.open, counted.token);
+        if let Some(payer) = counted.payer {
+            count_up(&mut self.deposits, (payer, counted.token));
+        }
+    }
+}
+
+fn count_up<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) {
+    let count = counts.entry(key).or_insert(0);
+    *count = count.saturating_add(1);
+}
+
+/// One fewer of `key`. A count that reaches zero leaves the map, so the maps stay as small as
+/// what is open.
+fn count_down<K: Ord>(counts: &mut BTreeMap<K, u32>, key: K) {
+    match counts.get_mut(&key) {
+        Some(count) if *count > 1 => *count -= 1,
+        Some(_) => {
+            counts.remove(&key);
+        }
+        None => {}
+    }
+}
+
+fn count_of<K: Ord>(counts: &BTreeMap<K, u32>, key: &K) -> u32 {
+    counts.get(key).copied().unwrap_or(0)
+}
+
 /// The open transfers of `token`.
+#[cfg(test)]
 pub fn open_count(token: TokenId) -> u32 {
-    HEAP.with_borrow(|heap| heap.open.get(&token).copied().unwrap_or(0))
+    HEAP.with_borrow(|heap| count_of(&heap.open, &token))
 }
 
-/// One more open transfer of `token`.
-pub fn opened(token: TokenId) {
-    HEAP.with_borrow_mut(|heap| {
-        let count = heap.open.entry(token).or_insert(0);
-        *count = count.saturating_add(1);
-    });
+/// What the room of `token` holds now: its open transfers and the room running calls hold for
+/// it, less the landed deposits that wait only for another leg of their call. One map read
+/// each, whatever is open.
+pub fn used_room(token: TokenId) -> u32 {
+    HEAP.with_borrow(|heap| {
+        count_of(&heap.open, &token)
+            .saturating_add(count_of(&heap.reserved, &token))
+            .saturating_sub(count_of(&heap.landed, &token))
+    })
 }
 
-/// One open transfer of `token` fewer.
-pub fn closed(token: TokenId) {
+/// The open deposits `payer` has in `token`, with the ones running calls hold room for. One map
+/// read each, however many deposits wait.
+pub fn open_deposits(payer: Principal, token: TokenId) -> u32 {
+    HEAP.with_borrow(|heap| {
+        let key = (payer, token);
+        count_of(&heap.deposits, &key).saturating_add(count_of(&heap.reserved_deposits, &key))
+    })
+}
+
+/// One more open transfer.
+pub fn opened(counted: Counted) {
     HEAP.with_borrow_mut(|heap| {
-        let count = heap
-            .open
-            .get(&token)
-            .copied()
-            .unwrap_or(0)
-            .saturating_sub(1);
-        if count == 0 {
-            heap.open.remove(&token);
-        } else {
-            heap.open.insert(token, count);
+        count_up(&mut heap.open, counted.token);
+        if let Some(payer) = counted.payer {
+            count_up(&mut heap.deposits, (payer, counted.token));
         }
     });
 }
 
-/// Replaces every count, after an upgrade.
-pub fn set_open_counts(counts: BTreeMap<TokenId, u32>) {
-    HEAP.with_borrow_mut(|heap| heap.open = counts);
+/// One open transfer fewer.
+pub fn closed(counted: Counted) {
+    HEAP.with_borrow_mut(|heap| {
+        count_down(&mut heap.open, counted.token);
+        if let Some(payer) = counted.payer {
+            count_down(&mut heap.deposits, (payer, counted.token));
+        }
+    });
+}
+
+/// Replaces every count `restore` rebuilds, after an upgrade.
+pub fn set_counts(counts: Counts) {
+    HEAP.with_borrow_mut(|heap| {
+        heap.open = counts.open;
+        heap.deposits = counts.deposits;
+        heap.damaged = counts.damaged;
+    });
 }
 
 /// Every token with open transfers and its count.
 pub fn open_counts() -> BTreeMap<TokenId, u32> {
     HEAP.with_borrow(|heap| heap.open.clone())
+}
+
+/// The waiting entries whose bytes do not decode, as `restore` counted them.
+pub fn damaged() -> u64 {
+    HEAP.with_borrow(|heap| heap.damaged)
+}
+
+/// Room a running call holds for one transfer it opens only after an await: a wallet swap's
+/// output, or a deposit while its allowance is read. It counts with the open transfers of its
+/// token, and a deposit's with its payer's open deposits, so calls admitted meanwhile see it.
+/// Drop it in the step that opens the transfer, whose count then takes its place; a call that
+/// ends without opening it gives the room back as it drops, also when a callback traps and
+/// ic-cdk drops the call's future.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct Reservation(Counted);
+
+/// Holds room for one transfer until the reservation drops.
+pub fn reserve(counted: Counted) -> Reservation {
+    HEAP.with_borrow_mut(|heap| {
+        count_up(&mut heap.reserved, counted.token);
+        if let Some(payer) = counted.payer {
+            count_up(&mut heap.reserved_deposits, (payer, counted.token));
+        }
+    });
+    Reservation(counted)
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let Counted { token, payer } = self.0;
+        HEAP.with_borrow_mut(|heap| {
+            count_down(&mut heap.reserved, token);
+            if let Some(payer) = payer {
+                count_down(&mut heap.reserved_deposits, (payer, token));
+            }
+        });
+    }
+}
+
+/// A landed deposit that waits only for its call's commit or refund. Its own ledger call
+/// answered, so its token's room does not count it: another ledger's delay on the call's
+/// other leg must not make this token busy. Dropping it, at the call's commit or refund or
+/// when a trap drops the call's future, counts it again while its waiting entry stays.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct LandedGuard(TokenId);
+
+/// Keeps one landed deposit of `token` out of its room until the guard drops.
+pub fn landed(token: TokenId) -> LandedGuard {
+    HEAP.with_borrow_mut(|heap| count_up(&mut heap.landed, token));
+    LandedGuard(token)
+}
+
+impl Drop for LandedGuard {
+    fn drop(&mut self) {
+        HEAP.with_borrow_mut(|heap| count_down(&mut heap.landed, self.0));
+    }
 }
 
 /// When the settle timer runs next, if it is scheduled.

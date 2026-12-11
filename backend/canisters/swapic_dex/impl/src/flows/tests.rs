@@ -51,10 +51,14 @@ fn only_a_call_that_reaches_a_ledger_is_admitted() {
         limits.max_in_flight_per_caller = 1
     });
     assert!(admit(&custody, user(1), &[]).unwrap().is_none());
-    let guard = admit(&custody, user(1), &[(token, ledger(1))]).unwrap();
+    let opening = Opening::Withdrawal {
+        token,
+        ledger: ledger(1),
+    };
+    let guard = admit(&custody, user(1), &[opening]).unwrap();
     assert!(guard.is_some());
     assert_eq!(
-        admit(&custody, user(1), &[(token, ledger(1))]).map(|_| ()),
+        admit(&custody, user(1), &[opening]).map(|_| ()),
         Err(CommonError::TooManyInFlight)
     );
     assert!(

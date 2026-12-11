@@ -28,7 +28,7 @@ use swapic_dex_core::ops::Commit;
 use swapic_dex_core::types::{Account, TokenId};
 use tracing::error;
 
-use crate::custody::{Custody, DepositRequest, LandedDeposit, Refunds, SaveError};
+use crate::custody::{Custody, DepositRequest, LandedDeposit, Opening, Refunds, SaveError};
 use crate::env::Env;
 use crate::guards::InFlightGuard;
 use crate::ledger::LedgerClient;
@@ -51,21 +51,21 @@ where
     }
 }
 
-/// Admits a call that reaches the ledgers of `tokens` (custody's caps). A call that reaches
-/// no ledger never waits, so it needs no admission.
+/// Admits a call that opens the transfers `openings` (custody's caps). A call that reaches no
+/// ledger never waits, so it needs no admission.
 fn admit<E, L>(
     custody: &Custody<E, L>,
     caller: Principal,
-    tokens: &[(TokenId, Principal)],
+    openings: &[Opening],
 ) -> Result<Option<InFlightGuard>, CommonError>
 where
     E: Env + Clone + 'static,
     L: LedgerClient + Clone + 'static,
 {
-    if tokens.is_empty() {
+    if openings.is_empty() {
         Ok(None)
     } else {
-        custody.admit(caller, tokens).map(Some)
+        custody.admit(caller, openings).map(Some)
     }
 }
 

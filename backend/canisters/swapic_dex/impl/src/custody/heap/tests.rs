@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose};
 use swapic_dex_core::types::{Account, EventId, TokenId, TransferId};
 
@@ -95,19 +93,57 @@ fn only_the_latest_hold_on_a_key_is_current() {
 #[test]
 fn open_counts_follow_opens_and_closes() {
     let token = TokenId(3);
+    let payer = candid::Principal::anonymous();
     assert_eq!(open_count(token), 0);
-    opened(token);
-    opened(token);
+    opened(Counted::withdrawal(token));
+    opened(Counted::deposit(token, payer));
     assert_eq!(open_count(token), 2);
-    closed(token);
-    assert_eq!(open_count(token), 1);
-    closed(token);
-    closed(token);
+    assert_eq!(open_deposits(payer, token), 1);
+    closed(Counted::deposit(token, payer));
+    assert_eq!((open_count(token), open_deposits(payer, token)), (1, 0));
+    closed(Counted::withdrawal(token));
+    closed(Counted::withdrawal(token));
     assert_eq!(open_count(token), 0);
     assert!(open_counts().is_empty());
-    set_open_counts(BTreeMap::from([(TokenId(1), 5), (token, 1)]));
+    let mut counts = Counts {
+        damaged: 2,
+        ..Counts::default()
+    };
+    for _ in 0..5 {
+        counts.add(Counted::deposit(TokenId(1), payer));
+    }
+    counts.add(Counted::withdrawal(token));
+    set_counts(counts);
     assert_eq!(open_count(TokenId(1)), 5);
+    assert_eq!(open_deposits(payer, TokenId(1)), 5);
     assert_eq!(open_counts().len(), 2);
+    assert_eq!(damaged(), 2);
+}
+
+/// A reservation counts in its token's room, and a deposit's in its payer's open deposits too,
+/// until it drops; a landed deposit leaves its token's room until its guard drops.
+#[test]
+fn reservations_and_landed_deposits_move_the_room_until_they_drop() {
+    let token = TokenId(4);
+    let payer = candid::Principal::anonymous();
+    opened(Counted::deposit(token, payer));
+    assert_eq!((used_room(token), open_deposits(payer, token)), (1, 1));
+    let output = reserve(Counted::withdrawal(token));
+    let deposit = reserve(Counted::deposit(token, payer));
+    assert_eq!((used_room(token), open_deposits(payer, token)), (3, 2));
+    assert_eq!(open_count(token), 1, "reservations are not open transfers");
+    let landed = landed(token);
+    assert_eq!(used_room(token), 2);
+    drop((output, deposit));
+    assert_eq!((used_room(token), open_deposits(payer, token)), (0, 1));
+    drop(landed);
+    assert_eq!(used_room(token), 1);
+    // A recount after an upgrade replaces the open counts and leaves reservations alone.
+    let kept = reserve(Counted::withdrawal(token));
+    set_counts(Counts::default());
+    assert_eq!(used_room(token), 1);
+    drop(kept);
+    assert_eq!(used_room(token), 0);
 }
 
 #[test]
@@ -115,7 +151,7 @@ fn the_timer_state_starts_empty_and_resets() {
     assert_eq!((timer_at(), cursor()), (None, None));
     set_timer_at(Some(7));
     set_cursor(Some(TransferId(2)));
-    opened(TokenId(0));
+    opened(Counted::withdrawal(TokenId(0)));
     let guard = hold(Held::Waiting(0), NOW, TIMEOUT).unwrap();
     assert_eq!((timer_at(), cursor()), (Some(7), Some(TransferId(2))));
     reset();

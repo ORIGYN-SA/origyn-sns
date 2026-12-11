@@ -5,6 +5,12 @@
 //! credited by one commit, the caller's own when the deposit pays for an operation. A lost
 //! answer becomes a journal record for the settle timer.
 //!
+//! On a ledger of another kind a lost answer makes a Stuck record at once, which holds room
+//! in its token until an SNS upgrade. So the DEX first reads the payer's allowance there, and
+//! refuses with nothing saved a payer that approved too little and a ledger that does not
+//! answer. That read takes the place of the resend after a refused time, which such a deposit
+//! never sends: one call context still awaits at most five ledger calls in a row.
+//!
 //! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
 //! new ledger call of any of its deposits and until it saves them, so the settle timer takes
 //! none of them over meanwhile. Should the timer still take one (an answer that came after
@@ -19,6 +25,7 @@ use std::rc::{Rc, Weak};
 use candid::{Nat, Principal};
 use futures::future::join_all;
 use icrc_ledger_types::icrc1::transfer::Memo;
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::deposit::{
     Args as DepositArgs, DepositError, DepositOk, Response as DepositResponse,
@@ -31,18 +38,20 @@ use swapic_dex_core::journal::{
 };
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo, TransferId};
+use swapic_dex_core::types::{
+    Account, EventId, LedgerKind, PauseSwitch, TokenId, TokenInfo, TransferId,
+};
 use tracing::error;
 
 use super::answer::{answer, Answer};
 use super::books::Closing;
-use super::heap::{self, Held, HoldGuard};
+use super::heap::{self, Counted, Held, HoldGuard, LandedGuard};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::SaveError;
-use super::{icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody};
+use super::{icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening};
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
-use crate::ledger::LedgerClient;
+use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::state::read_state;
 use crate::wire::{
     account_to_wire, internal_error, nat_from_u128, pause_switch_to_wire, u128_from_nat,
@@ -62,6 +71,8 @@ pub struct LandedDeposit {
     block_index: u128,
     duplicate: bool,
     hold: Option<Rc<HoldGuard>>,
+    /// Keeps this deposit out of its token's room until the call saves it or sends it back.
+    landed: LandedGuard,
 }
 
 impl LandedDeposit {
@@ -202,7 +213,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             };
             Ok((request, checked.info.ledger))
         })?;
-        let guard = self.admit(caller, &[(request.token, ledger)])?;
+        let opening = Opening::Deposit {
+            token: request.token,
+            ledger,
+        };
+        let guard = self.admit(caller, &[opening])?;
         Ok((request, ledger, guard))
     }
 
@@ -289,13 +304,26 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Sends one deposit call and settles nothing but a lost answer. Its hold joins `holds`.
+    /// Call it in the message that admitted the call: until its waiting entry counts it, the
+    /// deposit holds its room from before its first await.
     async fn deposit_one(&self, request: DepositRequest, holds: &DepositHolds) -> DepositOutcome {
-        let now = self.env.now();
-        let Some(token) = read_state(|state| state.store.token(request.token)) else {
+        let Some(mut token) = current_token(request.token) else {
             return DepositOutcome::Internal {
                 message: format!("the deposit's token {:?} has no row", request.token),
             };
         };
+        let room = heap::reserve(Counted::deposit(request.token, request.from.owner));
+        // Every call of this attempt waits as long as the first: its hold counts that long.
+        let timeout = self.timeout();
+        if token.ledger_kind == LedgerKind::Other {
+            if let Some(refused) = self.check_allowance(&token, &request, timeout).await {
+                return refused;
+            }
+            // The deposit names the token's fee as it is once the read answered. Token rows are
+            // never deleted; the row read before is only a fallback the type asks for.
+            token = current_token(request.token).unwrap_or(token);
+        }
+        let now = self.env.now();
         // Every call of the deposit names the token's fee as it is now, on every ledger kind,
         // and every resend names it again. A named fee is never charged twice and never more
         // than the user saw. After a fee change, a lost answer's resend gets BadFee, which the
@@ -308,11 +336,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 message: "every deposit attempt number is used".to_string(),
             };
         };
-        heap::opened(call.token);
+        heap::opened(Counted::call(&call));
+        drop(room);
         self.ensure_timer();
-        // Every call of this attempt waits as long as the first: its hold counts that long.
-        let timeout = self.timeout();
         let hold = holds.add(heap::hold(Held::Waiting(attempt), now, timeout));
+        // A new ledger call of the call's deposits: every hold it keeps counts from now.
+        holds.renew(now);
         let mut probe = call.record_with(TransferId(0), EventId(0), fee);
         loop {
             let arg = transfer_from_arg(&call, fee, self.env.canister_id());
@@ -335,14 +364,17 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                         block_index,
                         duplicate,
                         hold,
+                        landed: heap::landed(call.token),
                     })
                 }
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
-                    self.learn_fee(&token, &call, &reply);
-                    if self.forget(attempt) || self.close_unsent(attempt, &reply) {
-                        return refused(answered);
-                    }
-                    return taken_over(attempt, &call);
+                    return self.refused_deposit(&token, attempt, &call, answered);
+                }
+                // On other ledgers the allowance read took the resend's place: a refused time
+                // refuses the deposit with the ledger's own error, as any refusal of a first
+                // call does.
+                Settlement::Retry { .. } if token.ledger_kind == LedgerKind::Other => {
+                    return self.refused_deposit(&token, attempt, &call, answered);
                 }
                 Settlement::Unknown => {
                     let pending = probe.after_unknown(&reply, now);
@@ -376,6 +408,65 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 }
             }
         }
+    }
+
+    /// Reads the allowance `request`'s payer gave the DEX on the ledger of `token`, a ledger of
+    /// another kind, before its deposit is sent. `None` when it covers the deposit and its fee.
+    /// Otherwise the deposit is refused with nothing saved: with the ledger's own
+    /// InsufficientAllowance error when it does not (an allowance past its expiry is none),
+    /// and as a failed call when the read gets no answer, such as from a stopped ledger.
+    async fn check_allowance(
+        &self,
+        token: &TokenInfo,
+        request: &DepositRequest,
+        timeout: CallTimeout,
+    ) -> Option<DepositOutcome> {
+        let args = AllowanceArgs {
+            account: icrc_account(&request.from),
+            spender: icrc_account(&Account::new(self.env.canister_id(), None)),
+        };
+        let outcome = self
+            .ledger
+            .icrc2_allowance(token.ledger, args, timeout)
+            .await;
+        let message = match outcome {
+            LedgerOutcome::Ok(Allowance {
+                allowance,
+                expires_at,
+            }) => {
+                let expired = expires_at.is_some_and(|at| at <= self.env.now());
+                let allowance = if expired { Nat::from(0u8) } else { allowance };
+                let needed = Nat::from(request.amount.get()) + Nat::from(token.fee);
+                return (allowance < needed).then_some(DepositOutcome::Refused(
+                    TransferFromError::InsufficientAllowance { allowance },
+                ));
+            }
+            LedgerOutcome::Unknown { message, .. }
+            | LedgerOutcome::CalleeFailed { message, .. }
+            | LedgerOutcome::Rejected { message, .. }
+            | LedgerOutcome::DecodeFailed { message } => message,
+        };
+        Some(DepositOutcome::CallFailed {
+            message: format!("the allowance could not be read: {}", message.as_str()),
+        })
+    }
+
+    /// After the ledger refused the deposit `call`, waiting as `attempt`, with `answered`:
+    /// the refusal, with nothing saved but the new fee a BadFee names. A call the settle timer
+    /// took over and has sent again is left to the timer's record.
+    fn refused_deposit(
+        &self,
+        token: &TokenInfo,
+        attempt: u64,
+        call: &DepositCall,
+        answered: Answer<TransferFromError>,
+    ) -> DepositOutcome {
+        let reply = answered.reply();
+        self.learn_fee(token, call, &reply);
+        if self.forget(attempt) || self.close_unsent(attempt, &reply) {
+            return refused(answered);
+        }
+        taken_over(attempt, call)
     }
 
     /// Saves the deposit `call`, waiting as `attempt`, as the journal record `record` (its
@@ -503,8 +594,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let (landed, taken): (Vec<LandedDeposit>, Vec<LandedDeposit>) = landed
             .into_iter()
             .partition(|deposit| with_waiting(|waiting| waiting.contains(deposit.attempt)));
+        // Consumed here, so their landed guards drop before any await: the timer's records
+        // count them now.
         let taken = taken
-            .iter()
+            .into_iter()
             .map(|deposit| TakenDeposit {
                 deposit: deposit.receipt(),
                 transfer: taken_record(deposit.attempt, &deposit.call),
@@ -602,6 +695,11 @@ fn refund_sends<S: Store>(
             Ok((record, token))
         })
         .collect()
+}
+
+/// The token row of `token`, read now.
+fn current_token(token: TokenId) -> Option<TokenInfo> {
+    read_state(|state| state.store.token(token))
 }
 
 /// The outcome of a deposit call whose answer came after the settle timer took the call over:
