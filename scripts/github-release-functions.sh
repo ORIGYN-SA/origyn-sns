@@ -81,6 +81,9 @@ find_tag() {
   local object type sha
   STATUS=$(github "$API/repos/$GITHUB_REPO/git/matching-refs/tags/$CI_COMMIT_TAG")
   expect 200 "the tag lookup"
+  # An answer that is empty or not a list is a failed lookup, never a missing tag.
+  jq -e 'type == "array"' "$WORK/answer" > /dev/null 2>&1 \
+    || fail "the answer to the tag lookup is not a list: '$(head -c 2000 "$WORK/answer")'"
   object=$(jq -c --arg ref "refs/tags/$CI_COMMIT_TAG" \
     'map(select(.ref == $ref)) | .[0].object // empty' "$WORK/answer")
   TAG_AT=""
@@ -90,6 +93,8 @@ find_tag() {
   if [[ $type == tag && $sha =~ ^[0-9a-f]{40}$ ]]; then
     STATUS=$(github "$API/repos/$GITHUB_REPO/git/tags/$sha")
     expect 200 "the annotated tag lookup"
+    jq -e 'type == "object"' "$WORK/answer" > /dev/null 2>&1 \
+      || fail "the answer to the annotated tag lookup is not an object: '$(head -c 2000 "$WORK/answer")'"
     type=$(jq -r '.object.type' "$WORK/answer")
     sha=$(jq -r '.object.sha' "$WORK/answer")
   fi
