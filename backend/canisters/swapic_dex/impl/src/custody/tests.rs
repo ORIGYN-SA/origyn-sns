@@ -61,6 +61,24 @@ fn finding_14_ledger_client_uses_bounded_wait() {
     assert!(timeouts.iter().all(|timeout| timeout.seconds == 45));
 }
 
+/// The settle timer judges a waiting entry no call holds by the wait in force now, not by the
+/// one its call went out with, which may have been longer. Even the smallest `lost_after`
+/// outlasts the longest wait the range allows, so no entry counts as lost while its call can
+/// still answer. Widening the range past that fails here.
+#[test]
+fn the_smallest_lost_after_outlasts_the_longest_call_timeout() {
+    let ranges = crate::state::config::limit_ranges(&crate::state::config::default_limits());
+    let Some((range, _)) = ranges
+        .into_iter()
+        .find(|(range, _)| range.name == "ledger_call_timeout_seconds")
+    else {
+        panic!("the timeout has a range");
+    };
+    let smallest = lost_after(CallTimeout { seconds: range.min });
+    let longest = u64::from(range.max) * NANOS_PER_SECOND;
+    assert!(smallest > longest, "{smallest} <= {longest}");
+}
+
 #[test]
 fn admit_checks_the_token_caps_then_the_call_caps() {
     let (custody, env, _) = setup();

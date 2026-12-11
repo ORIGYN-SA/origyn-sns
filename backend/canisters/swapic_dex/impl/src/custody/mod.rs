@@ -97,8 +97,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         read_state(|state| state.store.config().limits)
     }
 
-    /// The bounded wait of a ledger call sent now. A call keeps the wait it was sent with: its
-    /// hold, and a deposit's waiting entry, store it.
+    /// The bounded wait of a ledger call sent now. A call keeps the wait it was sent with in
+    /// its hold. A deposit's waiting entry keeps only when its call went out, so the settle
+    /// timer judges an entry no call holds by the wait in force now (`stale_after`). That
+    /// stays safe while the smallest `lost_after` outlasts the longest wait a call can have
+    /// been sent with, which a test pins.
     fn timeout(&self) -> CallTimeout {
         CallTimeout {
             seconds: self.limits().ledger_call_timeout_seconds,
