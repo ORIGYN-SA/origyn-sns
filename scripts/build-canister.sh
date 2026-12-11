@@ -77,9 +77,14 @@ if [[ -n $INTTEST && $EVIDENCE == 1 ]]; then
   exit 1
 fi
 
-# A failed build must not leave the files of an earlier one, which could be an integration-test
-# build, where the files of this build are expected.
-rm -f "$CANISTER_WASM" "$CANISTER_WASM_GZ" "$CHECKSUM_PATH"
+# A failed build must not leave the wasm files of an earlier one, which could be an
+# integration-test build, where the files of this build are expected. The checksum file goes
+# only when this build writes a new one: a plain rebuild keeps it, so --verify can check the
+# rebuild against it.
+rm -f "$CANISTER_WASM" "$CANISTER_WASM_GZ"
+if [[ $EVIDENCE == 1 ]]; then
+  rm -f "$CHECKSUM_PATH"
+fi
 
 if [[ $WASMONLY == 1 ]]; then
   echo "" > "$BASE_CANISTER_PATH/$CANISTER/api/can.did"
