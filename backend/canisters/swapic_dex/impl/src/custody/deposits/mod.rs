@@ -370,9 +370,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
                     return self.refused_deposit(&token, attempt, &call, answered);
                 }
-                // On other ledgers the allowance read took the resend's place: a refused time
-                // refuses the deposit with the ledger's own error, as any refusal of a first
-                // call does.
+                // On other ledgers the allowance read took the resend's place: TooOld or
+                // CreatedInFuture on the first answer refuses the deposit at once, with the
+                // ledger's own error, as any refusal of a first call does. This is on purpose:
+                // it keeps the longest chain of ledger calls in one call at five.
                 Settlement::Retry { .. } if token.ledger_kind == LedgerKind::Other => {
                     return self.refused_deposit(&token, attempt, &call, answered);
                 }

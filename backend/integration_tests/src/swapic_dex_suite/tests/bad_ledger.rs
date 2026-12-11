@@ -675,7 +675,9 @@ fn row_11_a_ledger_that_refuses_every_time() {
         ];
         // A withdrawal's first call is sent once more with a new time, then fails, on either
         // kind. So is a deposit's on a DFINITY ledger. On a ledger of another kind the
-        // deposit's allowance read took the place of that resend: it fails at once.
+        // deposit's allowance read took the place of that resend: TooOld or CreatedInFuture on
+        // its first answer refuses it at once, on purpose, so the longest chain of ledger
+        // calls in one call stays at 5.
         for token in [c.fake, c.fake_other] {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
