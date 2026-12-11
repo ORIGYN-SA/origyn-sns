@@ -117,9 +117,11 @@ swapic_dex production build:
 # - it runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, never for a -reinstall tag or a
 #   branch, and only by hand, once the jobs it needs passed: a person decides when the release
 #   goes public, as with the shared job and the production deploy;
-# - it publishes the tagged commit (target_commitish is CI_COMMIT_SHA) with the production
-#   build's wasm, its sha256 and can.did, checked against the sha256 of the committed can.did,
-#   and the wasm's sha256 in the release notes;
+# - it publishes on the tag that GitLab's mirror copied to GitHub, which must be on the tagged
+#   commit, and makes no tag itself; it stops, with nothing written, while the mirror has not
+#   copied the tag yet;
+# - the release has the production build's wasm, its sha256 and can.did, checked against the
+#   sha256 of the committed can.did, and the wasm's sha256 in its notes;
 # - scripts/github-release-swapic_dex.sh fails closed before it calls GitHub, and a failed
 #   upload leaves no public release (see its help);
 # - it never retries, and a newer pipeline never cuts it off.

@@ -19,8 +19,8 @@ It fails closed:
   the production build, and the sha256 of the wasm and of the committed can.did, and stops at
   the first check that fails;
 - it stops when GitHub has a release or a draft of the tag already;
-- a tag GitHub has already must be on the same commit, since GitHub ignores target_commitish
-  for it; it looks again right before the publication and right after it;
+- the tag must be on GitHub already, copied by the mirror, and on the same commit: the script
+  makes no tag of its own; it looks again right before the publication and right after it;
 - the release is made as a draft and published only once its three files are uploaded; when
   the script fails before that, it deletes the draft. It never deletes a public release: when
   the tag is not on the commit after the publication, it asks for a check by hand.
@@ -154,16 +154,15 @@ find_tag() {
 
 (umask 077 && printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$WORK/auth")
 
-# How the tag reaches GitHub is not written in this repository: no file sets up a mirror, and
-# the shared github release job leaves it to GitHub. This script does the same and makes no tag
-# itself. When GitHub has the tag (copied by a mirror, say), the release takes it, once the
-# lookups found it on this commit. When GitHub has none, it makes a lightweight tag on
-# target_commitish, CI_COMMIT_SHA, as the release is published. Either way GitHub must have the
-# commit, as the commit links of the proposal summaries need too.
-#
-# A tag GitHub has already must be on this commit: GitHub ignores target_commitish for it.
+# GitLab mirrors the repository to GitHub, tags included, as it does the other repositories. The
+# mirror makes the tag on GitHub, never the release: the script writes nothing until GitHub has
+# the tag, on this commit. So the release takes the mirror's tag and makes no lightweight tag of
+# its own that would clash with the mirror's annotated one. target_commitish names the same
+# commit; GitHub ignores it for a tag it has.
 find_tag
-[[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
+[[ -n $TAG_AT ]] || fail "GitHub has no tag $CI_COMMIT_TAG yet: the mirror has not copied it." \
+  "Nothing was written. Wait for the mirror, then run the job again."
+[[ $TAG_AT == "$CI_COMMIT_SHA" ]] \
   || fail "the tag $CI_COMMIT_TAG on GitHub is on the commit $TAG_AT, not on $CI_COMMIT_SHA"
 
 STATUS=$(github "$API/repos/$GITHUB_REPO/releases/tags/$CI_COMMIT_TAG")
@@ -221,8 +220,8 @@ upload "$WASM_GZ" swapic_dex_canister.wasm.gz
 upload "$WORK/swapic_dex_canister.wasm.gz.sha256" swapic_dex_canister.wasm.gz.sha256
 upload "$CAN_DID" can.did
 
-# The tag may have reached GitHub since the first lookup. On another commit, GitHub would ignore
-# target_commitish and publish the release on that commit: the trap deletes the draft instead.
+# The tag may have moved since the first lookup. On another commit, GitHub would publish the
+# release on that commit: the trap deletes the draft instead.
 find_tag
 [[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
   || fail "the tag $CI_COMMIT_TAG reached GitHub on the commit $TAG_AT, not on $CI_COMMIT_SHA"
