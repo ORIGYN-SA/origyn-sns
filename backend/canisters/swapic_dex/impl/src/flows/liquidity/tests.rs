@@ -256,19 +256,25 @@ fn internal_after_one_landed(
     fail_commits(0, 1);
     let start = log_len();
     let (reply, lines) = error_lines(add);
-    let Err(AddLiquidityError::Rejected(LiquidityFailure::InternalError { message })) = reply
-    else {
-        panic!("an internal error: {reply:?}");
-    };
-    // The landed deposit went back before the reply, and the reply says where it went.
-    let returned = withdrawal(payer, 0, 1, 990, 10, 6);
-    assert!(message.contains(&format!("{returned:?}")), "{message}");
-    assert!(
-        message.contains("could not be saved (Commit(LogFull))"),
-        "{message}"
+    let internal = matches!(
+        reply,
+        Err(AddLiquidityError::Rejected(
+            LiquidityFailure::InternalError { .. }
+        ))
     );
-    assert!(message.contains(&ledger(2).to_string()), "{message}");
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert!(internal, "{reply:?}");
+    // The landed deposit went back before the reply, and the log line says where it went.
+    let [line] = &lines[..] else {
+        panic!("one error line: {lines:?}");
+    };
+    let returned = withdrawal(payer, 0, 1, 990, 10, 6);
+    assert!(line.starts_with("internal error: "), "{line}");
+    assert!(line.contains(&format!("{returned:?}")), "{line}");
+    assert!(
+        line.contains("could not be saved (Commit(LogFull))"),
+        "{line}"
+    );
+    assert!(line.contains(&ledger(2).to_string()), "{line}");
     assert_eq!(
         refund_reasons(start),
         [RefundReason::OtherDepositFailed {

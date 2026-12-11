@@ -723,14 +723,19 @@ fn a_swap_deposit_the_dex_cannot_save_is_a_logged_internal_error() {
     fail_commits(0, 1);
     let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
     let (reply, lines) = error_lines(|| run(swap(&market.custody, &args)));
-    let Err(SwapError::Rejected(SwapFailure::InternalError { message })) = reply else {
-        panic!("an internal error: {reply:?}");
-    };
-    assert!(
-        message.contains("could not be saved (Commit(LogFull))"),
-        "{message}"
+    let internal = matches!(
+        reply,
+        Err(SwapError::Rejected(SwapFailure::InternalError { .. }))
     );
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert!(internal, "{reply:?}");
+    let [line] = &lines[..] else {
+        panic!("one error line: {lines:?}");
+    };
+    assert!(line.starts_with("internal error: "), "{line}");
+    assert!(
+        line.contains("could not be saved (Commit(LogFull))"),
+        "{line}"
+    );
     assert_eq!((waiting(), records()), (1, Vec::new()));
 }
 

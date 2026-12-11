@@ -473,12 +473,13 @@ fn fix_withdraw_commit_failure_is_an_internal_error() {
     fail_commits(0, 1);
     let (error, lines) =
         error_lines(|| run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err());
-    let message = "the withdrawal could not be saved, nothing moved: Commit(LogFull)";
-    let expected = WithdrawError::Rejected(CommonError::InternalError {
-        message: message.to_string(),
-    });
-    assert_eq!(error, expected);
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    let internal = matches!(
+        error,
+        WithdrawError::Rejected(CommonError::InternalError { .. })
+    );
+    assert!(internal, "{error:?}");
+    let detail = "the withdrawal could not be saved, nothing moved: Commit(LogFull)";
+    assert_eq!(lines, [format!("internal error: {detail}")]);
     assert!(icrc.calls().is_empty());
     assert_eq!(balance(alice(), token), 1_000);
     assert!(records().is_empty());

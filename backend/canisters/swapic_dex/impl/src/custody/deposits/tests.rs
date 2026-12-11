@@ -523,13 +523,14 @@ fn fix_unsaved_lost_deposit_answer_is_an_internal_error() {
     fail_commits(0, 1);
     let start = log_len();
     let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 300))));
-    let message = "the answer of deposit attempt 0 was lost and could not be saved \
-                   (Commit(LogFull)); the settle timer finds the call later";
-    let expected = DepositError::Rejected(CommonError::InternalError {
-        message: message.to_string(),
-    });
-    assert_eq!(reply, Err(expected));
-    assert_eq!(lines, [format!("internal error: {message}")]);
+    let internal = matches!(
+        reply,
+        Err(DepositError::Rejected(CommonError::InternalError { .. }))
+    );
+    assert!(internal, "{reply:?}");
+    let detail = "the answer of deposit attempt 0 was lost and could not be saved \
+                  (Commit(LogFull)); the settle timer finds the call later";
+    assert_eq!(lines, [format!("internal error: {detail}")]);
     assert_eq!(log_len(), start);
     assert!(records().is_empty());
     assert_eq!(waiting().len(), 1);
@@ -1295,11 +1296,15 @@ fn a_deposit_call_needs_a_token_row_and_an_attempt_number() {
     };
     assert_eq!(message, "every deposit attempt number is used");
     let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 1))));
-    let expected = DepositError::Rejected(CommonError::InternalError {
-        message: "every deposit attempt number is used".to_string(),
-    });
-    assert_eq!(reply, Err(expected));
-    assert_eq!(lines.len(), 1);
+    let internal = matches!(
+        reply,
+        Err(DepositError::Rejected(CommonError::InternalError { .. }))
+    );
+    assert!(internal, "{reply:?}");
+    assert_eq!(
+        lines,
+        ["internal error: every deposit attempt number is used"]
+    );
     assert!(icrc.calls().is_empty());
     assert!(heap::open_counts().is_empty());
 }
