@@ -1,19 +1,29 @@
-use candid::Nat;
+use candid::{Nat, Principal};
+use ic_stable_structures::memory_manager::MemoryManager;
 use swapic_dex_api_canister::{Args, UpgradeArgs};
-use swapic_dex_core::events::{Delivery, RefundReason};
+use swapic_dex_core::events::{self, Delivery, Event, RefundReason};
+use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{
     deposit_memo, DepositCall, ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferKind,
     WithdrawalAmounts,
 };
 use swapic_dex_core::ops::{self, Commit, WithdrawStart};
-use swapic_dex_core::store::Overlay;
-use swapic_dex_core::types::{Account, EventId, TokenId};
+use swapic_dex_core::store::{Overlay, Snapshot, StoreScan};
+use swapic_dex_core::types::{
+    Account, Config, EventId, Fee, FeeTier, IdCounters, Limits, PoolId, PositionId, TickSpacing,
+    TokenId, TokenInfo,
+};
 
 use super::*;
 use crate::custody::testkit::*;
-use crate::lifecycle::{upgrade, UpgradeError, Upgraded};
+use crate::event_log::UPGRADE_ROOM_BYTES;
+use crate::lifecycle::{install, upgrade, UpgradeError, Upgraded};
+use crate::state::config::{MAX_COMMIT_HASH_BYTES, MAX_FEE_TIERS, MAX_GUARDIANS};
 use crate::state::{mutate_state, read_state};
-use crate::testing::{LedgerCall, DEX, START};
+use crate::testing::{
+    add_token_info, cheap_event, fill_log, init_args, installed_state, ledger, token_info, user,
+    LedgerCall, SparseMemory, TestEnv, DEX, START,
+};
 
 const VERSION: BuildVersion = BuildVersion {
     major: 0,
@@ -183,7 +193,7 @@ fn only_stuck_records_named_once_with_a_block_exactly_when_executed_pass() {
     let pending_id = save(&custody, withdrawal(token).after_unknown(&lost, START))
         .id
         .0;
-    let too_many: Vec<_> = (0..=100)
+    let too_many: Vec<_> = (0..=MAX_RESOLUTIONS)
         .map(|_| resolution(stuck_id, false, None))
         .collect();
     let huge = TransferResolution {
@@ -191,7 +201,7 @@ fn only_stuck_records_named_once_with_a_block_exactly_when_executed_pass() {
         ..resolution(stuck_id, true, None)
     };
     let cases = [
-        (too_many, ResolveError::TooMany { count: 101 }),
+        (too_many, ResolveError::TooMany { count: 98 }),
         (
             vec![resolution(77, false, None)],
             ResolveError::NotFound { transfer_id: 77 },
@@ -237,7 +247,7 @@ fn only_stuck_records_named_once_with_a_block_exactly_when_executed_pass() {
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].block_index, Some(u128::MAX));
     assert!(check(&[]).unwrap().is_empty());
-    assert_eq!(MAX_RESOLUTIONS, 100);
+    assert_eq!(MAX_RESOLUTIONS, 97);
 }
 
 #[test]
@@ -435,4 +445,261 @@ fn an_upgrade_sends_a_late_swap_deposit_back_as_the_settle_timer_does() {
     ));
     assert_log_reruns();
     assert_invariants();
+}
+
+/// A token fee in the widest form of a u128: tag 2 and 16 bytes.
+const WIDEST_FEE: u128 = 1 << 120;
+
+/// A deposit amount as wide as `WIDEST_FEE`, so that its refund, less that fee, is as wide
+/// too. A hundred of them still fit 128 bits.
+const WIDEST_AMOUNT: u128 = 1 << 121;
+
+/// A version whose every number takes the widest form of a u32.
+const WIDEST_VERSION: BuildVersion = BuildVersion {
+    major: u32::MAX,
+    minor: u32::MAX,
+    patch: u32::MAX,
+};
+
+/// A 29-byte principal, the longest.
+const WIDEST_CALLER: Principal = user(0xC0);
+
+/// An account at its widest: a 29-byte owner and a subaccount.
+fn widest_account() -> Account {
+    Account::new(user(0xC1), Some([0xFF; 32]))
+}
+
+/// Writes the widest config and id counters straight to `state`, wider than any call writes:
+/// every list at its cap, every principal 29 bytes, every number in its widest form. So the
+/// `Upgraded` event, and every id a later event names, is as wide as it can be. The version
+/// and commit hash differ from `widest_upgrade`'s, so the upgrade writes the config row.
+fn widen<M: Memory>(state: &mut State<M>, env: &TestEnv) {
+    let widest = u32::MAX;
+    let config = Config {
+        version: BuildVersion {
+            patch: u32::MAX - 1,
+            ..WIDEST_VERSION
+        },
+        commit_hash: "e".repeat(MAX_COMMIT_HASH_BYTES),
+        sns_governance: user(0xC2),
+        guardians: (0..MAX_GUARDIANS)
+            .map(|n| user(0xC3 + u8::try_from(n).unwrap()))
+            .collect(),
+        protocol_fee_divisor: u8::MAX,
+        fee_tiers: (0..MAX_FEE_TIERS)
+            .map(|n| FeeTier {
+                fee: Fee::new(Fee::DENOMINATOR - 1 - u32::try_from(n).unwrap()).unwrap(),
+                tick_spacing: TickSpacing::new(TickSpacing::MAX).unwrap(),
+            })
+            .collect(),
+        limits: Limits {
+            max_swap_steps: widest,
+            max_quote_routes: widest,
+            max_quote_steps: widest,
+            max_page_size: widest,
+            max_events_per_page: widest,
+            max_in_flight_per_caller: widest,
+            max_in_flight_total: widest,
+            max_open_transfers_per_token: widest,
+            ledger_call_timeout_seconds: widest,
+            settle_interval_seconds: widest,
+            settle_batch: widest,
+        },
+        ..state.store.config()
+    };
+    let counters = IdCounters {
+        next_token_id: TokenId(u32::MAX - 1),
+        next_pool_id: PoolId(u32::MAX),
+        next_position_id: PositionId(u64::MAX),
+        next_transfer_id: TransferId(u64::MAX - 1_000),
+    };
+    let changes = Changes {
+        config: Some(config),
+        counters: Some(counters),
+        ..Changes::default()
+    };
+    let kind = EventKind::ProtocolFeeSet { divisor: u8::MAX };
+    state.commit(env, kind, changes).unwrap();
+}
+
+/// Approves a token whose fee is `WIDEST_FEE`.
+fn approve_widest<M: Memory>(state: &mut State<M>, env: &TestEnv) -> TokenId {
+    let info = TokenInfo {
+        fee: WIDEST_FEE,
+        ..token_info(ledger(9))
+    };
+    add_token_info(state, env, info)
+}
+
+/// Writes a lost swap deposit of `WIDEST_AMOUNT` from `widest_account()` to `state` as the
+/// canister does, then marks it Stuck. Resolved as executed, it is the largest kind of
+/// resolution: two events, and the second holds a whole new refund withdrawal and the id
+/// counters. Every other kind writes one event, or two with one balance row.
+fn save_stuck_swap_deposit<M: Memory>(
+    state: &mut State<M>,
+    env: &TestEnv,
+    token: TokenId,
+) -> TransferRecord {
+    let mut overlay = Overlay::new(&state.store);
+    let id = overlay.alloc_transfer_id().unwrap();
+    let call = DepositCall {
+        token,
+        from: widest_account(),
+        amount: WIDEST_AMOUNT,
+        purpose: Purpose::Swap,
+        memo: deposit_memo(id.0),
+        created_at_time: START,
+    };
+    let saved = call.record(id, EventId(state.log.len()));
+    overlay.set_transfer(id, Some(saved.clone()));
+    let kind = deposit_started(&saved, call.from);
+    state.commit(env, kind, overlay.into_changes()).unwrap();
+    let stuck = stuck(saved);
+    let mut overlay = Overlay::new(&state.store);
+    overlay.set_transfer(id, Some(stuck.clone()));
+    let kind = EventKind::TransferStuck { transfer: id };
+    state.commit(env, kind, overlay.into_changes()).unwrap();
+    stuck
+}
+
+/// The widest upgrade: the widest version and the longest commit hash.
+fn widest_upgrade(resolutions: Option<Vec<TransferResolution>>) -> Args {
+    Args::Upgrade(UpgradeArgs {
+        version: bity_ic_types::BuildVersion {
+            major: u32::MAX,
+            minor: u32::MAX,
+            patch: u32::MAX,
+        },
+        commit_hash: "f".repeat(MAX_COMMIT_HASH_BYTES),
+        resolve_transfers: resolutions,
+    })
+}
+
+/// The stored bytes of an event of `kind` and `changes` at its widest: the latest time and a
+/// 29-byte caller.
+fn widest_event_bytes(kind: EventKind, changes: Changes) -> u64 {
+    let event = Event {
+        time: u64::MAX,
+        caller: WIDEST_CALLER,
+        kind,
+        changes,
+        parent_hash: [0xFF; 32],
+    };
+    u64::try_from(events::encode(&event).unwrap().len()).unwrap()
+}
+
+/// The largest upgrade fits the room the log keeps for upgrades: its `Upgraded` event, then
+/// `MAX_RESOLUTIONS` resolutions of the largest kind, each event with every field at its
+/// widest (the time and the event ids of 64 bits, a 29-byte caller, the widest config, ids,
+/// amounts and block index). Each event also takes 8 bytes of the log's index.
+#[test]
+fn the_largest_upgrade_fits_the_room_the_log_keeps_for_upgrades() {
+    let env = TestEnv::new();
+    let mut state = installed_state(&env);
+    widen(&mut state, &env);
+    let token = approve_widest(&mut state, &env);
+    let deposit = save_stuck_swap_deposit(&mut state, &env, token);
+
+    // The two events `resolve_transfers` commits for the deposit: TransferResolved, then the
+    // settlement by the core rule, here at the latest time and event id.
+    let landed = [resolution(deposit.id.0, true, Some(u128::MAX))];
+    let [checked] = &check_resolutions(&state.store, &landed).unwrap()[..] else {
+        panic!("one resolution");
+    };
+    let widest = Commit {
+        now: u64::MAX,
+        event: EventId(u64::MAX),
+    };
+    let settled = settle_changes(&state.store, &checked.record, u128::MAX, false, widest)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(settled.kind, EventKind::DepositRefunded { .. }));
+    assert!(
+        settled.refund.is_some(),
+        "the deposit goes back to its wallet"
+    );
+    let resolved = EventKind::TransferResolved {
+        transfer: deposit.id,
+        executed: true,
+        block_index: Some(u128::MAX),
+        version: WIDEST_VERSION,
+    };
+    let resolution_bytes = widest_event_bytes(resolved, Changes::default())
+        + widest_event_bytes(settled.kind, settled.changes);
+
+    // The `Upgraded` event the upgrade itself commits, from a 29-byte caller.
+    env.set_caller(WIDEST_CALLER);
+    let upgraded = upgrade(&mut state, &env, widest_upgrade(None)).unwrap();
+    let upgraded_bytes = u64::try_from(state.log.get(upgraded.event).unwrap().len()).unwrap();
+
+    // (65,536 - 588) / 666 = 97: the 98th resolution would need 65,856 bytes in all.
+    let fit = (UPGRADE_ROOM_BYTES - upgraded_bytes) / resolution_bytes;
+    assert_eq!((upgraded_bytes, resolution_bytes, fit), (588, 666, 97));
+    assert_eq!(u64::try_from(MAX_RESOLUTIONS).unwrap(), fit);
+    assert!(8 * (1 + 2 * fit) <= UPGRADE_ROOM_BYTES);
+}
+
+/// Fix of the review finding on a full log: the events of an upgrade's resolutions use the
+/// room the log keeps for upgrades, as its `Upgraded` event does. `MAX_RESOLUTIONS` executed
+/// swap deposits, the largest kind, with the widest ids, amounts and accounts, settle in one
+/// upgrade on a full log, and the books owe exactly what landed. One resolution more is
+/// refused before anything is written.
+#[test]
+fn fix_an_upgrade_that_settles_the_most_transfers_lands_on_a_full_log() {
+    let env = TestEnv::new();
+    let manager = MemoryManager::init(SparseMemory::default());
+    let mut state = State::init(&manager);
+    install(&mut state, &env, Args::Init(init_args())).unwrap();
+    widen(&mut state, &env);
+    let token = approve_widest(&mut state, &env);
+    let deposits: Vec<TransferRecord> = (0..MAX_RESOLUTIONS)
+        .map(|_| save_stuck_swap_deposit(&mut state, &env, token))
+        .collect();
+    assert!(fill_log(&mut state, &env, &manager) > 1_000);
+    assert_eq!(
+        state.commit(&env, cheap_event(), Changes::default()),
+        Err(CommitError::LogFull)
+    );
+    env.set_caller(WIDEST_CALLER);
+    let landed = |deposit: &TransferRecord| resolution(deposit.id.0, true, Some(u128::MAX));
+    let resolutions: Vec<TransferResolution> = deposits.iter().map(landed).collect();
+
+    let full = state.log.len();
+    let before = Snapshot::of(&state.store).encode();
+    let one_more = [resolutions.clone(), vec![landed(&deposits[0])]].concat();
+    assert_eq!(
+        upgrade(&mut state, &env, widest_upgrade(Some(one_more))),
+        Err(UpgradeError::Resolution(ResolveError::TooMany {
+            count: MAX_RESOLUTIONS + 1
+        }))
+    );
+    assert_eq!(state.log.len(), full);
+    assert_eq!(Snapshot::of(&state.store).encode(), before);
+
+    let upgraded = upgrade(&mut state, &env, widest_upgrade(Some(resolutions))).unwrap();
+    assert_eq!(upgraded.event, EventId(full));
+    let settled = u64::try_from(MAX_RESOLUTIONS).unwrap();
+    assert_eq!(state.log.len(), full + 1 + 2 * settled);
+    // Each deposit went back to its wallet as one refund withdrawal that holds all of it, and
+    // no balance changed: the books owe exactly what landed.
+    let open = state.store.scan_transfers();
+    let open_ids: Vec<TransferId> = open.iter().map(|(id, _)| *id).collect();
+    assert_eq!(open_ids, upgraded.refunds);
+    for (_, record) in &open {
+        assert_eq!(record.purpose, Purpose::Refund);
+        assert_eq!(
+            record.kind,
+            TransferKind::Withdrawal {
+                to: widest_account()
+            }
+        );
+        assert_eq!(record.in_transit(), Some(WIDEST_AMOUNT));
+    }
+    assert_eq!(state.store.balance(&widest_account(), token), 0);
+    assert_eq!(invariants::check(&state.store), Vec::new());
+    // Every event outside an upgrade is still refused.
+    assert_eq!(
+        state.commit(&env, cheap_event(), Changes::default()),
+        Err(CommitError::LogFull)
+    );
 }

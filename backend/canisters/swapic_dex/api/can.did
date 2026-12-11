@@ -1138,7 +1138,7 @@ type TreasuryAction = variant {
 };
 // The argument of every upgrade.
 type UpgradeArgs = record {
-  // The outcome of Stuck transfers, as voters checked them on the ledger. At most 100.
+  // The outcome of Stuck transfers, as voters checked them on the ledger. At most 97.
   resolve_transfers : opt vec TransferResolution;
   version : BuildVersion;
   commit_hash : text;

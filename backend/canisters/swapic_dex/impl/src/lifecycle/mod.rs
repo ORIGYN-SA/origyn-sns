@@ -143,8 +143,18 @@ pub fn install<M: Memory>(
 }
 
 /// Every later version: checks the stored layout and the transfer resolutions, records the
-/// new version and logs `Upgraded`, then settles each resolved Stuck transfer.
+/// new version and logs `Upgraded`, then settles each resolved Stuck transfer. All of it runs
+/// `upgrading`, so its events may use the room the log keeps for upgrades.
 pub fn upgrade<M: Memory>(
+    state: &mut State<M>,
+    env: &impl Env,
+    args: Args,
+) -> Result<Upgraded, UpgradeError> {
+    state.upgrading(|state| upgrade_steps(state, env, args))
+}
+
+/// The steps of `upgrade`.
+fn upgrade_steps<M: Memory>(
     state: &mut State<M>,
     env: &impl Env,
     args: Args,

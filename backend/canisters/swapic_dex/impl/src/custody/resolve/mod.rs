@@ -19,8 +19,11 @@ use crate::env::Env;
 use crate::state::{CommitError, State};
 use crate::wire::u128_from_nat;
 
-/// Resolutions one upgrade may carry.
-pub const MAX_RESOLUTIONS: usize = 100;
+/// Resolutions one upgrade may carry: as many of the largest kind (an executed swap deposit
+/// sent back to its wallet) as fit the room the event log keeps for upgrades, after the
+/// largest `Upgraded` event. So an upgrade lands on a full log with every resolution it
+/// carries (test `the_largest_upgrade_fits_the_room_the_log_keeps_for_upgrades`).
+pub const MAX_RESOLUTIONS: usize = 97;
 
 /// Why an upgrade's resolutions were refused.
 #[derive(Clone, Debug, PartialEq, Eq)]

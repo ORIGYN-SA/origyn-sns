@@ -164,6 +164,43 @@ fn an_upgrade_that_resolves_a_transfer_that_is_not_stuck_fails_and_changes_nothi
     });
 }
 
+/// An upgrade may settle 97 Stuck transfers (`MAX_RESOLUTIONS`): as many of the largest kind
+/// as fit the room the event log keeps for upgrades. One more fails the upgrade before
+/// anything changes, and the old code runs on with its state as it was.
+#[test]
+fn an_upgrade_with_more_resolutions_than_fit_fails_and_the_old_code_runs_on() {
+    with_installed_dex(|env| {
+        let config = env.config();
+        let events = download_event_log(env).blocks;
+        let resolutions = (0..98)
+            .map(|transfer_id| TransferResolution {
+                transfer_id,
+                executed: false,
+                block_index: None,
+            })
+            .collect();
+        let upgrade = resolving_args(resolutions);
+
+        env.propose_upgrade(&upgrade);
+
+        assert_unchanged(env, &config, &events);
+        let refusal = env
+            .install_code_as(
+                env.sns.root_id,
+                CanisterInstallMode::Upgrade(None),
+                &upgrade,
+            )
+            .unwrap_err();
+        assert!(
+            refusal
+                .reject_message
+                .contains("upgrade refused: Resolution(TooMany { count: 98 })"),
+            "{refusal:?}"
+        );
+        assert_unchanged(env, &config, &events);
+    });
+}
+
 /// The config of a later layout: version 2, then a second field that this code reads as a
 /// `BuildVersion` and that layout stores as text, so this code cannot decode it. CBOR: an array
 /// of two items, 2 and "later".

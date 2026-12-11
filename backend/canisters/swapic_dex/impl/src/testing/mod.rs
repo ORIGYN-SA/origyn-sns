@@ -3,7 +3,7 @@
 //! installed.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -17,7 +17,7 @@ use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
 use futures::FutureExt;
 use ic_cdk::call::RejectCode;
-use ic_stable_structures::memory_manager::MemoryManager;
+use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
 use ic_stable_structures::{Memory, VectorMemory};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
@@ -26,7 +26,7 @@ use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromErro
 use swapic_dex_api_canister::{Args, FeeTier, InitArgs};
 use swapic_dex_core::events::EventKind;
 use swapic_dex_core::journal::ErrorText;
-use swapic_dex_core::store::Overlay;
+use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::{
     EventId, Fee, LedgerKind, PoolId, PoolState, TickSpacing, TokenId, TokenInfo,
 };
@@ -129,17 +129,22 @@ pub fn token_info(ledger: Principal) -> TokenInfo {
 
 /// Adds `token_info(ledger)` to `state` with a `TokenApproved` event, as an approval would.
 pub fn add_token(state: &mut TestState, env: &TestEnv, ledger: Principal) -> TokenId {
+    add_token_info(state, env, token_info(ledger))
+}
+
+/// Adds `info` to `state` with a `TokenApproved` event, as an approval would.
+pub fn add_token_info<M: Memory>(state: &mut State<M>, env: &TestEnv, info: TokenInfo) -> TokenId {
     let mut overlay = Overlay::new(&state.store);
     let id = overlay.alloc_token_id().expect("TestEnv: token ids left");
     let token = TokenInfo {
         approved_event: EventId(state.log.len()),
-        ..token_info(ledger)
+        ..info
     };
     overlay.set_token(id, token.clone());
     let changes = overlay.into_changes();
     let kind = EventKind::TokenApproved {
         token: id,
-        ledger,
+        ledger: token.ledger,
         symbol: token.symbol,
         decimals: token.decimals,
         fee: token.fee,
@@ -245,6 +250,77 @@ impl Memory for CappedMemory {
     fn write(&self, offset: u64, src: &[u8]) {
         self.inner.write(offset, src);
     }
+}
+
+/// Stable memory as large as the memory manager can address, that keeps only the pages
+/// written: the manager's own cap of 32,768 buckets is reached without 256 GiB of bytes.
+#[derive(Clone, Default)]
+pub struct SparseMemory {
+    pages: Rc<RefCell<BTreeMap<u64, Vec<u8>>>>,
+    size: Rc<Cell<u64>>,
+}
+
+const PAGE: usize = 65_536;
+
+impl Memory for SparseMemory {
+    fn size(&self) -> u64 {
+        self.size.get()
+    }
+
+    fn grow(&self, pages: u64) -> i64 {
+        let old = self.size.get();
+        self.size.set(old + pages);
+        i64::try_from(old).unwrap()
+    }
+
+    fn read(&self, offset: u64, dst: &mut [u8]) {
+        let pages = self.pages.borrow();
+        let mut at = usize::try_from(offset).unwrap();
+        for byte in dst.iter_mut() {
+            *byte = pages
+                .get(&((at / PAGE) as u64))
+                .map_or(0, |page| page[at % PAGE]);
+            at += 1;
+        }
+    }
+
+    fn write(&self, offset: u64, src: &[u8]) {
+        let mut pages = self.pages.borrow_mut();
+        let mut at = usize::try_from(offset).unwrap();
+        for byte in src {
+            let page = pages
+                .entry((at / PAGE) as u64)
+                .or_insert_with(|| vec![0; PAGE]);
+            page[at % PAGE] = *byte;
+            at += 1;
+        }
+    }
+}
+
+/// An event with no changes that the log of `fill_log` still has room for, until it is
+/// full.
+pub fn cheap_event() -> EventKind {
+    EventKind::ProtocolFeeSet { divisor: 0 }
+}
+
+/// Fills the event log of `state`, whose memories `manager` holds: a memory the state does
+/// not use takes every bucket the manager has left, then events with no changes fill the
+/// log until `cheap_event` is refused. Returns how many it committed.
+pub fn fill_log<M: Memory>(state: &mut State<M>, env: &TestEnv, manager: &MemoryManager<M>) -> u32 {
+    let other = manager.get(MemoryId::new(254));
+    while other.grow(128) >= 0 {}
+    let config = state.store.config();
+    let large = || EventKind::Installed {
+        config: config.clone(),
+    };
+    let mut committed = 0u32;
+    let kinds: [&dyn Fn() -> EventKind; 2] = [&large, &cheap_event];
+    for kind in kinds {
+        while state.commit(env, kind(), Changes::default()).is_ok() {
+            committed += 1;
+        }
+    }
+    committed
 }
 
 /// In-memory stable memory that counts its reads, to show which rows a query touches.

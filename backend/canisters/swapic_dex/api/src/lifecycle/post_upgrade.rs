@@ -7,7 +7,7 @@ use serde::Deserialize;
 pub struct UpgradeArgs {
     pub version: BuildVersion,
     pub commit_hash: String,
-    /// The outcome of Stuck transfers, as voters checked them on the ledger. At most 100.
+    /// The outcome of Stuck transfers, as voters checked them on the ledger. At most 97.
     pub resolve_transfers: Option<Vec<TransferResolution>>,
 }
 
