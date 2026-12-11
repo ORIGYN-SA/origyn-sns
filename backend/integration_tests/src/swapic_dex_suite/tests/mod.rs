@@ -6,6 +6,7 @@ mod custody;
 mod exploits;
 mod findings;
 mod fix_build;
+mod fix_money;
 mod governance;
 mod install;
 mod limits;

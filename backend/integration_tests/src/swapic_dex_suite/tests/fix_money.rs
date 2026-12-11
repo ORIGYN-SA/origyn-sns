@@ -1,0 +1,168 @@
+//! The money items of the fix round, on PocketIC: a withdrawal whose calls wait on a ledger
+//! while an SNS proposal lowers the ledger call timeout under them (FR01, with FR02 and FR03).
+
+use candid::Nat;
+use icrc_ledger_types::icrc1::account::Account;
+use icrc_ledger_types::icrc1::transfer::TransferArg;
+use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister::{LimitsUpdate, SettingsAction};
+use swapic_dex_core::events::EventKind;
+use swapic_dex_core::types::TransferId;
+
+use crate::swapic_dex_suite::setup::custody::{
+    alice, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
+};
+use crate::swapic_dex_suite::setup::fake_ledger::{Method, Misbehaviour, OutgoingCall};
+use crate::swapic_dex_suite::setup::governance::assert_executed;
+
+const AMOUNT: u128 = 1_000;
+
+/// What alice holds in the DEX before she withdraws.
+const HELD: u128 = 100_000;
+
+/// The ledger call timeout the SNS sets while the withdrawal's first call waits.
+const LOWERED_SECONDS: u64 = 10;
+
+/// The audit's v02 scenario with today's longest wait. A withdrawal's own call A waits on a
+/// ledger that refuses it and holds the refusal, and an SNS proposal lowers the ledger call
+/// timeout from 50 s to 10 s meanwhile. Nothing is sent again while A waits. A's wait ends with
+/// its answer lost, so the settle timer sends the identical call B, which first waits on a
+/// held call to another ledger: B's own 10 s wait ends with its answer lost too. A's refusal
+/// comes after that and reaches nothing, and B executes on the ledger. The next identical call
+/// gets Duplicate of B. The recipient is paid once, alice is debited once, and the DEX holds
+/// exactly what its books say, so the closing checks run in full, solvency included.
+#[test]
+fn fix_withdrawal_takeover_with_lowered_timeout_pays_once() {
+    with_custody(|c| {
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        let delay = c.fake_ledger(c.fake_other);
+        c.deposit_ok(token, alice(), HELD);
+        let dex_wallet_start = c.dex_wallet(token);
+        let alice_wallet_start = c.wallet(token, alice());
+        let before = c.solvency(token);
+        assert_eq!(before.held, before.books, "{before:?}");
+
+        // A, the withdrawal's own call: refused with TemporarilyUnavailable, reply held.
+        fake.fail_next(
+            Method::Transfer,
+            TransferFromError::TemporarilyUnavailable,
+            1,
+        );
+        fake.hold_next(1);
+        // B, the next transfer: first waits for a call to the other fake ledger, whose reply
+        // is held, then executes as usual.
+        let wait = OutgoingCall::new(
+            c.fake_other.ledger,
+            "icrc1_transfer",
+            TransferArg {
+                from_subaccount: None,
+                to: Account {
+                    owner: user(9),
+                    subaccount: None,
+                },
+                fee: None,
+                created_at_time: None,
+                memo: None,
+                amount: Nat::from(1u8),
+            },
+        );
+        fake.misbehave_next(Method::Transfer, Misbehaviour::Reenter(wait), 1);
+        delay.hold_next(1);
+
+        let start = c.event_count();
+        let call = c.submit_withdraw(alice(), token, AMOUNT, None);
+        c.rounds(5);
+        assert!(!c.finished(&call));
+
+        // The SNS lowers the timeout while A waits inside its own 50 s wait.
+        let lowered = LimitsUpdate {
+            ledger_call_timeout_seconds: Some(LOWERED_SECONDS as u32),
+            ..LimitsUpdate::default()
+        };
+        assert_executed(
+            &c.dex
+                .propose_settings(vec![SettingsAction::SetLimits(lowered)]),
+        );
+        let limits = c.dex.config().limits;
+        assert_eq!(
+            u64::from(limits.ledger_call_timeout_seconds),
+            LOWERED_SECONDS
+        );
+
+        // Nothing is sent again while A waits, whatever the settle timer does meanwhile.
+        c.advance(TIMEOUT_SECONDS - 15);
+        assert!(!c.finished(&call));
+        assert_eq!(fake.received_through(Method::Transfer).len(), 1);
+
+        // A's wait ends with its answer lost: the withdrawal waits for the settle timer.
+        c.advance(20);
+        let id = CustodyEnv::pending_withdrawal(c.outcome(call));
+        let mut runs = 0;
+        while fake.received_through(Method::Transfer).len() < 2 {
+            assert!(runs < 3, "the settle timer never sent the call again");
+            c.run_settle_timer();
+            runs += 1;
+        }
+        let sent = fake.received_through(Method::Transfer);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].arg, sent[1].arg, "B is A's call");
+
+        // B waits on the other ledger past its own 10 s wait: its answer is lost too.
+        c.advance(LOWERED_SECONDS + 1);
+        assert_eq!(c.status_of(id), Open::Pending);
+        // A's refusal comes now and reaches nothing; then B executes on the ledger.
+        fake.release();
+        delay.release();
+        c.rounds(10);
+        assert_eq!(c.wallet(token, alice()) - alice_wallet_start, AMOUNT);
+        assert_eq!(
+            c.status_of(id),
+            Open::Pending,
+            "the DEX never saw B execute"
+        );
+
+        // The next identical call gets Duplicate of B, and the record closes as paid.
+        c.run_settle_timer();
+        assert!(c.transfers().is_empty());
+        assert_eq!(fake.received_through(Method::Transfer).len(), 3);
+        let paid = c.wallet(token, alice()) - alice_wallet_start;
+        let spent = dex_wallet_start - c.dex_wallet(token);
+        assert_eq!(paid, AMOUNT, "the recipient was paid once");
+        assert_eq!(spent, AMOUNT + FAKE_FEE, "the DEX's account paid once");
+        assert_eq!(c.balance(alice(), token), HELD - AMOUNT - FAKE_FEE);
+        let after = c.solvency(token);
+        assert!(!after.open, "{after:?}");
+        assert_eq!(after.held, after.books, "no shortfall: {after:?}");
+
+        // The record's own events: started, two lost answers, then settled by Duplicate.
+        let record: Vec<EventKind> = c
+            .kinds_since(start)
+            .into_iter()
+            .filter(|kind| !matches!(kind, EventKind::LimitsSet { .. }))
+            .collect();
+        let numbers: Vec<u8> = record.iter().map(EventKind::number).collect();
+        // WithdrawStarted, TransferPending twice, TransferSettled.
+        assert_eq!(numbers, [10, 18, 18, 16], "{record:?}");
+        let transfers: Vec<Option<TransferId>> = record.iter().map(transfer_of).collect();
+        assert_eq!(transfers, [Some(TransferId(id)); 4]);
+        let duplicate = matches!(
+            record.last(),
+            Some(EventKind::TransferSettled {
+                duplicate: true,
+                ..
+            })
+        );
+        assert!(duplicate, "{record:?}");
+    });
+}
+
+/// The transfer an event of a withdrawal names; `None` for every other kind.
+fn transfer_of(kind: &EventKind) -> Option<TransferId> {
+    match kind {
+        EventKind::WithdrawStarted { transfer, .. }
+        | EventKind::TransferPending { transfer, .. }
+        | EventKind::TransferSettled { transfer, .. } => Some(*transfer),
+        _ => None,
+    }
+}
