@@ -1,3 +1,4 @@
+pub mod archive_lock;
 pub mod forward_swap;
 pub mod free_calls;
 pub mod reverse_swap;

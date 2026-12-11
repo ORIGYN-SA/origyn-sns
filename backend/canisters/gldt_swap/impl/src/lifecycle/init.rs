@@ -1,7 +1,6 @@
 use crate::bridge::config::apply_bridge_upgrade;
 use crate::model::swap_configs::SwapConfigs;
 use crate::state::init_icrc3;
-use crate::state::start_default_archive_job;
 use ic_cdk_macros::init;
 use tracing::info;
 use utils::env::CanisterEnv;
@@ -44,7 +43,7 @@ fn init(args: Args) {
 
             init_canister(runtime_state);
             init_icrc3(init_args.icrc3_config);
-            start_default_archive_job();
+            crate::jobs::archive_blocks::start_jobs();
 
             // NOTE: run only in real canister
             #[cfg(not(feature = "inttest"))]

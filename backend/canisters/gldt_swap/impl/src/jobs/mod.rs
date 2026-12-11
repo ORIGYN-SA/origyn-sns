@@ -1,3 +1,4 @@
+pub mod archive_blocks;
 pub mod manage_token_supply;
 pub mod settle_swaps;
 pub mod transfer_fees;
