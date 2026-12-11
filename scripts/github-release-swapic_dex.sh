@@ -76,10 +76,12 @@ DRAFT_ID=""
 
 # One call to the GitHub API. The token reaches curl in a header file, never on its command
 # line. Writes the body of the answer to $WORK/answer and prints its HTTP status (000 when
-# there is no answer).
+# there is no answer). A call that stalls ends after 5 minutes, the largest upload (the wasm,
+# under 2 MB) included, so the script stops long before the job's timeout and still deletes
+# its draft.
 github() {
   : > "$WORK/answer"
-  curl -sS -o "$WORK/answer" -w '%{http_code}' -H "@$WORK/auth" \
+  curl -sS --connect-timeout 20 --max-time 300 -o "$WORK/answer" -w '%{http_code}' -H "@$WORK/auth" \
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@" || true
 }
 
