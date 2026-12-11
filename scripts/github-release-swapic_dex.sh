@@ -220,13 +220,16 @@ upload "$WASM_GZ" swapic_dex_canister.wasm.gz
 upload "$WORK/swapic_dex_canister.wasm.gz.sha256" swapic_dex_canister.wasm.gz.sha256
 upload "$CAN_DID" can.did
 
-# The tag may have moved since the first lookup. On another commit, GitHub would publish the
-# release on that commit: the trap deletes the draft instead.
+# The tag may have moved or gone since the first lookup. On another commit, GitHub would publish
+# the release on that commit; with no tag, it would make a lightweight one. In both cases the
+# trap deletes the draft instead.
 find_tag
-[[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
-  || fail "the tag $CI_COMMIT_TAG reached GitHub on the commit $TAG_AT, not on $CI_COMMIT_SHA"
+[[ $TAG_AT == "$CI_COMMIT_SHA" ]] \
+  || fail "right before the publication, GitHub has the tag $CI_COMMIT_TAG on ${TAG_AT:-no commit}," \
+    "not on $CI_COMMIT_SHA"
 
-# Published last. GitHub makes the tag on target_commitish now, when it has none.
+# Published last. Only a tag deleted since the lookup above would let GitHub make one now, on
+# target_commitish, so on this commit.
 STATUS=$(github -X PATCH -H "Content-Type: application/json" --data-binary '{"draft":false}' \
   "$API/repos/$GITHUB_REPO/releases/$ID")
 expect 200 "the publication of the release"
