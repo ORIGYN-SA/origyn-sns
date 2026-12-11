@@ -279,12 +279,30 @@ fn the_debug_methods_do_not_exist_in_release_builds() {
     }
 }
 
+/// In inttest builds the debug methods take ingress from SNS governance only, and
+/// `debug_replace_config_bytes` from any signed caller, without reading the config.
 #[cfg(feature = "inttest")]
 #[test]
-fn the_debug_methods_stay_callable_in_inttest_builds() {
-    for (method, _) in DEBUG_METHODS {
-        assert_eq!(refused(method, user(1), 0), None, "{method}");
+fn the_debug_methods_take_ingress_only_from_their_caller_in_inttest_builds() {
+    for (method, ingress) in DEBUG_METHODS {
+        if method == "debug_replace_config_bytes" {
+            assert_eq!(ingress, Ingress::Signed);
+            continue;
+        }
+        assert_eq!(refused(method, GOVERNANCE, 0), None, "{method}");
+        for caller in [Principal::anonymous(), user(1), GUARDIANS[0]] {
+            assert_eq!(
+                refused(method, caller, 0),
+                Some(IngressRefusal::GovernanceOnly { method }),
+                "{method}"
+            );
+        }
     }
-    assert_eq!(refused("debug_state_dump", Principal::anonymous(), 0), None);
-    assert_eq!(refused("debug_custody", Principal::anonymous(), 0), None);
+    let undecodable = || -> Config { panic!("the config was read") };
+    let method = "debug_replace_config_bytes";
+    assert_eq!(refusal(method, user(1), 0, undecodable), None);
+    assert_eq!(
+        refusal(method, Principal::anonymous(), 0, undecodable),
+        Some(IngressRefusal::Anonymous { method })
+    );
 }

@@ -415,17 +415,24 @@ impl DexEnv {
         )
     }
 
+    /// The caller the test hooks of the inttest build take: SNS governance, as the installed
+    /// config names it. The events they commit name it as the caller.
+    pub fn debug_caller(&self) -> Principal {
+        self.sns.governance_id
+    }
+
     /// The `debug_state_dump` query: the whole state as `swapic_dex_core::store::Snapshot`.
     pub fn state_dump(&self) -> Vec<u8> {
-        swapic_dex::debug_state_dump(&self.pic.borrow(), random_principal(), self.dex, &())
+        swapic_dex::debug_state_dump(&self.pic.borrow(), self.debug_caller(), self.dex, &())
     }
 
     /// The `debug_replace_config_bytes` update: stores `bytes` as the config's bytes and
-    /// returns the old ones.
+    /// returns the old ones. It runs while the stored config does not decode, so it takes no
+    /// SNS governance check: only a controller of the DEX, here SNS root, may call it.
     pub fn replace_config_bytes(&self, bytes: Vec<u8>) -> Vec<u8> {
         swapic_dex::debug_replace_config_bytes(
             &self.pic.borrow(),
-            random_principal(),
+            self.sns.root_id,
             self.dex,
             &bytes,
         )

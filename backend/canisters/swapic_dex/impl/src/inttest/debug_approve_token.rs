@@ -23,7 +23,7 @@ pub struct DebugApproveTokenArgs {
 
 /// Approves a token with a `TokenApproved` event, as the SNS approval would, for the custody
 /// tests. Returns the token id.
-#[update]
+#[update(hidden = true, guard = "crate::guards::caller_is_sns_governance")]
 fn debug_approve_token(args: DebugApproveTokenArgs) -> Result<u32, String> {
     let fee = u128_from_nat(&args.fee).ok_or("the fee does not fit 128 bits")?;
     let minting_account = args

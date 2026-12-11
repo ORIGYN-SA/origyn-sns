@@ -30,7 +30,7 @@ pub struct DebugCustody {
 
 /// The settle timer, the open transfer counts and the waiting deposit calls, for the
 /// integration tests: the solvency check counts waiting deposits as open.
-#[query]
+#[query(hidden = true, guard = "crate::guards::caller_is_sns_governance")]
 fn debug_custody() -> DebugCustody {
     let snapshot = custody::snapshot();
     read_state(|state| {
