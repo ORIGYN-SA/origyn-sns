@@ -474,14 +474,23 @@ fn approve_token<S: Store>(
     })
 }
 
+/// Checks a tier's fee as AddFeeTier does: 1 to `MAX_TIER_FEE_PIPS` pips. The install checks
+/// its tiers with it too.
+pub fn check_tier_fee(tier: FeeTier) -> Result<(), ActionError> {
+    let pips = tier.fee.pips();
+    if (1..=MAX_TIER_FEE_PIPS).contains(&pips) {
+        Ok(())
+    } else {
+        Err(ActionError::TierFeeOutOfRange { pips })
+    }
+}
+
 fn add_fee_tier<S: Store>(
     overlay: &mut Overlay<S>,
     tier: FeeTier,
 ) -> Result<EventKind, ActionError> {
+    check_tier_fee(tier)?;
     let pips = tier.fee.pips();
-    if !(1..=MAX_TIER_FEE_PIPS).contains(&pips) {
-        return Err(ActionError::TierFeeOutOfRange { pips });
-    }
     let mut config = overlay.config();
     if config.fee_tier(pips).is_some() {
         return Err(ActionError::TierExists { pips });
