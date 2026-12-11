@@ -3,15 +3,17 @@
 //!
 //! An approval reads the ledger's metadata, fee, minting account and standards, asks the
 //! management canister for its controllers and module hash, and makes one
-//! `icrc2_transfer_from` call that can move nothing: from an account of the DEX that never
-//! approved anyone, for 1 token. A ledger that lists ICRC-2 answers it with its own error; a
-//! ledger that only claims ICRC-2 cannot answer it at all.
+//! `icrc2_transfer_from` call, the ICRC-2 check: 1 token from an account of the DEX that never
+//! approved anyone. A ledger that enforces allowances refuses it with its own error, which
+//! shows it has a working `icrc2_transfer_from`; a ledger that only claims ICRC-2 cannot answer
+//! it at all. A ledger that executes the check does not enforce allowances: it moves 1 unit
+//! from the check subaccount, and the approval is refused.
 //!
 //! The amount is 1, not 0: DFINITY's ledger checks the allowance against the amount plus the
 //! fee before it touches a balance. With a fee of 0 and an amount of 0 that check passes, and
 //! once anyone has sent the probe account a unit the call traps, so one unit would block the
-//! approval of every zero-fee token. With an amount of 1 the check always refuses: no spender
-//! was ever approved.
+//! approval of every zero-fee token. With an amount of 1 the allowance check refuses it,
+//! whatever the fee: no spender was ever approved.
 
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
@@ -26,7 +28,8 @@ use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::wire::u128_from_nat;
 
 /// The subaccount the `icrc2_transfer_from` of an approval asks 1 token from. The DEX
-/// approves no spender for any of its accounts, so no ledger can move anything from it.
+/// approves no spender for any of its accounts, so a ledger that enforces allowances refuses
+/// the check; one that executes it anyway moves 1 unit from this subaccount.
 pub const PROBE_SUBACCOUNT: [u8; 32] = [0xFF; 32];
 
 /// The metadata keys of the symbol and the decimals.
@@ -64,6 +67,9 @@ pub enum ReadError {
     FeeTooLarge,
     /// The management canister gave a module hash that is not 32 bytes.
     BadModuleHash { len: usize },
+    /// The ledger executed the ICRC-2 check, which no allowance permits: it does not enforce
+    /// allowances.
+    CheckExecuted,
 }
 
 /// Reads ledgers for the governance actions.
@@ -99,8 +105,12 @@ impl<L: LedgerClient> Reader<'_, L> {
             .collect();
         let info = value("canister_info", info)?;
         let module_hash = info.module_hash.map(module_hash).transpose()?;
-        // Any reply of its type will do: a ledger error is what a real ICRC-2 ledger answers.
-        let _: Result<Nat, TransferFromError> = answer("icrc2_transfer_from", probe)?;
+        // A ledger error is what a ledger that enforces allowances answers. A block index
+        // means the ledger moved a unit no allowance permits.
+        let check: Result<Nat, TransferFromError> = answer("icrc2_transfer_from", probe)?;
+        if check.is_ok() {
+            return Err(ReadError::CheckExecuted);
+        }
         Ok(LedgerFacts {
             symbol,
             decimals,
@@ -119,7 +129,7 @@ impl<L: LedgerClient> Reader<'_, L> {
     }
 
     /// The `icrc2_transfer_from` of an approval: 1 token from the DEX's probe subaccount to
-    /// its default account, which a real ICRC-2 ledger refuses for want of an allowance.
+    /// its default account, which a ledger that enforces allowances refuses for want of one.
     pub fn probe(&self) -> TransferFromArgs {
         TransferFromArgs {
             spender_subaccount: None,
@@ -255,6 +265,9 @@ impl ReadError {
             Self::BadModuleHash { len } => {
                 format!("canister_info gave a module hash of {len} bytes, not 32")
             }
+            Self::CheckExecuted => "icrc2_transfer_from: the ledger executed the ICRC-2 check, \
+                                    which no allowance permits, so it does not enforce allowances"
+                .to_owned(),
         }
     }
 }

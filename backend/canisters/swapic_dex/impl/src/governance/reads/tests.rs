@@ -64,10 +64,10 @@ fn an_approval_reads_everything_it_checks_with_the_bounded_wait() {
     );
 }
 
-/// The ICRC-2 check moves nothing: 1 token from a DEX account that approved no spender, to
-/// the DEX itself, with no fee, memo or time, so no ledger could ever take it as a transfer.
+/// The ICRC-2 check asks 1 token from a DEX account that approved no spender, to the DEX
+/// itself, with no fee, memo or time, so a ledger that enforces allowances refuses it.
 #[test]
-fn the_icrc_2_check_moves_nothing() {
+fn the_icrc_2_check_asks_1_token_from_an_account_that_approved_no_spender() {
     let test = TestLedger::new();
     let probe = reader(&test).probe();
     assert_eq!(probe.amount, Nat::from(1u8));
@@ -82,11 +82,17 @@ fn the_icrc_2_check_moves_nothing() {
     );
 }
 
-/// Any reply of `icrc2_transfer_from`'s type shows the method is there, even `Ok`.
+/// A ledger error of any kind answers the ICRC-2 check: the ledger has a working
+/// `icrc2_transfer_from`. A block index means the ledger executed the check, moving 1 unit
+/// from the check subaccount, which no allowance permits: it does not enforce allowances, and
+/// the approval is refused.
 #[test]
-fn any_reply_to_the_icrc_2_check_will_do() {
+fn a_ledger_that_executes_the_icrc_2_check_is_refused() {
     let facts = facts_with(|test| test.reply_transfer_from(LedgerOutcome::Ok(Nat::from(5u8))));
-    // The honest answers come after the Ok, so the probe takes the Ok first.
+    // The honest answers come after the Ok, so the check takes the Ok first.
+    assert_eq!(facts, Err(ReadError::CheckExecuted));
+    let busy = LedgerOutcome::LedgerError(TransferFromError::TemporarilyUnavailable);
+    let facts = facts_with(|test| test.reply_transfer_from(busy));
     assert_eq!(facts, Ok(ck_usdc_facts()));
 }
 
@@ -352,6 +358,11 @@ fn every_read_error_reads_as_text() {
         (
             ReadError::BadModuleHash { len: 0 },
             "canister_info gave a module hash of 0 bytes, not 32",
+        ),
+        (
+            ReadError::CheckExecuted,
+            "icrc2_transfer_from: the ledger executed the ICRC-2 check, which no allowance \
+             permits, so it does not enforce allowances",
         ),
     ];
     for (error, text) in cases {
