@@ -111,8 +111,9 @@ swapic_dex production build:
     expire_in: 6 months
 
 # Publishes the GitHub release of the tag. The other canisters use the shared github release job
-# of .canister_deploys.yml, which has the same tag rules but needs only the production build, so
-# it can publish before or despite failed integration tests (h25.2). This job closes that gap:
+# of .canister_deploys.yml. Both take the same GitHub steps (scripts/github-release-functions.sh),
+# but the shared job needs only the production build, so it can publish before or despite failed
+# integration tests (h25.2), and it also publishes on -reinstall tags. This job does neither:
 # - it runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, never for a -reinstall tag or a
 #   branch, and only by hand, once the jobs it needs passed: a person decides when the release
 #   goes public, as with the shared job and the production deploy;
