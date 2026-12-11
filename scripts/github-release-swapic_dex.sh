@@ -76,6 +76,7 @@ NOTES=$(printf '%s\n' \
 
 WORK=$(mktemp -d)
 DRAFT_ID=""
+PUBLISHED=""
 
 # One call to the GitHub API. The token reaches curl in a header file, never on its command
 # line. Writes the body of the answer to $WORK/answer and prints its HTTP status (000 when
@@ -95,7 +96,8 @@ expect() {
 }
 
 # When the script stops after it made the draft and before it published it: deletes the draft.
-# A release that is public is never deleted.
+# A release that is public is never deleted: when the script stops after the publication, before
+# it saw the tag on this commit, it asks for a check by hand.
 cleanup() {
   if [[ -n $DRAFT_ID ]]; then
     if [[ $(github "$API/repos/$GITHUB_REPO/releases/$DRAFT_ID") == 200 ]] \
@@ -105,30 +107,43 @@ cleanup() {
     else
       echo "Check the release $DRAFT_ID of $GITHUB_REPO on GitHub by hand." >&2
     fi
+  elif [[ -n $PUBLISHED ]]; then
+    echo "The release $CI_COMMIT_TAG of $GITHUB_REPO is public, but its tag was not seen on the" \
+      "commit $CI_COMMIT_SHA: check it by hand." >&2
   fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
+# Sets TAG_AT to the commit that the tag CI_COMMIT_TAG is on in GitHub, or to nothing when GitHub
+# has no such tag. An annotated tag is followed to its commit.
+find_tag() {
+  local object type sha
+  STATUS=$(github "$API/repos/$GITHUB_REPO/git/matching-refs/tags/$CI_COMMIT_TAG")
+  expect 200 "the tag lookup"
+  object=$(jq -c --arg ref "refs/tags/$CI_COMMIT_TAG" \
+    'map(select(.ref == $ref)) | .[0].object // empty' "$WORK/answer")
+  TAG_AT=""
+  [[ -n $object ]] || return 0
+  type=$(jq -r '.type' <<< "$object")
+  sha=$(jq -r '.sha' <<< "$object")
+  if [[ $type == tag && $sha =~ ^[0-9a-f]{40}$ ]]; then
+    STATUS=$(github "$API/repos/$GITHUB_REPO/git/tags/$sha")
+    expect 200 "the annotated tag lookup"
+    type=$(jq -r '.object.type' "$WORK/answer")
+    sha=$(jq -r '.object.sha' "$WORK/answer")
+  fi
+  [[ $type == commit && $sha =~ ^[0-9a-f]{40}$ ]] \
+    || fail "the tag $CI_COMMIT_TAG on GitHub is on the $type $sha, not on a commit"
+  TAG_AT=$sha
+}
+
 (umask 077 && printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$WORK/auth")
 
 # A tag GitHub has already must be on this commit: GitHub ignores target_commitish for it.
-STATUS=$(github "$API/repos/$GITHUB_REPO/git/matching-refs/tags/$CI_COMMIT_TAG")
-expect 200 "the tag lookup"
-TAG_OBJECT=$(jq -c --arg ref "refs/tags/$CI_COMMIT_TAG" \
-  'map(select(.ref == $ref)) | .[0].object // empty' "$WORK/answer")
-if [[ -n $TAG_OBJECT ]]; then
-  TAG_TYPE=$(jq -r '.type' <<< "$TAG_OBJECT")
-  TAG_SHA=$(jq -r '.sha' <<< "$TAG_OBJECT")
-  if [[ $TAG_TYPE == tag && $TAG_SHA =~ ^[0-9a-f]{40}$ ]]; then
-    STATUS=$(github "$API/repos/$GITHUB_REPO/git/tags/$TAG_SHA")
-    expect 200 "the annotated tag lookup"
-    TAG_TYPE=$(jq -r '.object.type' "$WORK/answer")
-    TAG_SHA=$(jq -r '.object.sha' "$WORK/answer")
-  fi
-  [[ $TAG_TYPE == commit && $TAG_SHA == "$CI_COMMIT_SHA" ]] \
-    || fail "the tag $CI_COMMIT_TAG on GitHub is on the $TAG_TYPE $TAG_SHA, not on the commit $CI_COMMIT_SHA"
-fi
+find_tag
+[[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
+  || fail "the tag $CI_COMMIT_TAG on GitHub is on the commit $TAG_AT, not on $CI_COMMIT_SHA"
 
 STATUS=$(github "$API/repos/$GITHUB_REPO/releases/tags/$CI_COMMIT_TAG")
 [[ $STATUS != 200 ]] || fail "GitHub has a release of $CI_COMMIT_TAG already"
@@ -185,6 +200,12 @@ upload "$WASM_GZ" swapic_dex_canister.wasm.gz
 upload "$WORK/swapic_dex_canister.wasm.gz.sha256" swapic_dex_canister.wasm.gz.sha256
 upload "$CAN_DID" can.did
 
+# The tag may have reached GitHub since the first lookup. On another commit, GitHub would ignore
+# target_commitish and publish the release on that commit: the trap deletes the draft instead.
+find_tag
+[[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
+  || fail "the tag $CI_COMMIT_TAG reached GitHub on the commit $TAG_AT, not on $CI_COMMIT_SHA"
+
 # Published last. GitHub makes the tag on target_commitish now, when it has none.
 STATUS=$(github -X PATCH -H "Content-Type: application/json" --data-binary '{"draft":false}' \
   "$API/repos/$GITHUB_REPO/releases/$ID")
@@ -192,4 +213,13 @@ expect 200 "the publication of the release"
 jq -e --arg tag "$CI_COMMIT_TAG" '.draft == false and .tag_name == $tag' "$WORK/answer" > /dev/null \
   || fail "the answer to the publication does not show the release $CI_COMMIT_TAG as public"
 DRAFT_ID=""
-echo "Published the release $CI_COMMIT_TAG of $GITHUB_REPO: $(jq -r '.html_url' "$WORK/answer")"
+PUBLISHED=1
+URL=$(jq -r '.html_url' "$WORK/answer")
+
+# The release is public now, and the trap never deletes it. A tag made on another commit between
+# the last lookup and the publication would still show here.
+find_tag
+[[ $TAG_AT == "$CI_COMMIT_SHA" ]] \
+  || fail "the release $CI_COMMIT_TAG is public, but GitHub has its tag on ${TAG_AT:-no commit}, not on $CI_COMMIT_SHA"
+PUBLISHED=""
+echo "Published the release $CI_COMMIT_TAG of $GITHUB_REPO on the commit $CI_COMMIT_SHA: $URL"
