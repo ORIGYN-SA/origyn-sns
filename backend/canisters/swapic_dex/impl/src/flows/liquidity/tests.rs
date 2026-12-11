@@ -10,13 +10,13 @@ use swapic_dex_core::events::{FeesCollected, LiquidityRemoved};
 use swapic_dex_core::math::liquidity_amounts::get_liquidity_for_amounts;
 use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
 use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
-use swapic_dex_core::types::{Account, Limits, PositionId, TokenInfo};
+use swapic_dex_core::types::{Account, LedgerKind, Limits, PauseSwitch, PositionId, TokenInfo};
 
 use super::*;
 use crate::custody::{fail_commits, used_room, with_waiting};
 use crate::flows::testkit::wallet;
 use crate::flows::testkit::*;
-use crate::testing::{ledger, token_info, user};
+use crate::testing::{ledger, token_info, user, LedgerCall};
 use crate::wire::account_to_wire;
 
 fn nat(value: u128) -> Nat {
@@ -966,16 +966,21 @@ fn the_first_failed_deposit_names_the_reply() {
     })
     .unwrap();
     let [token1, token2, ..] = market.tokens;
-    let refused = |token| (token, DepositOutcome::Refused(TransferFromError::TooOld));
+    let refused = |token| {
+        (
+            token,
+            Ok(DepositOutcome::Refused(TransferFromError::TooOld)),
+        )
+    };
     let failed = |token| {
         (
             token,
-            DepositOutcome::CallFailed {
+            Ok(DepositOutcome::CallFailed {
                 message: "down".to_string(),
-            },
+            }),
         )
     };
-    let pending = |token, id| (token, DepositOutcome::Pending(TransferId(id)));
+    let pending = |token, id| (token, Ok(DepositOutcome::Pending(TransferId(id))));
     let sorted = sort(&checked, [failed(token1), refused(token2)]);
     assert_eq!(
         sorted.failed,
@@ -1006,7 +1011,7 @@ fn the_first_failed_deposit_names_the_reply() {
     );
     // A lost answer the DEX could not save has no record yet: a saved one names the reply
     // first, and the unsaved one is a failure of the DEX itself, for the log.
-    let unsaved = |token| (token, DepositOutcome::LostNotSaved);
+    let unsaved = |token| (token, Ok(DepositOutcome::LostNotSaved));
     let lost_line = format!(
         "the answer of the deposit of {} was lost and could not be saved",
         ledger(1)
@@ -1032,9 +1037,9 @@ fn the_first_failed_deposit_names_the_reply() {
     let internal = |token| {
         (
             token,
-            DepositOutcome::Internal {
+            Ok(DepositOutcome::Internal {
                 message: "no row".to_string(),
-            },
+            }),
         )
     };
     let sorted = sort(&checked, [pending(token1, 3), internal(token2)]);
@@ -1065,6 +1070,115 @@ fn the_first_failed_deposit_names_the_reply() {
         })
     );
     assert!(sorted.landed.is_empty());
+    // A refusal of the add's own checks after an allowance read comes after a lost answer
+    // and a failure of the DEX itself, and before the ledgers' refusals and failed calls.
+    let paused = LiquidityFailure::TokenPaused { token: ledger(2) };
+    let rejected = |token| (token, Err(paused.clone()));
+    let refused_by_checks = Some(Unpaid::Rejected {
+        token: (token2, ledger(2)),
+        failure: paused.clone(),
+    });
+    for first in [true, false] {
+        let others = [refused(token1), failed(token1)];
+        for other in others {
+            let outcomes = if first {
+                [rejected(token2), other]
+            } else {
+                [other, rejected(token2)]
+            };
+            assert_eq!(sort(&checked, outcomes).failed, refused_by_checks);
+        }
+    }
+    let sorted = sort(&checked, [rejected(token2), pending(token1, 3)]);
+    assert!(matches!(sorted.failed, Some(Unpaid::Pending { .. })));
+    let sorted = sort(&checked, [rejected(token2), internal(token1)]);
+    assert!(matches!(sorted.failed, Some(Unpaid::Internal { .. })));
+}
+
+/// A wallet add whose second token is on a ledger of another kind reads that allowance first,
+/// an await, and runs its checks again once the read answers. A guardian that paused the
+/// Deposits switch meanwhile refuses the add, and no deposit of that token is sent: nothing
+/// moved when the other deposit failed too.
+#[test]
+fn fix_a_pause_during_the_allowance_read_refuses_a_wallet_add() {
+    pause_during_the_allowance_read_of_an_add(false);
+}
+
+/// As above, with the other deposit landed: it goes back, and the reply names the pause.
+#[test]
+fn fix_a_pause_during_the_allowance_read_refunds_the_landed_leg() {
+    pause_during_the_allowance_read_of_an_add(true);
+}
+
+/// A wallet add of 1/6, token 6 on a ledger of another kind, while the Deposits switch is
+/// paused during token 6's allowance read; token 1's deposit lands when `other_landed`, and
+/// is refused otherwise.
+fn pause_during_the_allowance_read_of_an_add(other_landed: bool) {
+    let market = market();
+    let [token1, ..] = market.tokens;
+    let token6 = approve_info(
+        &market.env,
+        TokenInfo {
+            ledger_kind: LedgerKind::Other,
+            ..token_info(ledger(6))
+        },
+    );
+    create_pool(&market.custody, 1, 6);
+    let read = market.icrc.hold_allowance();
+    let first = if other_landed {
+        market.icrc.reply_transfer_from(executed_at(11));
+        None
+    } else {
+        Some(market.icrc.hold_transfer_from())
+    };
+    let args = open_args((1, 6), 1_000, 1_000, wallet());
+    let custody = market.custody.clone();
+    let mut call = start(async move { open_position(&custody, &args).await });
+    assert!(call.poll().is_none(), "the read waits");
+    set_paused(&market.env, PauseSwitch::Deposits, true);
+    let refunded = other_landed.then(|| market.icrc.hold_transfer());
+    read.send(allowed()).unwrap();
+    let paused = LiquidityFailure::Paused(api::PauseSwitch::Deposits);
+    let reply = match (first, refunded) {
+        (Some(first), None) => {
+            // The other deposit still runs: it fails too, and nothing moved.
+            assert!(call.poll().is_none(), "the other deposit waits");
+            first
+                .send(refusal(TransferFromError::InsufficientAllowance {
+                    allowance: nat(0),
+                }))
+                .unwrap();
+            call.poll().unwrap()
+        }
+        (None, Some(refund)) => {
+            assert!(call.poll().is_none(), "the refund waits");
+            refund.send(executed_at(12)).unwrap();
+            call.poll().unwrap()
+        }
+        _ => unreachable!(),
+    };
+    match reply {
+        Err(AddLiquidityError::Rejected(failure)) if !other_landed => {
+            assert_eq!(failure, paused);
+        }
+        Err(AddLiquidityError::Refunded { error, refunds }) if other_landed => {
+            assert_eq!((error, refunds.len()), (paused, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    let sent: Vec<Principal> = market
+        .icrc
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::TransferFrom { ledger, .. } => Some(ledger),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [ledger(1)], "no deposit of token 6 was sent");
+    assert_eq!((used_room(token1), used_room(token6)), (0, 0));
+    assert_eq!(balance(alice(), token6), 0);
+    assert_books();
 }
 
 #[test]

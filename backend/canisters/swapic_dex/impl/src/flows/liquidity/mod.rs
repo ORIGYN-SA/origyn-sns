@@ -240,7 +240,13 @@ where
     }
     let requests = deposit_requests(checked.add.from(), Purpose::AddLiquidity, wallet(&checked));
     let tokens: Vec<TokenId> = requests.iter().map(|request| request.token).collect();
-    let outcomes = custody.deposit_all(requests).await;
+    // A deposit that awaits an allowance read runs the add's checks again before it is sent.
+    let still_admitted = || {
+        read_state(|state| call.check(&state.store, caller, custody.env().now()))
+            .map(drop)
+            .map_err(Refusal::into_failure)
+    };
+    let outcomes = custody.deposit_all(requests, &still_admitted).await;
     let Deposits { landed, failed } = sort(&checked, tokens.into_iter().zip(outcomes));
     let blocks = deposit_blocks(&landed, &checked.tokens);
     if let Some(failed) = failed {
@@ -406,7 +412,8 @@ struct Deposits {
 
 /// The deposit of an add that did not land, as the reply tells it. With two failures a lost
 /// answer comes first (those tokens may still arrive), then a failure of the DEX itself (it is
-/// always logged), then a refusal, then a failed call.
+/// always logged), then a refusal by the add's own checks, then a ledger's refusal, then a
+/// failed call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Unpaid {
     /// Answers lost: the journal records that settle them, the first one's token first, and
@@ -422,6 +429,12 @@ enum Unpaid {
     Internal {
         token: (TokenId, Principal),
         message: String,
+    },
+    /// The add's checks, run again after the deposit's allowance read, refused it (a pause
+    /// meanwhile, say): it was never sent.
+    Rejected {
+        token: (TokenId, Principal),
+        failure: LiquidityFailure,
     },
     Refused {
         token: (TokenId, Principal),
@@ -439,7 +452,7 @@ impl Unpaid {
         match self {
             Unpaid::Pending { internal, .. } => (!internal.is_empty()).then(|| internal.join("; ")),
             Unpaid::Internal { token, message } => Some(failed_deposit(token.1, message)),
-            Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => None,
+            Unpaid::Rejected { .. } | Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => None,
         }
     }
 }
@@ -449,10 +462,11 @@ fn failed_deposit(ledger: Principal, message: &str) -> String {
     format!("the deposit of {ledger} failed: {message}")
 }
 
-/// Sorts the outcomes of an add's deposits, each with its token.
+/// Sorts the outcomes of an add's deposits, each with its token: what became of each, or the
+/// refusal of the add's checks run again after its allowance read.
 fn sort(
     checked: &CheckedLiquidity,
-    outcomes: impl IntoIterator<Item = (TokenId, DepositOutcome)>,
+    outcomes: impl IntoIterator<Item = (TokenId, Result<DepositOutcome, LiquidityFailure>)>,
 ) -> Deposits {
     let named = |token: TokenId| {
         let pair = checked.tokens.iter().find(|(id, _)| *id == token);
@@ -467,6 +481,16 @@ fn sort(
     let mut internal = Vec::new();
     let mut others = Vec::new();
     for (token, outcome) in outcomes {
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(failure) => {
+                others.push(Unpaid::Rejected {
+                    token: named(token),
+                    failure,
+                });
+                continue;
+            }
+        };
         match outcome {
             DepositOutcome::Landed(deposit) => landed.push(deposit),
             DepositOutcome::Pending(transfer) => lost.push((token, Some(transfer))),
@@ -485,7 +509,11 @@ fn sort(
             }),
         }
     }
-    others.sort_by_key(|failed| matches!(failed, Unpaid::CallFailed { .. }));
+    others.sort_by_key(|failed| match failed {
+        Unpaid::Rejected { .. } => 0,
+        Unpaid::CallFailed { .. } => 2,
+        _ => 1,
+    });
     // A saved record first, so that the first token and the first record are one deposit's.
     lost.sort_by_key(|(_, transfer)| transfer.is_none());
     let pending = lost.first().map(|(token, _)| {
@@ -528,7 +556,8 @@ where
             token: *token,
             transfer: transfers.first().copied(),
         },
-        Unpaid::Refused { token, .. }
+        Unpaid::Rejected { token, .. }
+        | Unpaid::Refused { token, .. }
         | Unpaid::CallFailed { token, .. }
         | Unpaid::Internal { token, .. } => RefundReason::OtherDepositFailed {
             token: token.0,
@@ -547,7 +576,10 @@ where
 fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> AddLiquidityError {
     let lost: Vec<u64> = match &failed {
         Unpaid::Pending { transfers, .. } => transfers.iter().map(|id| id.0).collect(),
-        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } | Unpaid::Internal { .. } => Vec::new(),
+        Unpaid::Rejected { .. }
+        | Unpaid::Refused { .. }
+        | Unpaid::CallFailed { .. }
+        | Unpaid::Internal { .. } => Vec::new(),
     };
     let internal = failed.internal();
     let (refunds, taken) = match given {
@@ -587,6 +619,15 @@ fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> 
             transfer_ids: taken,
             refunds,
             error: None,
+        },
+        // Nothing was sent for the refused deposit: with no other deposit landed, nothing
+        // moved.
+        Unpaid::Rejected { failure, .. } if refunds.is_empty() => {
+            AddLiquidityError::Rejected(failure)
+        }
+        Unpaid::Rejected { failure, .. } => AddLiquidityError::Refunded {
+            error: failure,
+            refunds,
         },
         Unpaid::Refused { token, error } => AddLiquidityError::DepositFailed {
             token: token.1,

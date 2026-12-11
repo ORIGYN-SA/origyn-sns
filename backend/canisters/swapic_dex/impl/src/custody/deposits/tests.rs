@@ -875,7 +875,7 @@ fn deposits_of_one_call_go_out_together_and_are_credited_by_its_commit() {
     ];
     let mut sending = {
         let custody = custody.clone();
-        start(async move { custody.deposit_all(requests).await })
+        start(async move { custody.deposit_all_unchecked(requests).await })
     };
     assert_eq!(icrc.calls().len(), 2);
     first.send(executed_at(4)).unwrap();
@@ -969,7 +969,7 @@ fn a_slow_deposit_of_the_same_call_keeps_the_one_that_landed_from_the_timer() {
     ];
     let mut sending = {
         let custody = custody.clone();
-        start(async move { custody.deposit_all(requests).await })
+        start(async move { custody.deposit_all_unchecked(requests).await })
     };
     env.advance(Duration::from_secs(120));
     let resend = icrc.hold_transfer_from();
@@ -1002,7 +1002,7 @@ fn a_slow_deposit_of_the_same_call_keeps_the_one_that_landed_from_the_timer() {
 fn a_commit_never_credits_a_deposit_the_timer_took() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let landed = landed_only(run(custody.deposit_all(vec![request(
+    let landed = landed_only(run(custody.deposit_all_unchecked(vec![request(
         token,
         300,
         Purpose::Deposit,
@@ -1152,7 +1152,7 @@ fn a_call_saves_its_own_damaged_entry_after_the_timer_ran() {
 fn a_refund_sends_back_a_deposit_whose_entry_is_damaged() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let landed = landed_only(run(custody.deposit_all(vec![request(
+    let landed = landed_only(run(custody.deposit_all_unchecked(vec![request(
         token,
         300,
         Purpose::Swap,
@@ -1216,7 +1216,7 @@ fn a_refusal_after_the_timer_took_the_call_closes_its_unsent_record() {
 fn the_same_landed_deposit_is_never_credited_or_refunded_twice() {
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let mut landed = landed_only(run(custody.deposit_all(vec![request(
+    let mut landed = landed_only(run(custody.deposit_all_unchecked(vec![request(
         token,
         300,
         Purpose::Swap,
@@ -1258,18 +1258,16 @@ fn the_same_landed_deposit_is_never_credited_or_refunded_twice() {
 fn a_refund_leaves_a_deposit_the_timer_took_to_the_timer() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let mut landed = landed_only(run(custody.deposit_all(vec![request(
+    let mut landed = landed_only(run(custody.deposit_all_unchecked(vec![request(
         token,
         300,
         Purpose::Swap,
     )])));
     env.advance(Duration::from_secs(100));
     icrc.reply_transfer_from(executed_at(5));
-    landed.extend(landed_only(run(custody.deposit_all(vec![request(
-        token,
-        200,
-        Purpose::Swap,
-    )]))));
+    landed.extend(landed_only(run(
+        custody.deposit_all_unchecked(vec![request(token, 200, Purpose::Swap)])
+    )));
     // At 181 seconds only the first deposit's hold has run out: the timer takes it over.
     let _resend = icrc.hold_transfer_from();
     env.advance(Duration::from_secs(81));
@@ -1325,7 +1323,7 @@ fn landed_deposits_a_call_cannot_use_go_back_to_their_wallets() {
         request(token, 300, Purpose::Swap),
         request(token, 10, Purpose::Swap),
     ];
-    let landed: Vec<LandedDeposit> = run(custody.deposit_all(requests))
+    let landed: Vec<LandedDeposit> = run(custody.deposit_all_unchecked(requests))
         .into_iter()
         .filter_map(|outcome| match outcome {
             DepositOutcome::Landed(landed) => Some(landed),
@@ -1385,10 +1383,11 @@ fn landed_deposits_a_call_cannot_use_go_back_to_their_wallets() {
 fn deposits_stay_in_the_dex_balance_while_withdrawals_are_paused() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let landed = match run(custody.deposit_all(vec![request(token, 300, Purpose::Swap)])).pop() {
-        Some(DepositOutcome::Landed(landed)) => landed,
-        other => panic!("landed: {other:?}"),
-    };
+    let landed =
+        match run(custody.deposit_all_unchecked(vec![request(token, 300, Purpose::Swap)])).pop() {
+            Some(DepositOutcome::Landed(landed)) => landed,
+            other => panic!("landed: {other:?}"),
+        };
     let paused = PauseState {
         withdrawals: true,
         ..PauseState::default()
@@ -1415,7 +1414,7 @@ fn deposits_stay_in_the_dex_balance_while_withdrawals_are_paused() {
 fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
-    let outcomes = run(custody.deposit_all(vec![request(token, 300, Purpose::Swap)]));
+    let outcomes = run(custody.deposit_all_unchecked(vec![request(token, 300, Purpose::Swap)]));
     let Some(DepositOutcome::Landed(landed)) = outcomes.into_iter().next() else {
         panic!("landed");
     };
@@ -1442,13 +1441,14 @@ fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
 fn a_deposit_call_needs_a_token_row_and_an_attempt_number() {
     // Neither is the ledger's failure: both are failures of the DEX itself.
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
-    let outcome = run(custody.deposit_all(vec![request(TokenId(42), 1, Purpose::Deposit)]));
+    let outcome =
+        run(custody.deposit_all_unchecked(vec![request(TokenId(42), 1, Purpose::Deposit)]));
     let no_row = DepositOutcome::Internal {
         message: "the deposit's token TokenId(42) has no row".to_string(),
     };
     assert_eq!(outcome, vec![no_row]);
     with_waiting(|waiting| waiting.set_next_attempt(u64::MAX));
-    let outcome = run(custody.deposit_all(vec![request(token, 1, Purpose::Deposit)]));
+    let outcome = run(custody.deposit_all_unchecked(vec![request(token, 1, Purpose::Deposit)]));
     let [DepositOutcome::Internal { message }] = &outcome[..] else {
         panic!("no attempt number is left");
     };
@@ -1474,7 +1474,7 @@ fn fix_reply_balance_after_is_the_committed_balance_of_a_refund() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(executed_at(4));
     icrc.reply_transfer_from(executed_at(5));
-    let landed = landed_only(run(custody.deposit_all(vec![
+    let landed = landed_only(run(custody.deposit_all_unchecked(vec![
         request(token, 300, Purpose::Swap),
         request(token, 10, Purpose::Swap),
     ])));
@@ -1942,6 +1942,106 @@ fn fix_exits_keep_reserved_in_flight_room() {
     assert!(heap::open_counts().is_empty());
 }
 
+/// The allowance read awaits, so the deposit's checks run again once it answers. A guardian
+/// that paused the token or the Deposits switch meanwhile refuses the deposit with nothing
+/// saved, nothing credited and no deposit sent, and its room goes back.
+#[test]
+fn fix_a_pause_during_the_allowance_read_refuses_the_deposit() {
+    for switch in [false, true] {
+        fresh(move || {
+            let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+            let read = icrc.hold_allowance();
+            let mut call = start_deposit(&custody, 300);
+            assert!(call.poll().is_none(), "the read waits");
+            let refusal = if switch {
+                set_paused(
+                    &env,
+                    PauseState {
+                        deposits: true,
+                        ..PauseState::default()
+                    },
+                );
+                CommonError::Paused(WirePauseSwitch::Deposits)
+            } else {
+                pause_token(&env, token, true);
+                CommonError::TokenPaused { token: ledger(1) }
+            };
+            let before = (dump(), log_len());
+            read.send(allowed()).unwrap();
+            assert_eq!(call.poll().unwrap(), Err(DepositError::Rejected(refusal)));
+            assert_eq!((dump(), log_len()), before, "nothing saved");
+            assert!(waiting().is_empty());
+            assert!(deposit_args_sent(&icrc).is_empty(), "no deposit sent");
+            assert_eq!(balance(alice(), token), 0);
+            assert_eq!(used_room(token), 0);
+            assert_eq!(heap::open_deposits(alice().owner, token), 0);
+            assert_eq!(in_flight(&alice().owner), (0, 0));
+        });
+    }
+}
+
+/// The allowance must cover the deposit and the fee it names: the token's fee once the read
+/// answered. A fee raised during the read is the one checked: an allowance that covers only
+/// the old one refuses the deposit with nothing sent, and one that covers the new one lands,
+/// naming it.
+#[test]
+fn fix_the_allowance_covers_the_fee_the_deposit_names() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+    let read = icrc.hold_allowance();
+    let mut call = start_deposit(&custody, 300);
+    assert!(call.poll().is_none(), "the read waits");
+    // Meanwhile bob's deposit learns the ledger's new fee, 20.
+    env.set_caller(bob().owner);
+    icrc.reply_allowance(allowed());
+    icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
+    let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
+    assert!(
+        matches!(reply, Err(DepositError::DepositFailed(_))),
+        "{reply:?}"
+    );
+    assert_eq!(token_row(token).fee, 20);
+    let sent = deposit_args_sent(&icrc).len();
+    read.send(allowance_of(310)).unwrap();
+    assert_eq!(call.poll().unwrap(), too_little(310));
+    assert_eq!(deposit_args_sent(&icrc).len(), sent, "no deposit sent");
+    env.set_caller(alice().owner);
+    icrc.reply_allowance(allowance_of(320));
+    icrc.reply_transfer_from(executed_at(4));
+    assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
+    let named = deposit_args_sent(&icrc).pop().unwrap().fee;
+    assert_eq!(named, Some(Nat::from(20u8)));
+    assert_eq!(balance(alice(), token), 300);
+}
+
+/// A deposit from the token's minting account is a mint, which pays no fee (`learn_fee` treats
+/// it so too): its allowance needs to cover its amount only. Any other payer's must cover the
+/// fee as well.
+#[test]
+fn fix_a_mint_needs_an_allowance_of_its_amount_only() {
+    let (custody, env, icrc) = setup();
+    let info = TokenInfo {
+        minting_account: Some(alice()),
+        ledger_kind: LedgerKind::Other,
+        ..token_info(ledger(1))
+    };
+    let token = approve_info(&env, info);
+    icrc.reply_allowance(allowance_of(299));
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), 300))),
+        too_little(299)
+    );
+    icrc.reply_allowance(allowance_of(300));
+    icrc.reply_transfer_from(executed_at(4));
+    assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
+    assert_eq!(balance(alice(), token), 300);
+    env.set_caller(bob().owner);
+    icrc.reply_allowance(allowance_of(300));
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), 300))),
+        too_little(300)
+    );
+}
+
 /// A deposit that lands after the settle timer took its call over gets no landed guard: the
 /// timer's record counts it, so the room that withdrawals see stays as it is.
 #[test]
@@ -1952,7 +2052,7 @@ fn fix_a_deposit_the_timer_took_gets_no_landed_guard() {
         let custody = custody.clone();
         start(async move {
             let requests = vec![request(token, 300, Purpose::Deposit)];
-            custody.deposit_all(requests).await
+            custody.deposit_all_unchecked(requests).await
         })
     };
     assert!(call.poll().is_none(), "the deposit waits");

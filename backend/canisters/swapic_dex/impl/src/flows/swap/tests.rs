@@ -12,13 +12,13 @@ use swapic_dex_api_canister::{
 use swapic_dex_core::events::RefundReason;
 use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
 use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
-use swapic_dex_core::types::{Account, IdCounters, Limits, PoolState};
+use swapic_dex_core::types::{Account, IdCounters, LedgerKind, Limits, PoolState, TokenInfo};
 
 use super::*;
 use crate::custody::{fail_commits, used_room, with_waiting};
 use crate::flows::checks::check_swap;
 use crate::flows::testkit::*;
-use crate::testing::{ledger, user, LedgerCall, Release, DEX, START};
+use crate::testing::{ledger, token_info, user, LedgerCall, Release, DEX, START};
 use crate::wire::account_to_wire;
 
 fn nat(value: u128) -> Nat {
@@ -1653,6 +1653,51 @@ fn fix_wallet_swap_output_reserves_room() {
         (used_room(token1), used_room(token2), used_room(token3)),
         (0, 0, 0)
     );
+    assert_books();
+}
+
+/// A wallet swap from a token on a ledger of another kind reads the allowance first, an await,
+/// and runs its checks again once the read answers. A guardian that paused the input token
+/// meanwhile refuses the swap: no deposit is sent, nothing moves, and the places held for its
+/// deposit and its output go back.
+#[test]
+fn fix_a_pause_during_the_allowance_read_refuses_a_wallet_swap() {
+    let market = market();
+    let [token1, ..] = market.tokens;
+    let token6 = approve_info(
+        &market.env,
+        TokenInfo {
+            ledger_kind: LedgerKind::Other,
+            ..token_info(ledger(6))
+        },
+    );
+    create_pool(&market.custody, 1, 6);
+    provide(&market.custody, &market.env, (1, 6), DEPTH);
+    let read = market.icrc.hold_allowance();
+    let args = exact_input(&[6, 1], 1_000, 0, wallet(), to_wallet());
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    assert!(call.poll().is_none(), "the read waits");
+    assert_eq!((used_room(token6), used_room(token1)), (1, 1));
+    pause_token(&market.env, token6, true);
+    read.send(allowed()).unwrap();
+    assert_eq!(
+        call.poll().unwrap(),
+        Err(SwapError::Rejected(SwapFailure::TokenPaused {
+            token: ledger(6)
+        }))
+    );
+    let sent = market
+        .icrc
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, LedgerCall::TransferFrom { .. }))
+        .count();
+    assert_eq!(sent, 0, "no deposit sent");
+    assert_eq!((used_room(token6), used_room(token1)), (0, 0));
+    assert_eq!(balance(alice(), token1), 0);
     assert_books();
 }
 

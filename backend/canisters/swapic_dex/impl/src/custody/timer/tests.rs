@@ -844,7 +844,7 @@ fn a_late_swap_deposit_goes_back_to_its_wallet_in_the_same_run() {
         amount: NonZeroU128::new(300).unwrap(),
         purpose: Purpose::Swap,
     };
-    let outcome = run(custody.deposit_all(vec![request]));
+    let outcome = run(custody.deposit_all_unchecked(vec![request]));
     let [DepositOutcome::Pending(transfer)] = &outcome[..] else {
         panic!("the answer was lost: {outcome:?}");
     };

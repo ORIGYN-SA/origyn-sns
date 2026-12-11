@@ -73,7 +73,8 @@ fn a_landed_deposit_is_named_by_its_ledger_and_block() {
     let token = approve(&env, 1);
     icrc.reply_transfer_from(executed_at(5));
     let requests = deposit_requests(alice(), Purpose::Swap, [(token, 1_000)]);
-    let Some(DepositOutcome::Landed(landed)) = run(custody.deposit_all(requests)).pop() else {
+    let Some(DepositOutcome::Landed(landed)) = run(custody.deposit_all_unchecked(requests)).pop()
+    else {
         panic!("the deposit lands");
     };
     let landed = [landed];

@@ -394,6 +394,14 @@ pub fn path(ledgers: &[u8]) -> Vec<api::PathKey> {
         .collect()
 }
 
+/// An allowance read's answer that covers any deposit.
+pub fn allowed() -> LedgerOutcome<icrc_ledger_types::icrc2::allowance::Allowance> {
+    LedgerOutcome::Ok(icrc_ledger_types::icrc2::allowance::Allowance {
+        allowance: Nat::from(u128::MAX),
+        expires_at: None,
+    })
+}
+
 /// The ledger executed the call at `block`.
 pub fn executed_at<E>(block: u128) -> LedgerOutcome<Nat, E> {
     LedgerOutcome::Ok(Nat::from(block))

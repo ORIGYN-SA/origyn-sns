@@ -8,8 +8,10 @@
 //! On a ledger of another kind a lost answer makes a Stuck record at once, which holds room
 //! in its token until an SNS upgrade. So the DEX first reads the payer's allowance there, and
 //! refuses with nothing saved a payer that approved too little and a ledger that does not
-//! answer. That read takes the place of the resend after a refused time, which such a deposit
-//! never sends: one call context still awaits at most five ledger calls in a row.
+//! answer. The read awaits, so the call's checks then run again: a pause meanwhile refuses
+//! the deposit before it is sent. That read takes the place of the resend after a refused
+//! time, which such a deposit never sends: one call context still awaits at most five ledger
+//! calls in a row.
 //!
 //! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
 //! new ledger call of any of its deposits and until it saves them, so the settle timer takes
@@ -45,7 +47,7 @@ use tracing::error;
 
 use super::answer::{answer, Answer};
 use super::books::Closing;
-use super::heap::{self, Counted, Held, HoldGuard, LandedGuard};
+use super::heap::{self, Counted, Held, HoldGuard, LandedGuard, Reservation};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::SaveError;
 use super::{icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening};
@@ -172,9 +174,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// The `deposit` method: the caller's wallet pays `amount` plus the ledger fee, and the
     /// caller's DEX balance gets exactly `amount`.
     pub async fn deposit(&self, args: DepositArgs) -> DepositResponse {
-        let (request, ledger, _guard) =
-            self.start_deposit(&args).map_err(DepositError::Rejected)?;
-        match self.deposit_one(request, &DepositHolds::default()).await {
+        let caller = self.env.caller();
+        let (request, ledger, _guard) = self
+            .start_deposit(caller, &args)
+            .map_err(DepositError::Rejected)?;
+        // After an allowance read, the deposit's checks run again on what holds then.
+        let still_admitted =
+            || read_state(|state| checked_deposit(&state.store, caller, &args)).map(drop);
+        let outcome = self
+            .deposit_one(request, &DepositHolds::default(), &still_admitted)
+            .await
+            .map_err(DepositError::Rejected)?;
+        match outcome {
             DepositOutcome::Landed(landed) => self.save_deposited(landed, ledger),
             DepositOutcome::Refused(error) => Err(DepositError::DepositFailed(error)),
             DepositOutcome::CallFailed { message } => {
@@ -192,29 +203,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
     }
 
-    /// The checks of a `deposit` call, in order: the switch, the token, the amount, the
-    /// subaccount (`check_deposit`), a credit that could not fit, then the caps.
+    /// The checks of a `deposit` call by `caller`, in order: the anonymous caller, then
+    /// `checked_deposit`, then the caps.
     fn start_deposit(
         &self,
+        caller: Principal,
         args: &DepositArgs,
     ) -> Result<(DepositRequest, Principal, InFlightGuard), CommonError> {
-        let caller = self.env.caller();
         reject_anonymous(caller)?;
-        let (request, ledger) = read_state(|state| {
-            let store = &state.store;
-            let checked = check_deposit(store, caller, args)?;
-            store
-                .balance(&checked.from, checked.token)
-                .checked_add(checked.amount.get())
-                .ok_or(CommonError::AmountTooLarge)?;
-            let request = DepositRequest {
-                token: checked.token,
-                from: checked.from,
-                amount: checked.amount,
-                purpose: Purpose::Deposit,
-            };
-            Ok((request, checked.info.ledger))
-        })?;
+        let (request, ledger) = read_state(|state| checked_deposit(&state.store, caller, args))?;
         let opening = Opening::Deposit {
             token: request.token,
             ledger,
@@ -276,17 +273,41 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// Sends wallet deposits for one call, all at once, and returns what became of each, in
     /// order. Landed deposits are not saved: credit them in the call's commit
     /// (`commit_operation`) or send them back (`refund_deposits`). They stay held for the
-    /// call until then, counted from when the last deposit answered.
-    pub async fn deposit_all(&self, requests: Vec<DepositRequest>) -> Vec<DepositOutcome> {
+    /// call until then, counted from when the last deposit answered. A deposit that awaited
+    /// an allowance read runs the call's checks again first (`still_admitted`): when they
+    /// refuse it, its result is their error, with nothing saved.
+    pub async fn deposit_all<R>(
+        &self,
+        requests: Vec<DepositRequest>,
+        still_admitted: &dyn Fn() -> Result<(), R>,
+    ) -> Vec<Result<DepositOutcome, R>> {
         let holds = DepositHolds::default();
         let outcomes = join_all(
             requests
                 .into_iter()
-                .map(|request| self.deposit_one(request, &holds)),
+                .map(|request| self.deposit_one(request, &holds, still_admitted)),
         )
         .await;
         holds.renew(self.env.now());
         outcomes
+    }
+
+    /// `deposit_all` for tests whose calls run no checks again after an allowance read.
+    #[cfg(test)]
+    pub async fn deposit_all_unchecked(
+        &self,
+        requests: Vec<DepositRequest>,
+    ) -> Vec<DepositOutcome> {
+        let checked = self
+            .deposit_all(requests, &|| Ok::<(), std::convert::Infallible>(()))
+            .await;
+        checked
+            .into_iter()
+            .map(|outcome| match outcome {
+                Ok(outcome) => outcome,
+                Err(never) => match never {},
+            })
+            .collect()
     }
 
     /// Commits an operation together with the credits of its landed deposits, which
@@ -307,24 +328,54 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Sends one deposit call and settles nothing but a lost answer. Its hold joins `holds`.
     /// Call it in the message that admitted the call: until its waiting entry counts it, the
-    /// deposit holds its room from before its first await.
-    async fn deposit_one(&self, request: DepositRequest, holds: &DepositHolds) -> DepositOutcome {
+    /// deposit holds its room from before its first await. On a ledger of another kind it
+    /// reads the payer's allowance first. That read awaits, so `still_admitted` then runs the
+    /// call's checks again on what holds now: a pause meanwhile, or anything else they refuse,
+    /// refuses the deposit with their error, with nothing saved and its room given back.
+    async fn deposit_one<R>(
+        &self,
+        request: DepositRequest,
+        holds: &DepositHolds,
+        still_admitted: &dyn Fn() -> Result<(), R>,
+    ) -> Result<DepositOutcome, R> {
         let Some(mut token) = current_token(request.token) else {
-            return DepositOutcome::Internal {
+            return Ok(DepositOutcome::Internal {
                 message: format!("the deposit's token {:?} has no row", request.token),
-            };
+            });
         };
         let room = heap::reserve(Counted::deposit(request.token, request.from.owner));
         // Every call of this attempt waits as long as the first: its hold counts that long.
         let timeout = self.timeout();
         if token.ledger_kind == LedgerKind::Other {
-            if let Some(refused) = self.check_allowance(&token, &request, timeout).await {
-                return refused;
-            }
-            // The deposit names the token's fee as it is once the read answered. Token rows are
-            // never deleted; the row read before is only a fallback the type asks for.
+            let allowance = match self.read_allowance(&token, &request, timeout).await {
+                Ok(allowance) => allowance,
+                Err(failed) => return Ok(failed),
+            };
+            still_admitted()?;
+            // The deposit names the token's fee as it is once the read answered, and the
+            // allowance must cover that fee. Token rows are never deleted; the row read before
+            // is only a fallback the type asks for.
             token = current_token(request.token).unwrap_or(token);
+            if let Some(refused) = too_little(&token, &request, allowance) {
+                return Ok(refused);
+            }
         }
+        Ok(self
+            .send_deposit(request, &token, room, timeout, holds)
+            .await)
+    }
+
+    /// Sends the deposit call of `request` to the ledger of `token`, each call waiting at most
+    /// `timeout`, and settles nothing but a lost answer. `room` holds the deposit's place until
+    /// its waiting entry counts it. Its hold joins `holds`.
+    async fn send_deposit(
+        &self,
+        request: DepositRequest,
+        token: &TokenInfo,
+        room: Reservation,
+        timeout: CallTimeout,
+        holds: &DepositHolds,
+    ) -> DepositOutcome {
         let now = self.env.now();
         // Every call of the deposit names the token's fee as it is now, on every ledger kind,
         // and every resend names it again. A named fee is never charged twice and never more
@@ -374,14 +425,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     });
                 }
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
-                    return self.refused_deposit(&token, attempt, &call, answered);
+                    return self.refused_deposit(token, attempt, &call, answered);
                 }
                 // On other ledgers the allowance read took the resend's place: TooOld or
                 // CreatedInFuture on the first answer refuses the deposit at once, with the
                 // ledger's own error, as any refusal of a first call does. This is on purpose:
                 // it keeps the longest chain of ledger calls in one call at five.
                 Settlement::Retry { .. } if token.ledger_kind == LedgerKind::Other => {
-                    return self.refused_deposit(&token, attempt, &call, answered);
+                    return self.refused_deposit(token, attempt, &call, answered);
                 }
                 Settlement::Unknown => {
                     let pending = probe.after_unknown(&reply, now);
@@ -418,16 +469,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Reads the allowance `request`'s payer gave the DEX on the ledger of `token`, a ledger of
-    /// another kind, before its deposit is sent. `None` when it covers the deposit and its fee.
-    /// Otherwise the deposit is refused with nothing saved: with the ledger's own
-    /// InsufficientAllowance error when it does not (an allowance past its expiry is none),
-    /// and as a failed call when the read gets no answer, such as from a stopped ledger.
-    async fn check_allowance(
+    /// another kind, before its deposit is sent: an allowance past its expiry is none. A read
+    /// that gets no answer, such as from a stopped ledger, refuses the deposit as a failed call,
+    /// with nothing saved.
+    async fn read_allowance(
         &self,
         token: &TokenInfo,
         request: &DepositRequest,
         timeout: CallTimeout,
-    ) -> Option<DepositOutcome> {
+    ) -> Result<Nat, DepositOutcome> {
         let args = AllowanceArgs {
             account: icrc_account(&request.from),
             spender: icrc_account(&Account::new(self.env.canister_id(), None)),
@@ -442,18 +492,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 expires_at,
             }) => {
                 let expired = expires_at.is_some_and(|at| at <= self.env.now());
-                let allowance = if expired { Nat::from(0u8) } else { allowance };
-                let needed = Nat::from(request.amount.get()) + Nat::from(token.fee);
-                return (allowance < needed).then_some(DepositOutcome::Refused(
-                    TransferFromError::InsufficientAllowance { allowance },
-                ));
+                return Ok(if expired { Nat::from(0u8) } else { allowance });
             }
             LedgerOutcome::Unknown { message, .. }
             | LedgerOutcome::CalleeFailed { message, .. }
             | LedgerOutcome::Rejected { message, .. }
             | LedgerOutcome::DecodeFailed { message } => message,
         };
-        Some(DepositOutcome::CallFailed {
+        Err(DepositOutcome::CallFailed {
             message: format!("the allowance could not be read: {}", message.as_str()),
         })
     }
@@ -709,6 +755,23 @@ fn current_token(token: TokenId) -> Option<TokenInfo> {
     read_state(|state| state.store.token(token))
 }
 
+/// The ledger's own InsufficientAllowance refusal when `allowance` does not cover `request`:
+/// its amount and the fee of `token`, the fee the deposit names. A deposit from the token's
+/// minting account is a mint, which pays no fee (`learn_fee` treats it so too): it needs its
+/// amount only.
+fn too_little(
+    token: &TokenInfo,
+    request: &DepositRequest,
+    allowance: Nat,
+) -> Option<DepositOutcome> {
+    let mint = token.minting_account == Some(request.from);
+    let fee = if mint { 0 } else { token.fee };
+    let needed = Nat::from(request.amount.get()) + Nat::from(fee);
+    (allowance < needed).then_some(DepositOutcome::Refused(
+        TransferFromError::InsufficientAllowance { allowance },
+    ))
+}
+
 /// The outcome of a deposit call whose answer came after the settle timer took the call over:
 /// the timer's record settles it, or has settled it already.
 fn taken_over(attempt: u64, call: &DepositCall) -> DepositOutcome {
@@ -842,6 +905,29 @@ pub fn check_deposit(
         from,
         amount,
     })
+}
+
+/// The checks of a `deposit` call by `caller` that read the state, in order: the switch,
+/// the token, the amount, the subaccount (`check_deposit`), then a credit that could not fit.
+/// The request they admit, with the token's ledger. They run before the call is admitted,
+/// and again after an allowance read.
+fn checked_deposit(
+    store: &impl Store,
+    caller: Principal,
+    args: &DepositArgs,
+) -> Result<(DepositRequest, Principal), CommonError> {
+    let checked = check_deposit(store, caller, args)?;
+    store
+        .balance(&checked.from, checked.token)
+        .checked_add(checked.amount.get())
+        .ok_or(CommonError::AmountTooLarge)?;
+    let request = DepositRequest {
+        token: checked.token,
+        from: checked.from,
+        amount: checked.amount,
+        purpose: Purpose::Deposit,
+    };
+    Ok((request, checked.info.ledger))
 }
 
 #[cfg(test)]

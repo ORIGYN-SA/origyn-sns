@@ -56,7 +56,13 @@ where
     // its room is held from admission, so calls admitted meanwhile count it.
     let output = matches!(dry.checked.args.to, Destination::Wallet(_))
         .then(|| custody.reserve_withdrawal(dry.checked.route.token_out()));
-    let landed = deposit(custody, &dry.checked).await?;
+    // A deposit that awaits an allowance read runs the swap's checks again before it is sent.
+    let still_admitted = || {
+        read_state(|state| check_swap(&state.store, caller, dex, custody.env().now(), args))
+            .map(drop)
+            .map_err(Refusal::into_failure)
+    };
+    let landed = deposit(custody, &dry.checked, &still_admitted).await?;
     let block = DepositBlock {
         token: dry.checked.ledger_in,
         block_index: nat_from_u128(landed.block_index()),
@@ -165,6 +171,7 @@ fn reached(checked: &CheckedSwap) -> Vec<Opening> {
 async fn deposit<E, L>(
     custody: &Custody<E, L>,
     checked: &CheckedSwap,
+    still_admitted: &dyn Fn() -> Result<(), SwapFailure>,
 ) -> Result<LandedDeposit, SwapError>
 where
     E: Env + Clone + 'static,
@@ -172,7 +179,13 @@ where
 {
     let amount = (checked.route.token_in(), checked.deposit_amount());
     let requests = deposit_requests(checked.args.from, Purpose::Swap, [amount]);
-    deposit_reply(custody.deposit_all(requests).await.pop(), checked.ledger_in)
+    let outcome = custody
+        .deposit_all(requests, still_admitted)
+        .await
+        .pop()
+        .transpose()
+        .map_err(SwapError::Rejected)?;
+    deposit_reply(outcome, checked.ledger_in)
 }
 
 /// What became of the swap's deposit into `ledger`, as the swap goes on or replies.
