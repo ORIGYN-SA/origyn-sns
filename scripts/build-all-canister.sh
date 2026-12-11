@@ -14,6 +14,9 @@ Options:
 EOF
 }
 
+# Starts empty here, so an INTTEST in the caller's environment never makes integration-test
+# builds without -it.
+INTTEST=""
 
 if [[ $# -gt 0 ]]; then
   while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
