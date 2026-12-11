@@ -42,12 +42,18 @@ pub enum SettingsAction {
     /// Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
     /// symbol has at most 32 bytes and no control or format character, no line or paragraph
     /// separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
+    ///
+    /// `ledger_module_hash` (32 bytes) and `ledger_controllers` (at most 10, in any order) are
+    /// the code and the controllers voters review: the management canister must report exactly
+    /// these for the ledger when the proposal is made and again when it executes.
     ApproveToken {
         ledger: Principal,
         symbol: String,
         decimals: u8,
         fee: Nat,
         ledger_kind: LedgerKind,
+        ledger_module_hash: Vec<u8>,
+        ledger_controllers: Vec<Principal>,
     },
     AddFeeTier(FeeTier),
     /// Reads the token's fee from its ledger again and stores it.

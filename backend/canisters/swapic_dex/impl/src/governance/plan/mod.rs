@@ -35,6 +35,9 @@ use crate::wire::{
     account_from_wire, fee_tier_from_wire, ledger_kind_from_wire, u128_from_nat, FeeTierError,
 };
 
+/// The most controllers a canister has, so the most an ApproveToken proposal pins.
+pub const MAX_LEDGER_CONTROLLERS: usize = 10;
+
 /// One action of a proposal, of any of the three groups.
 #[derive(Clone, Copy, Debug)]
 pub enum Action<'a> {
@@ -143,6 +146,26 @@ pub enum Problem {
     /// The proposal's symbol holds `character`, which `is_hidden`.
     SymbolHiddenCharacter {
         character: char,
+    },
+    /// The module hash the proposal pins is not 32 bytes.
+    ModuleHashLength {
+        len: usize,
+    },
+    /// The proposal pins more than `MAX_LEDGER_CONTROLLERS` controllers.
+    TooManyControllers {
+        count: usize,
+    },
+    /// The management canister reports another module hash for the ledger, or none, than
+    /// the one the proposal pins: the ledger runs other code than voters reviewed.
+    ModuleHashMismatch {
+        expected: [u8; 32],
+        found: Option<[u8; 32]>,
+    },
+    /// The management canister reports other controllers for the ledger than the proposal
+    /// pins.
+    ControllersMismatch {
+        expected: Vec<Principal>,
+        found: Vec<Principal>,
     },
     /// The plan before the reads found the action done and skipped its ledger read; the state
     /// changed while the DEX waited for the other ledgers, and the action now needs that read.
@@ -290,17 +313,67 @@ fn collect<S: Store>(
     })
 }
 
-/// The values the proposal states, as if the ledger had answered them, for the checks
-/// before the reads.
-fn expected_facts(approval: &Approval) -> LedgerFacts {
+/// The code and the controllers an ApproveToken proposal pins, so that voters approve the
+/// ledger they reviewed: the management canister must report exactly this module hash and
+/// these controllers, in any order, when the proposal is made and again when it executes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pins {
+    module_hash: [u8; 32],
+    controllers: Vec<Principal>,
+}
+
+impl Pins {
+    fn from_wire(module_hash: &[u8], controllers: &[Principal]) -> Result<Self, Problem> {
+        let module_hash =
+            <[u8; 32]>::try_from(module_hash).map_err(|_| Problem::ModuleHashLength {
+                len: module_hash.len(),
+            })?;
+        if controllers.len() > MAX_LEDGER_CONTROLLERS {
+            return Err(Problem::TooManyControllers {
+                count: controllers.len(),
+            });
+        }
+        Ok(Self {
+            module_hash,
+            controllers: controllers.to_vec(),
+        })
+    }
+
+    /// Refuses `facts` unless the ledger has the pinned module hash and controllers. The
+    /// controllers are compared in any order, each as often as it is named.
+    fn check(&self, facts: &LedgerFacts) -> Result<(), Problem> {
+        if facts.module_hash != Some(self.module_hash) {
+            return Err(Problem::ModuleHashMismatch {
+                expected: self.module_hash,
+                found: facts.module_hash,
+            });
+        }
+        let sorted = |list: &[Principal]| {
+            let mut list = list.to_vec();
+            list.sort();
+            list
+        };
+        if sorted(&facts.controllers) != sorted(&self.controllers) {
+            return Err(Problem::ControllersMismatch {
+                expected: self.controllers.clone(),
+                found: facts.controllers.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The values the proposal states and pins, as if the ledger had answered them, for the
+/// checks before the reads.
+fn expected_facts(approval: &Approval, pins: &Pins) -> LedgerFacts {
     LedgerFacts {
         symbol: approval.symbol.clone(),
         decimals: approval.decimals,
         fee: approval.fee,
         minting_account: None,
         standards: REQUIRED_STANDARDS.map(str::to_owned).to_vec(),
-        controllers: Vec::new(),
-        module_hash: None,
+        controllers: pins.controllers.clone(),
+        module_hash: Some(pins.module_hash),
     }
 }
 
@@ -430,6 +503,8 @@ impl<S: Store> Planner<'_, S> {
                 decimals,
                 fee,
                 ledger_kind,
+                ledger_module_hash,
+                ledger_controllers,
             } => {
                 if symbol.len() > MAX_SYMBOL_BYTES {
                     return Err(Problem::SymbolTooLong {
@@ -446,7 +521,8 @@ impl<S: Store> Planner<'_, S> {
                     fee: u128_from_nat(fee).ok_or(Problem::FeeTooLarge)?,
                     ledger_kind: ledger_kind_from_wire(*ledger_kind),
                 };
-                self.approve_token(approval, read)
+                let pins = Pins::from_wire(ledger_module_hash, ledger_controllers)?;
+                self.approve_token(approval, &pins, read)
             }
             SettingsAction::AddFeeTier(tier) => {
                 let tier = fee_tier_from_wire(tier).map_err(Problem::FeeTier)?;
@@ -478,20 +554,28 @@ impl<S: Store> Planner<'_, S> {
         }
     }
 
-    fn approve_token(&mut self, approval: Approval, read: &Read) -> Result<Planned, Problem> {
+    /// An approval of the ledger the proposal pins: the ledger's answers must match what the
+    /// proposal states, and its module hash and controllers what it pins.
+    fn approve_token(
+        &mut self,
+        approval: Approval,
+        pins: &Pins,
+        read: &Read,
+    ) -> Result<Planned, Problem> {
         let stated = Change::ApproveToken {
             approval: approval.clone(),
-            facts: Box::new(expected_facts(&approval)),
+            facts: Box::new(expected_facts(&approval, pins)),
         };
         if self.skips(&stated) {
             return Ok(Planned::skipped());
         }
         let facts = match read {
-            Read::Unread => expected_facts(&approval),
+            Read::Unread => expected_facts(&approval, pins),
             Read::Facts(facts) => facts.clone().map_err(Problem::Read)?,
             Read::Fee(_) => return Err(Problem::NotRead),
             Read::Skip => return Err(Problem::ChangedDuringReads),
         };
+        pins.check(&facts)?;
         let text = text::approve_token(&approval, &facts);
         let facts = Box::new(facts);
         self.change(Change::ApproveToken { approval, facts }, text)
@@ -610,6 +694,23 @@ impl Problem {
             Self::SymbolHiddenCharacter { character } => format!(
                 "the proposal's symbol holds the hidden character {}",
                 code_point(*character)
+            ),
+            Self::ModuleHashLength { len } => {
+                format!("ledger_module_hash has {len} bytes, not 32")
+            }
+            Self::TooManyControllers { count } => format!(
+                "ledger_controllers names {count} principals; a canister has at most \
+                 {MAX_LEDGER_CONTROLLERS} controllers"
+            ),
+            Self::ModuleHashMismatch { expected, found } => format!(
+                "the ledger's module hash is {}, not {}",
+                found.map_or_else(|| "none".to_owned(), |hash| text::hex(&hash)),
+                text::hex(expected)
+            ),
+            Self::ControllersMismatch { expected, found } => format!(
+                "the ledger's controllers are {}, not {}",
+                text::principals(found),
+                text::principals(expected)
             ),
             Self::ChangedDuringReads => {
                 "the token changed while the DEX waited for a ledger; propose again".to_owned()

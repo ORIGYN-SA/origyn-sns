@@ -71,13 +71,25 @@ fn steps<S: Store>(store: &S, action: (Action<'_>, Read)) -> Vec<Step> {
     planned.remove(0).steps
 }
 
+/// An approval of ledger 9 that pins the module hash and the controller of `facts()`.
 fn approve_action(symbol: &str, fee: Nat) -> SettingsAction {
+    pinned_approval(symbol, fee, vec![0xAB; 32], vec![user(0xC1)])
+}
+
+fn pinned_approval(
+    symbol: &str,
+    fee: Nat,
+    module_hash: Vec<u8>,
+    controllers: Vec<Principal>,
+) -> SettingsAction {
     SettingsAction::ApproveToken {
         ledger: ledger(9),
         symbol: symbol.to_owned(),
         decimals: 6,
         fee,
         ledger_kind: WireLedgerKind::Other,
+        ledger_module_hash: module_hash,
+        ledger_controllers: controllers,
     }
 }
 
@@ -99,7 +111,7 @@ fn facts() -> LedgerFacts {
         minting_account: None,
         standards: ["ICRC-1", "ICRC-2"].map(str::to_owned).to_vec(),
         controllers: vec![user(0xC1)],
-        module_hash: None,
+        module_hash: Some([0xAB; 32]),
     }
 }
 
@@ -231,15 +243,12 @@ fn each_action_is_checked_against_the_state_and_the_actions_before_it() {
 fn an_approval_before_the_reads_checks_the_proposal_values_alone() {
     let state = state();
     let action = approve_action("ckUSDC", Nat::from(10_000u32));
-    let expected = LedgerFacts {
-        controllers: Vec::new(),
-        ..facts()
-    };
+    // The stated values, and the module hash and the controllers the proposal pins.
     assert_eq!(
         steps(&state.store, settings(&action)),
         vec![Step::Change(Change::ApproveToken {
             approval: approval(),
-            facts: Box::new(expected),
+            facts: Box::new(facts()),
         })]
     );
     let long = approve_action(&"S".repeat(33), Nat::from(1u8));
@@ -255,10 +264,100 @@ fn an_approval_before_the_reads_checks_the_proposal_values_alone() {
         decimals: 8,
         fee: Nat::from(10u8),
         ledger_kind: WireLedgerKind::Dfinity,
+        ledger_module_hash: vec![0xAB; 32],
+        ledger_controllers: Vec::new(),
     };
     assert_eq!(
         problem(&state.store, settings(&approved)),
         Problem::Rule(ActionError::AlreadyApproved { ledger: ledger(1) })
+    );
+}
+
+/// The module hash and the controllers an approval pins must be the ledger's own, controllers
+/// in any order: before the reads the plan checks only their form, after them their values.
+#[test]
+fn an_approval_checks_the_module_hash_and_the_controllers_it_pins() {
+    let state = state();
+    let fee = || Nat::from(10_000u32);
+    let short = pinned_approval("ckUSDC", fee(), vec![0xAB; 31], vec![user(0xC1)]);
+    assert_eq!(
+        problem(&state.store, settings(&short)),
+        Problem::ModuleHashLength { len: 31 }
+    );
+    let crowded = pinned_approval("ckUSDC", fee(), vec![0xAB; 32], (0..11).map(user).collect());
+    assert_eq!(
+        problem(&state.store, settings(&crowded)),
+        Problem::TooManyControllers { count: 11 }
+    );
+    let ten = pinned_approval("ckUSDC", fee(), vec![0xAB; 32], (0..10).map(user).collect());
+    assert_eq!(steps(&state.store, settings(&ten)).len(), 1);
+
+    let action = approve_action("ckUSDC", fee());
+    let read = |facts| (Action::Settings(&action), Read::Facts(Ok(facts)));
+    let other_code = LedgerFacts {
+        module_hash: Some([0xCD; 32]),
+        ..facts()
+    };
+    assert_eq!(
+        problem(&state.store, read(other_code)),
+        Problem::ModuleHashMismatch {
+            expected: [0xAB; 32],
+            found: Some([0xCD; 32])
+        }
+    );
+    let no_code = LedgerFacts {
+        module_hash: None,
+        ..facts()
+    };
+    assert_eq!(
+        problem(&state.store, read(no_code)),
+        Problem::ModuleHashMismatch {
+            expected: [0xAB; 32],
+            found: None
+        }
+    );
+    for controllers in [
+        vec![user(0xC1), user(0xC2)],
+        Vec::new(),
+        vec![user(0xC1), user(0xC1)],
+    ] {
+        let others = LedgerFacts {
+            controllers: controllers.clone(),
+            ..facts()
+        };
+        assert_eq!(
+            problem(&state.store, read(others)),
+            Problem::ControllersMismatch {
+                expected: vec![user(0xC1)],
+                found: controllers
+            }
+        );
+    }
+
+    let two = pinned_approval(
+        "ckUSDC",
+        fee(),
+        vec![0xAB; 32],
+        vec![user(0xC2), user(0xC1)],
+    );
+    let in_other_order = LedgerFacts {
+        controllers: vec![user(0xC1), user(0xC2)],
+        ..facts()
+    };
+    let planned = plan_on(
+        &state.store,
+        &[(
+            Action::Settings(&two),
+            Read::Facts(Ok(in_other_order.clone())),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        planned[0].steps,
+        vec![Step::Change(Change::ApproveToken {
+            approval: approval(),
+            facts: Box::new(in_other_order),
+        })]
     );
 }
 
@@ -733,6 +832,40 @@ fn every_problem_reads_as_text() {
         (
             Problem::ChangedDuringReads,
             "the token changed while the DEX waited for a ledger; propose again".to_owned(),
+        ),
+        (
+            Problem::ModuleHashLength { len: 31 },
+            "ledger_module_hash has 31 bytes, not 32".to_owned(),
+        ),
+        (
+            Problem::TooManyControllers { count: 11 },
+            "ledger_controllers names 11 principals; a canister has at most 10 controllers"
+                .to_owned(),
+        ),
+        (
+            Problem::ModuleHashMismatch {
+                expected: [0xAB; 32],
+                found: Some([0xCD; 32]),
+            },
+            format!(
+                "the ledger's module hash is {}, not {}",
+                "cd".repeat(32),
+                "ab".repeat(32)
+            ),
+        ),
+        (
+            Problem::ModuleHashMismatch {
+                expected: [0xAB; 32],
+                found: None,
+            },
+            format!("the ledger's module hash is none, not {}", "ab".repeat(32)),
+        ),
+        (
+            Problem::ControllersMismatch {
+                expected: vec![Principal::anonymous()],
+                found: Vec::new(),
+            },
+            "the ledger's controllers are [], not [2vxsx-fae]".to_owned(),
         ),
         (
             Problem::FeeTier(FeeTierError::Fee { pips: 1_000_000 }),

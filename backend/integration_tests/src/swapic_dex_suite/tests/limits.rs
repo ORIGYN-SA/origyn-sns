@@ -755,11 +755,11 @@ fn a_proposal_whose_payload_is_a_huge_nat_is_refused_by_the_validator_guard() {
         let config = env.config();
         for function in [SETTINGS, SAFETY, TREASURY] {
             assert_refused(
-                &env.propose_payload(function, huge_nat(5_000)),
-                "the argument has 5000 bytes; this method takes at most 4032",
+                &env.propose_payload(function, huge_nat(17_000)),
+                "the argument has 17000 bytes; this method takes at most 16844",
             );
             assert_refused(
-                &env.propose_payload(function, huge_nat(4_000)),
+                &env.propose_payload(function, huge_nat(16_000)),
                 "the argument does not decode within this method's limits: ",
             );
         }

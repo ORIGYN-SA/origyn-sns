@@ -140,9 +140,11 @@ fn snapshot_approve_token_for_dfinity_ledger_code() {
             "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 \
              (0.01 \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: \
              sv3dd-oaaaa-aaaar-qacoa-cai. Ledger controllers: [r7inp-6aaaa-aaaaa-aaabq-cai]. \
-             Module hash: {hash}. Kind: DFINITY ledger code; compare this hash with DFINITY's \
-             published ledger releases before voting. After approval anyone can create pools \
-             pairing \"ckUSDC\" with any other approved token."
+             Module hash: {hash}. The proposal pins these controllers and this module hash: if \
+             the ledger has others when the proposal executes, the approval fails. Kind: \
+             DFINITY ledger code; compare this hash with DFINITY's published ledger releases \
+             before voting. After approval anyone can create pools pairing \"ckUSDC\" with any \
+             other approved token."
         )
     );
 }
@@ -159,9 +161,11 @@ fn snapshot_approve_token_for_a_custom_ledger_without_minter_or_code() {
         approve_token(&approval(LedgerKind::Other), &facts),
         "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
          \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: none. Ledger \
-         controllers: []. Module hash: none. Kind: custom ledger. If a reply from this ledger \
-         is lost, that transfer stays open until an SNS upgrade settles it. After approval \
-         anyone can create pools pairing \"ckUSDC\" with any other approved token."
+         controllers: []. Module hash: none. The proposal pins these controllers and this \
+         module hash: if the ledger has others when the proposal executes, the approval fails. \
+         Kind: custom ledger. If a reply from this ledger is lost, that transfer stays open \
+         until an SNS upgrade settles it. After approval anyone can create pools pairing \
+         \"ckUSDC\" with any other approved token."
     );
 }
 

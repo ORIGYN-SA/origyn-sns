@@ -2,6 +2,7 @@
 //! proposals that run the settings, safety and treasury actions, the same methods called
 //! directly by anyone, and test ledgers made to answer what a test needs at approval.
 
+use std::any::Any;
 use std::time::Duration;
 
 use candid::{decode_one, encode_one, CandidType, Nat, Principal};
@@ -158,12 +159,12 @@ impl DexEnv {
 
     /// Submits `actions` to the generic function `function_id`. `Err` when the validator refused
     /// them, so no proposal was made; else the proposal once executed or failed.
-    pub fn propose_actions<A: CandidType>(
+    pub fn propose_actions<A: CandidType + 'static>(
         &self,
         function_id: u64,
         actions: &[A],
     ) -> Result<ProposalData, Refused> {
-        self.make_proposal("Swapic DEX actions", execute(function_id, actions))
+        self.make_proposal("Swapic DEX actions", self.execute(function_id, actions))
     }
 
     /// Submits `payload`, raw candid bytes, to the generic function `function_id`. `Err` when
@@ -185,7 +186,7 @@ impl DexEnv {
     /// Submits `actions` to `function_id` with the first neuron's vote only, in an SNS with
     /// other neurons, so the proposal stays open until `pass`. `Err` when the validator refused
     /// them, so no proposal was made.
-    pub fn open_actions<A: CandidType>(
+    pub fn open_actions<A: CandidType + 'static>(
         &self,
         function_id: u64,
         actions: &[A],
@@ -194,7 +195,7 @@ impl DexEnv {
             !self.voters.is_empty(),
             "alone, the first neuron adopts at once"
         );
-        let id = made(self.submit("Swapic DEX actions", execute(function_id, actions)))?;
+        let id = made(self.submit("Swapic DEX actions", self.execute(function_id, actions)))?;
         let open = self.proposal(id);
         assert_eq!(open.decided_timestamp_seconds, 0, "{open:?}");
         Ok(id)
@@ -209,8 +210,12 @@ impl DexEnv {
 
     /// Submits `actions` to `function_id` without running any round: the call to SNS
     /// governance that makes the proposal (and runs the validator) is left waiting.
-    pub fn submit_actions<A: CandidType>(&self, function_id: u64, actions: &[A]) -> RawMessageId {
-        let request = self.request("Swapic DEX actions", execute(function_id, actions));
+    pub fn submit_actions<A: CandidType + 'static>(
+        &self,
+        function_id: u64,
+        actions: &[A],
+    ) -> RawMessageId {
+        let request = self.request("Swapic DEX actions", self.execute(function_id, actions));
         self.pic
             .borrow()
             .submit_call(
@@ -273,19 +278,72 @@ impl DexEnv {
     }
 
     /// Calls a validator or executor of the DEX as `sender`, outside any proposal.
-    pub fn call_governance<A: CandidType, R: CandidType + DeserializeOwned>(
+    pub fn call_governance<A: CandidType + 'static, R: CandidType + DeserializeOwned>(
         &self,
         sender: Principal,
         method: &str,
         actions: &[A],
     ) -> Result<R, RejectResponse> {
-        let reply = self.pic.borrow().update_call(
-            self.dex,
-            sender,
-            method,
-            encode_one(actions).unwrap(),
-        )?;
+        let payload = self.payload(actions);
+        let reply = self
+            .pic
+            .borrow()
+            .update_call(self.dex, sender, method, payload)?;
         Ok(decode_one(&reply).unwrap())
+    }
+
+    fn execute<A: CandidType + 'static>(&self, function_id: u64, actions: &[A]) -> DexAction {
+        DexAction::ExecuteGenericNervousSystemFunction(ExecuteGenericNervousSystemFunction {
+            function_id,
+            payload: self.payload(actions),
+        })
+    }
+
+    /// `actions` in candid, as a proposal's payload. Each ApproveToken that pins no module hash,
+    /// or no controllers, pins the ledger's own as PocketIC reports them now, as a proposer
+    /// copies them from the ledger before proposing.
+    fn payload<A: CandidType + 'static>(&self, actions: &[A]) -> Vec<u8> {
+        let settings: Option<Vec<SettingsAction>> = actions
+            .iter()
+            .map(|action| {
+                (action as &dyn Any)
+                    .downcast_ref::<SettingsAction>()
+                    .map(|action| self.pinned(action))
+            })
+            .collect();
+        match settings {
+            Some(settings) => encode_one(settings).unwrap(),
+            None => encode_one(actions).unwrap(),
+        }
+    }
+
+    /// `action` with every empty pin of an ApproveToken filled in from the ledger, when the
+    /// ledger exists and, for the module hash, has a controller to ask for it.
+    fn pinned(&self, action: &SettingsAction) -> SettingsAction {
+        let mut action = action.clone();
+        if let SettingsAction::ApproveToken {
+            ledger,
+            ledger_module_hash,
+            ledger_controllers,
+            ..
+        } = &mut action
+        {
+            let pic = self.pic.borrow();
+            if pic.canister_exists(*ledger) {
+                let controllers = pic.get_controllers(*ledger);
+                if ledger_module_hash.is_empty() {
+                    *ledger_module_hash = controllers
+                        .first()
+                        .and_then(|controller| pic.canister_status(*ledger, Some(*controller)).ok())
+                        .and_then(|status| status.module_hash)
+                        .unwrap_or_default();
+                }
+                if ledger_controllers.is_empty() {
+                    *ledger_controllers = controllers;
+                }
+            }
+        }
+        action
     }
 
     pub fn guardian_pause(
@@ -398,7 +456,8 @@ pub fn set_token_paused(ledger: Principal, paused: bool) -> SafetyAction {
     SafetyAction::SetTokenPaused { ledger, paused }
 }
 
-/// The ApproveToken action stating `symbol`, `decimals` and `fee` for `ledger`.
+/// The ApproveToken action stating `symbol`, `decimals` and `fee` for `ledger`. It pins no
+/// module hash and no controllers: the helpers that propose or call fill in the ledger's own.
 pub fn approve_token(
     ledger: Principal,
     symbol: &str,
@@ -412,6 +471,8 @@ pub fn approve_token(
         decimals,
         fee: Nat::from(fee),
         ledger_kind: kind,
+        ledger_module_hash: Vec::new(),
+        ledger_controllers: Vec::new(),
     }
 }
 
@@ -424,13 +485,6 @@ fn made(response: ManageNeuronResponse) -> Result<ProposalId, Refused> {
         Some(manage_neuron_response::Command::Error(error)) => Err(error.error_message),
         other => panic!("unexpected answer to a proposal: {other:?}"),
     }
-}
-
-fn execute<A: CandidType>(function_id: u64, actions: &[A]) -> DexAction {
-    DexAction::ExecuteGenericNervousSystemFunction(ExecuteGenericNervousSystemFunction {
-        function_id,
-        payload: encode_one(actions).unwrap(),
-    })
 }
 
 /// The reason SNS governance gives for a failed proposal.

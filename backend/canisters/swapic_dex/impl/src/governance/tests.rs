@@ -16,7 +16,7 @@ use super::testkit::*;
 use super::*;
 use crate::custody::fail_commits;
 use crate::guards::in_flight;
-use crate::ledger::LedgerOutcome;
+use crate::ledger::{CanisterInfoResult, LedgerOutcome};
 use crate::state::config::{default_limits, MAX_FEE_TIERS};
 use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, GOVERNANCE, GUARDIANS};
 
@@ -24,6 +24,8 @@ fn tier(fee: u32, tick_spacing: i32) -> SettingsAction {
     SettingsAction::AddFeeTier(WireFeeTier { fee, tick_spacing })
 }
 
+/// An approval of ledger `byte` that states `symbol`, `decimals` and `fee` and pins the code
+/// and the controllers of an honest test ledger.
 fn approve_token(byte: u8, symbol: &str, decimals: u8, fee: u128) -> SettingsAction {
     SettingsAction::ApproveToken {
         ledger: ledger(byte),
@@ -31,6 +33,8 @@ fn approve_token(byte: u8, symbol: &str, decimals: u8, fee: u128) -> SettingsAct
         decimals,
         fee: Nat::from(fee),
         ledger_kind: WireLedgerKind::Dfinity,
+        ledger_module_hash: MODULE_HASH.to_vec(),
+        ledger_controllers: controllers(),
     }
 }
 
@@ -1543,6 +1547,8 @@ fn fix_approve_token_text_names_only_icrc_standards() {
             decimals: 8,
             fee: Nat::from(10u8),
             ledger_kind: WireLedgerKind::Other,
+            ledger_module_hash: MODULE_HASH.to_vec(),
+            ledger_controllers: controllers(),
         }]
     };
     let names = [
@@ -1684,4 +1690,111 @@ fn fix_voter_texts_escape_markdown_in_refusals() {
                 .to_owned()
         )
     );
+}
+
+/// An approval pins the module hash and the controllers voters reviewed. The validator refuses
+/// a ledger that has others, and so does the executor when they changed during the vote:
+/// nothing is approved and no event is written.
+#[test]
+fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
+    let (governance, _, test) = setup();
+    let names = ["ICRC-1", "ICRC-2", "ICRC-3"];
+    let ledger_with = |module_hash: [u8; 32], controllers: Vec<Principal>| CanisterInfoResult {
+        module_hash: Some(module_hash.to_vec()),
+        controllers,
+        ..canister_info(None)
+    };
+    let refused = |text: String| format!("action 1 of 1 (ApproveToken): {text}");
+    let other_code = || {
+        refused(format!(
+            "the ledger's module hash is {}, not {}",
+            "cd".repeat(32),
+            "ab".repeat(32)
+        ))
+    };
+    let start = (log_len(), dump());
+
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with([0xCD; 32], controllers()),
+    );
+    assert_eq!(
+        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(other_code())
+    );
+    let more = vec![user(0xC1), user(0xC2), stranger()];
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, more.clone()),
+    );
+    assert_eq!(
+        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(refused(format!(
+            "the ledger's controllers are {}, not {}",
+            text::principals(&more),
+            text::principals(&controllers())
+        )))
+    );
+
+    // The validator read the ledger the proposal pins; the code changed before the executor
+    // read it.
+    honest(&test, "TKN", 8, 10);
+    let shown = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])).unwrap();
+    assert!(
+        shown.contains(
+            "The proposal pins these controllers and this module hash: if the ledger has \
+             others when the proposal executes, the approval fails."
+        ),
+        "{shown}"
+    );
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with([0xCD; 32], controllers()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(other_code())
+    );
+    // A controller was added before the executor read the ledger.
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, more.clone()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(refused(format!(
+            "the ledger's controllers are {}, not {}",
+            text::principals(&more),
+            text::principals(&controllers())
+        )))
+    );
+    assert_eq!((log_len(), dump()), start);
+
+    // The same controllers in another order are the ones pinned.
+    let reversed: Vec<Principal> = controllers().into_iter().rev().collect();
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, reversed.clone()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Ok(())
+    );
+    let token = read_state(|state| state.store.token_by_ledger(&ledger(1))).unwrap();
+    let row = token_row(token);
+    assert_eq!(
+        (row.ledger_module_hash, row.ledger_controllers),
+        (Some(MODULE_HASH), reversed)
+    );
+    assert_log_rebuilds();
 }

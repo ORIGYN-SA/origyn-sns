@@ -863,9 +863,15 @@ type SettingsAction = variant {
   // Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
   // symbol has at most 32 bytes and no control or format character, no line or paragraph
   // separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
+  // 
+  // `ledger_module_hash` (32 bytes) and `ledger_controllers` (at most 10, in any order) are
+  // the code and the controllers voters review: the management canister must report exactly
+  // these for the ledger when the proposal is made and again when it executes.
   ApproveToken : record {
     fee : nat;
     decimals : nat8;
+    ledger_module_hash : blob;
+    ledger_controllers : vec principal;
     ledger : principal;
     ledger_kind : LedgerKind;
     symbol : text;

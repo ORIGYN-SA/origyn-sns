@@ -95,7 +95,8 @@ pub fn principals(list: &[Principal]) -> String {
     format!("[{}]", texts.join(", "))
 }
 
-fn hex(bytes: &[u8]) -> String {
+/// Bytes in lowercase hex, as module hashes are published.
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -178,7 +179,8 @@ fn standards(names: &[String]) -> String {
     }
 }
 
-/// ApproveToken: what the ledger answered, for voters to check before the vote.
+/// ApproveToken: what the ledger answered, for voters to check before the vote. Its
+/// controllers and module hash are the ones the proposal pins; a plan refuses any others.
 pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
     let symbol = shown_symbol(&facts.symbol);
     let minting = facts
@@ -201,8 +203,10 @@ pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
     };
     format!(
         "Approve {symbol} (ledger {}). Decimals {}, fee {}. Standards: {}. Minting account: \
-         {minting}. Ledger controllers: {}. Module hash: {hash}. Kind: {kind}. After approval \
-         anyone can create pools pairing {symbol} with any other approved token.",
+         {minting}. Ledger controllers: {}. Module hash: {hash}. The proposal pins these \
+         controllers and this module hash: if the ledger has others when the proposal \
+         executes, the approval fails. Kind: {kind}. After approval anyone can create pools \
+         pairing {symbol} with any other approved token.",
         approval.ledger,
         facts.decimals,
         amount(facts.fee, &facts.symbol, facts.decimals),
