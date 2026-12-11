@@ -7,6 +7,8 @@
 # - both builds below fail unless their wasm's interface is the committed api/can.did and the
 #   wasm exports exactly the functions of a release build (scripts/check-swapic_dex-exports.sh),
 #   so an integration-test wasm, which also exports the test hooks, never reaches a proposal;
+# - the GitHub release runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, after the
+#   integration tests passed, and publishes the tagged commit with the wasm's sha256 (h25.2);
 # - the production deploy never retries: a retry after quill sent the proposal would submit a
 #   second one;
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
@@ -104,6 +106,49 @@ swapic_dex production build:
       - backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
       - backend/canisters/swapic_dex/api/can.did
     expire_in: 6 months
+
+# Publishes the GitHub release of the tag. The other canisters use the shared github release job
+# of .canister_deploys.yml, which can publish before or despite failed integration tests, and
+# names only the tag, so GitHub can make the tag at the head of its default branch (h25.2). This
+# job closes both gaps:
+# - it runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, never for a -reinstall tag or a
+#   branch, and starts on its own once the jobs it needs passed;
+# - it publishes the tagged commit (target_commitish is CI_COMMIT_SHA) with the production
+#   build's wasm, its sha256 and can.did, and the sha256 in the release notes;
+# - scripts/github-release-swapic_dex.sh fails closed before it calls GitHub, and a failed
+#   upload leaves no public release (see its help);
+# - it never retries, and a newer pipeline never cuts it off.
+# The proposal summaries link the commit and the repository on GitHub, not the release, so the
+# production deploy does not wait for this job.
+swapic_dex github release:
+  stage: deploy
+  interruptible: false
+  retry: 0
+  resource_group: github_release
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+  needs:
+    # The tag gate of .gitlab-ci.yml, which the production build waits for too
+    - job: release tag is on master
+      artifacts: false
+    # The only job whose files it takes: the integration-test build's wasm files have the same
+    # paths.
+    - job: swapic_dex production build
+      artifacts: true
+    - job: integration tests
+      artifacts: false
+  # GITHUB_TOKEN and GITHUB_REPO are the CI/CD variables of the shared github release job:
+  # protected, and limited to the environment github_release, which this job uses.
+  before_script:
+    # The default image has curl and jq; the deploy jobs use them too. Nothing is installed.
+    - curl --version
+    - jq --version
+  script:
+    - scripts/github-release-swapic_dex.sh
+  environment:
+    name: github_release
+    deployment_tier: production
+    action: start
 
 # Submits the SNS proposal that upgrades swapic_dex, by hand, after every earlier stage passed,
 # the integration tests included. It runs once: no retry.
