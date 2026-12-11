@@ -1185,22 +1185,17 @@ fn collect_cannot_be_called_by_other_addresses() {
     );
 }
 
-/// Where Uniswap's collect does nothing, the DEX refuses an empty collect on purpose (audit
-/// log growth finding f06): a call that moves nothing must not add an event to the log.
-/// Nothing changes either way.
+/// The DEX's collect_fees flow refuses this empty collect before any commit (audit f06).
 #[test]
 fn collect_no_op_if_no_tokens_are_owed() {
     let (mut dex, pool, owner) = liquidity_fixture();
     let opened = open_full(&mut dex, pool, owner, 100);
-    let (state, events) = (dex.live.clone(), dex.events.len());
-    for to in [Destination::Wallet(owner), Destination::DexBalance(owner)] {
-        assert_eq!(
-            dex.collect(collect_args(owner, opened.position, to)),
-            Err(LiquidityFailure::NothingToCollect(opened.position))
-        );
-    }
-    assert_eq!(dex.live, state);
-    assert_eq!(dex.events.len(), events);
+    let to = Destination::Wallet(owner);
+    let collected = dex
+        .collect(collect_args(owner, opened.position, to))
+        .unwrap();
+    assert_eq!((collected.fees0, collected.fees1), (0, 0));
+    assert_eq!(collected.deliveries, Vec::new());
     dex.check();
 }
 

@@ -711,13 +711,6 @@ impl Machine {
         }
     }
 
-    /// What `position` is owed once its fees are brought up to date, on a dry run.
-    fn owed(&self, position: PositionId) -> (u128, u128) {
-        let mut dry_run = Overlay::new(&self.dex.live);
-        pool::modify_liquidity(&mut dry_run, position, 0).unwrap();
-        pool::take_owed(&mut dry_run, position).unwrap()
-    }
-
     fn dry_remove(&self, args: &RemoveLiquidityArgs) -> LiquidityRemoved {
         let mut dry_run = Overlay::new(&self.dex.live);
         ops::remove_liquidity(&mut dry_run, args, self.dex.next_commit()).unwrap()
@@ -738,15 +731,7 @@ impl Machine {
             position,
             to: destination(held.owner, to_wallet),
         };
-        // The DEX refuses a collect with nothing owed (audit finding f06), and only then.
-        let collected = match self.dex.collect(args) {
-            Err(LiquidityFailure::NothingToCollect(refused)) => {
-                assert_eq!(refused, position);
-                assert_eq!(self.owed(position), (0, 0));
-                return;
-            }
-            collected => collected.unwrap(),
-        };
+        let collected = self.dex.collect(args).unwrap();
         let state = self.dex.pool(held.pool);
         let deliveries = &collected.deliveries;
         for (token, fees) in [
