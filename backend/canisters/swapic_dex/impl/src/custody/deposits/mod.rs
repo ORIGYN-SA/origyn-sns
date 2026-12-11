@@ -1,9 +1,9 @@
 //! Deposits: the `deposit` method and the wallet deposits of other calls.
 //!
 //! Nothing is saved before a deposit's answer: the call waits in the waiting list. A refused
-//! deposit then leaves no trace, but for the new fee a BadFee names on a DFINITY ledger. A
-//! landed deposit is credited by one commit, the caller's own when the deposit pays for an
-//! operation. A lost answer becomes a journal record for the settle timer.
+//! deposit then leaves no trace, but for the new fee a BadFee names. A landed deposit is
+//! credited by one commit, the caller's own when the deposit pays for an operation. A lost
+//! answer becomes a journal record for the settle timer.
 //!
 //! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
 //! new ledger call of any of its deposits and until it saves them, so the settle timer takes
@@ -31,9 +31,7 @@ use swapic_dex_core::journal::{
 };
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{
-    Account, EventId, LedgerKind, PauseSwitch, TokenId, TokenInfo, TransferId,
-};
+use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo, TransferId};
 use tracing::error;
 
 use super::answer::{answer, Answer};
@@ -298,7 +296,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 message: format!("the deposit's token {:?} has no row", request.token),
             };
         };
-        let fee = deposit_fee(&token);
+        // Every call of the deposit names the token's fee as it is now, on every ledger kind,
+        // and every resend names it again. A named fee is never charged twice and never more
+        // than the user saw. After a fee change, a lost answer's resend gets BadFee, which the
+        // ledger checks before duplicates: the record waits, then goes Stuck for the SNS to
+        // decide.
+        let fee = Some(DepositFee(token.fee));
         let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, fee, now))
         else {
             return DepositOutcome::Internal {
@@ -442,8 +445,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         Ok(saved)
     }
 
-    /// After `reply` refused the deposit `call` of `token`: on a DFINITY ledger, BadFee makes
-    /// the fee it names the token's fee, so the payer's next deposit names it. As after a fee
+    /// After `reply` refused the deposit `call` of `token`: BadFee makes the fee it names the
+    /// token's fee, so the payer's next deposit names it, on every ledger kind. As after a fee
     /// read, any fee that fits 128 bits is stored: the ledger can report any fee through
     /// `icrc1_fee` too. A waiting call keeps naming its own first fee. A deposit from the
     /// token's minting account is a mint, whose fee is not the token's: its BadFee stores
@@ -452,7 +455,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let LedgerReply::Refused(LedgerError::BadFee { expected_fee }) = reply else {
             return;
         };
-        if token.ledger_kind == LedgerKind::Dfinity && token.minting_account != Some(call.from) {
+        if token.minting_account != Some(call.from) {
             self.update_fee(call.token, *expected_fee);
         }
     }
@@ -666,12 +669,6 @@ fn not_saved(landed: &LandedDeposit, ledger: Principal) -> DepositError {
         block_index: Some(nat_from_u128(landed.block_index)),
         message,
     }
-}
-
-/// The fee the calls of a new deposit of `token` name (see `DepositFee`): its fee now on a
-/// DFINITY ledger, none on other ledgers.
-fn deposit_fee(token: &TokenInfo) -> Option<DepositFee> {
-    (token.ledger_kind == LedgerKind::Dfinity).then_some(DepositFee(token.fee))
 }
 
 /// The `icrc2_transfer_from` of a deposit call: from the payer's wallet into the DEX's

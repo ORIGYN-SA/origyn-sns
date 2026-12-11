@@ -253,10 +253,10 @@ pub struct DepositCall {
     pub created_at_time: u64,
 }
 
-/// The fee a deposit call names: on a DFINITY ledger, the token's fee when its first call
-/// went out, named again by every resend; `None` on other ledgers, where the ledger charges
-/// the payer its current fee. The ICP ledger hashes the fee it charges into the transaction,
-/// so a resend naming no fee after a fee change would be a new transfer and charge the payer
+/// The fee a deposit call names: the token's fee when its first call went out, on every
+/// ledger kind, named again by every resend. So the payer is never charged twice nor more
+/// than the fee they saw. The ICP ledger hashes the fee it charges into the transaction, so a
+/// resend naming no fee after a fee change would be a new transfer and charge the payer
 /// twice; naming the first fee, it is refused with BadFee instead, and its record waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DepositFee(pub u128);

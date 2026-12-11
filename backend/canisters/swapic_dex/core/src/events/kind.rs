@@ -198,7 +198,7 @@ pub enum EventKind {
         version: BuildVersion,
     },
     /// The token's fee as the DEX holds it now: read from its ledger again, or the fee the
-    /// ledger named when it refused a deposit on a DFINITY ledger with BadFee.
+    /// ledger named when it refused a deposit with BadFee.
     #[n(22)]
     TokenFeeUpdated {
         #[n(0)]
@@ -314,8 +314,8 @@ pub enum PauseBy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum TokenFeeBy {
     /// The DEX: after a withdrawal of the token was refused with BadFee it reads the fee from
-    /// the ledger again; after a deposit on a DFINITY ledger was refused with BadFee it stores
-    /// the fee the ledger named.
+    /// the ledger again; after a deposit was refused with BadFee it stores the fee the ledger
+    /// named.
     #[n(0)]
     Dex,
     /// An SNS proposal: RefreshTokenFee, or the unpause of the token.
