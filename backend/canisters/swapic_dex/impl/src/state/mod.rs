@@ -31,7 +31,8 @@ pub enum CommitError {
     PriceTooLarge(PoolId),
     /// The event could not be encoded.
     Encode,
-    /// The event log holds all the memory manager can address.
+    /// The event log holds all the memory manager can address, but for the room it keeps for
+    /// `Upgraded` events.
     LogFull,
 }
 
@@ -52,7 +53,8 @@ impl<M: Memory> State<M> {
 
     /// The one write path. Checks `changes` exactly as `apply` will write them, encodes the
     /// event (time and caller from `env`, chained to the current tip), appends it, writes the
-    /// rows, then records and certifies the new tip. On any error nothing is written.
+    /// rows, then records and certifies the new tip. Every event but `Upgraded` must leave the
+    /// log the room it keeps for upgrades. On any error nothing is written.
     pub fn commit(
         &mut self,
         env: &impl Env,
@@ -63,6 +65,7 @@ impl<M: Memory> State<M> {
         if let Some(pool) = recorder::pool_price_too_large(&writes) {
             return Err(CommitError::PriceTooLarge(pool));
         }
+        let upgraded = matches!(kind, EventKind::Upgraded { .. });
         let event = Event {
             time: env.now(),
             caller: env.caller(),
@@ -71,7 +74,12 @@ impl<M: Memory> State<M> {
             parent_hash: self.store.tip(),
         };
         let bytes = events::encode(&event).map_err(|_| CommitError::Encode)?;
-        let id = self.log.append(&bytes).map_err(|_| CommitError::LogFull)?;
+        let appended = if upgraded {
+            self.log.append_upgraded(&bytes)
+        } else {
+            self.log.append(&bytes)
+        };
+        let id = appended.map_err(|_| CommitError::LogFull)?;
         recorder::write_all(&mut self.store, writes);
         let tip = events::hash(&bytes);
         self.store.set_tip(tip);
