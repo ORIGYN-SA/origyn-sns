@@ -323,12 +323,24 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     return self.save_lost(attempt, &call, &stuck, &reply);
                 }
                 Settlement::Retry { .. } => {
-                    probe = probe.rebuilt(&reply, now);
-                    call.created_at_time = now;
-                    let entry = WaitingDeposit { call, sent_at: now };
+                    let resend = DepositCall {
+                        created_at_time: now,
+                        ..call
+                    };
+                    let entry = WaitingDeposit {
+                        call: resend,
+                        sent_at: now,
+                    };
                     if !with_waiting(|waiting| waiting.replace(attempt, &entry)) {
+                        // The settle timer took the call over: the ledger refused the only
+                        // call sent, as in the Failed arm.
+                        if self.close_unsent(attempt, &reply) {
+                            return refused(answered);
+                        }
                         return taken_over(attempt, &call);
                     }
+                    probe = probe.rebuilt(&reply, now);
+                    call = resend;
                     holds.renew(now);
                 }
             }

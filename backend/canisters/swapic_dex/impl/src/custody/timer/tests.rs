@@ -4,6 +4,7 @@ use std::time::Duration;
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use swapic_dex_api_canister::deposit::{DepositError, Response as DepositResponse};
 use swapic_dex_api_canister::withdraw::Response as WithdrawResponse;
 use swapic_dex_api_canister::WithdrawalStatus;
 use swapic_dex_core::events::{Delivery, EventKind, RefundReason};
@@ -21,6 +22,9 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 /// The answer of one icrc1_transfer.
 type WithdrawReply = LedgerOutcome<Nat, TransferError>;
+
+/// The answer of one icrc2_transfer_from.
+type DepositReply = LedgerOutcome<Nat, TransferFromError>;
 
 fn on_ledger(kind: LedgerKind) -> (TestCustody, TestEnv, TestLedger, TokenId) {
     let (custody, env, icrc) = setup();
@@ -627,6 +631,94 @@ fn a_trapped_deposit_call_is_saved_as_lost_and_resent() {
     ));
     assert_eq!(balance(alice(), token), 10_300);
     assert!(waiting().is_empty() && records().is_empty());
+}
+
+/// Starts alice's deposit of 300, whose answer the test sends through the returned handle.
+fn waiting_deposit(
+    custody: &TestCustody,
+    icrc: &TestLedger,
+) -> (Running<DepositResponse>, Release<DepositReply>) {
+    let answer = icrc.hold_transfer_from();
+    let custody = custody.clone();
+    let call = start(async move { custody.deposit(deposit_args(ledger(1), 300)).await });
+    (call, answer)
+}
+
+#[test]
+fn fix_surely_refused_deposit_after_takeover_closes_the_record() {
+    // On a ledger of another kind the timer saves the call Stuck and never sends it again.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+    let (mut call, answer) = waiting_deposit(&custody, &icrc);
+    after(&env, MINUTE);
+    after(&env, MINUTE);
+    let record = only_record();
+    assert!(matches!(record.state, TransferState::Stuck { .. }));
+    assert!(waiting().is_empty());
+    let start = log_len();
+    let refused = TransferFromError::CreatedInFuture { ledger_time: START };
+    answer.send(refusal(refused.clone())).unwrap();
+    assert_eq!(
+        call.poll().unwrap(),
+        Err(DepositError::DepositFailed(refused))
+    );
+    let events = events_since(start);
+    assert!(
+        matches!(
+            &events[..],
+            [EventKind::TransferFailed { transfer, .. }] if *transfer == record.id
+        ),
+        "{events:?}"
+    );
+    assert!(records().is_empty());
+    assert_eq!(heap::open_count(token), 0);
+    assert_eq!(balance(alice(), token), 10_000);
+    assert_eq!(transfer_calls(&icrc).len(), 1);
+    // On a DFINITY ledger the run that saved the call may leave its resend to a later run.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        let (mut call, answer) = waiting_deposit(&custody, &icrc);
+        env.advance(Duration::from_secs(111));
+        custody.save_stale_deposits();
+        let record = only_record();
+        let start = log_len();
+        answer.send(refusal(TransferFromError::TooOld)).unwrap();
+        assert_eq!(
+            call.poll().unwrap(),
+            Err(DepositError::DepositFailed(TransferFromError::TooOld))
+        );
+        let events = events_since(start);
+        assert!(
+            matches!(
+                &events[..],
+                [EventKind::TransferFailed { transfer, .. }] if *transfer == record.id
+            ),
+            "{events:?}"
+        );
+        assert!(records().is_empty() && waiting().is_empty());
+        assert_eq!(heap::taken(0), None);
+        assert_eq!(balance(alice(), token), 10_000);
+        assert_eq!(transfer_calls(&icrc).len(), 1);
+    });
+    // Once the timer sent its own call, that call may still execute: the record stays.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        let (mut call, answer) = waiting_deposit(&custody, &icrc);
+        let resent = icrc.hold_transfer_from();
+        after(&env, MINUTE);
+        after(&env, MINUTE);
+        let record = only_record();
+        answer.send(refusal(TransferFromError::TooOld)).unwrap();
+        assert_eq!(
+            call.poll().unwrap(),
+            Err(DepositError::DepositPending {
+                transfer_id: record.id.0
+            })
+        );
+        resent.send(executed_at(4)).unwrap();
+        env.run_started();
+        assert!(records().is_empty());
+        assert_eq!(balance(alice(), token), 10_300);
+    });
 }
 
 #[test]
