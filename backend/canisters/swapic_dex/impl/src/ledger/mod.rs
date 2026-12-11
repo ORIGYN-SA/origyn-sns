@@ -13,6 +13,7 @@ use ic_cdk::call::{CallFailed, RejectCode};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_core::journal::ErrorText;
 
@@ -96,6 +97,15 @@ pub trait LedgerClient {
     ) -> LedgerOutcome<Nat, TransferFromError>;
 
     async fn icrc1_fee(&self, ledger: Principal, timeout: CallTimeout) -> LedgerOutcome<Nat>;
+
+    /// The allowance `args.spender` has over `args.account`'s tokens. The DEX reads it before
+    /// a deposit on a ledger of another kind.
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance>;
 
     async fn icrc1_balance_of(
         &self,

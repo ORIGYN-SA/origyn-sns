@@ -22,6 +22,7 @@ use ic_stable_structures::{Memory, VectorMemory};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::{Args, FeeTier, InitArgs};
 use swapic_dex_core::events::EventKind;
@@ -465,6 +466,11 @@ pub enum LedgerCall {
         ledger: Principal,
         timeout: CallTimeout,
     },
+    Allowance {
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    },
     BalanceOf {
         ledger: Principal,
         account: Account,
@@ -503,6 +509,7 @@ struct LedgerScript {
     transfer: Queue<Nat, TransferError>,
     transfer_from: Queue<Nat, TransferFromError>,
     fee: Queue<Nat>,
+    allowance: Queue<Allowance>,
     balance_of: Queue<Nat>,
     metadata: Queue<Vec<(String, MetadataValue)>>,
     supported_standards: Queue<Vec<StandardRecord>>,
@@ -583,6 +590,17 @@ impl TestLedger {
         release
     }
 
+    pub fn reply_allowance(&self, outcome: LedgerOutcome<Allowance>) {
+        self.0.allowance.borrow_mut().push_back(ready(outcome));
+    }
+
+    /// The next `icrc2_allowance` waits until the test answers through the returned handle.
+    pub fn hold_allowance(&self) -> Release<LedgerOutcome<Allowance>> {
+        let (release, reply) = held();
+        self.0.allowance.borrow_mut().push_back(reply);
+        release
+    }
+
     pub fn reply_balance_of(&self, outcome: LedgerOutcome<Nat>) {
         self.0.balance_of.borrow_mut().push_back(ready(outcome));
     }
@@ -653,6 +671,20 @@ impl LedgerClient for TestLedger {
     async fn icrc1_fee(&self, ledger: Principal, timeout: CallTimeout) -> LedgerOutcome<Nat> {
         self.record(LedgerCall::Fee { ledger, timeout });
         next(&self.0.fee, "icrc1_fee").await
+    }
+
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance> {
+        self.record(LedgerCall::Allowance {
+            ledger,
+            args,
+            timeout,
+        });
+        next(&self.0.allowance, "icrc2_allowance").await
     }
 
     async fn icrc1_balance_of(

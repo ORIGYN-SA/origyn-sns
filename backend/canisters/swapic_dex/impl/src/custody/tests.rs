@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::TransferError;
-use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose};
+use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose, TransferRecord};
 use swapic_dex_core::store::Overlay;
 use swapic_dex_core::types::TransferId;
 
@@ -50,6 +50,7 @@ fn finding_14_ledger_client_uses_bounded_wait() {
             LedgerCall::Transfer { timeout, .. }
             | LedgerCall::TransferFrom { timeout, .. }
             | LedgerCall::Fee { timeout, .. }
+            | LedgerCall::Allowance { timeout, .. }
             | LedgerCall::BalanceOf { timeout, .. }
             | LedgerCall::Metadata { timeout, .. }
             | LedgerCall::SupportedStandards { timeout, .. }
@@ -79,6 +80,22 @@ fn the_smallest_lost_after_outlasts_the_longest_call_timeout() {
     assert!(smallest > longest, "{smallest} <= {longest}");
 }
 
+/// A withdrawal of `token`, whose ledger is `ledger(byte)`.
+fn withdrawal_of(token: TokenId, byte: u8) -> Opening {
+    Opening::Withdrawal {
+        token,
+        ledger: ledger(byte),
+    }
+}
+
+/// A deposit of `token`, whose ledger is `ledger(byte)`.
+fn deposit_of(token: TokenId, byte: u8) -> Opening {
+    Opening::Deposit {
+        token,
+        ledger: ledger(byte),
+    }
+}
+
 #[test]
 fn admit_checks_the_token_caps_then_the_call_caps() {
     let (custody, env, _) = setup();
@@ -88,30 +105,32 @@ fn admit_checks_the_token_caps_then_the_call_caps() {
         limits.max_open_transfers_per_token = 2;
         limits.max_in_flight_per_caller = 1;
     });
-    heap::opened(token);
+    heap::opened(Counted::withdrawal(token));
     let guard = custody
-        .admit(user(1), &[(token, ledger(1)), (other, ledger(2))])
+        .admit(user(1), &[withdrawal_of(token, 1), withdrawal_of(other, 2)])
         .unwrap();
     assert_eq!(in_flight(&user(1)), (1, 1));
     assert_eq!(
-        custody.admit(user(1), &[(other, ledger(2))]).unwrap_err(),
+        custody
+            .admit(user(1), &[withdrawal_of(other, 2)])
+            .unwrap_err(),
         CommonError::TooManyInFlight
     );
-    heap::opened(other);
-    heap::opened(other);
+    heap::opened(Counted::withdrawal(other));
+    heap::opened(Counted::withdrawal(other));
     // A busy token is named before the call caps are checked.
     assert_eq!(
         custody
-            .admit(user(1), &[(token, ledger(1)), (other, ledger(2))])
+            .admit(user(1), &[withdrawal_of(token, 1), withdrawal_of(other, 2)])
             .unwrap_err(),
         CommonError::TokenBusy { token: ledger(2) }
     );
     drop(guard);
     assert_eq!(in_flight(&user(1)), (0, 0));
-    assert!(custody.admit(user(1), &[(token, ledger(1))]).is_ok());
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
 }
 
-/// Each entry of `tokens` is one transfer the call opens, so a call that opens several of one
+/// Each of `openings` is one transfer the call opens, so a call that opens several of one
 /// token needs room for all of them.
 #[test]
 fn admit_counts_every_transfer_a_call_opens_for_each_token() {
@@ -119,9 +138,9 @@ fn admit_counts_every_transfer_a_call_opens_for_each_token() {
     let token = testkit::approve(&env, 1);
     let other = testkit::approve(&env, 2);
     set_limits(&env, |limits| limits.max_open_transfers_per_token = 2);
-    heap::opened(token);
-    let one = (token, ledger(1));
-    let two = (other, ledger(2));
+    heap::opened(Counted::withdrawal(token));
+    let one = withdrawal_of(token, 1);
+    let two = withdrawal_of(other, 2);
     assert!(custody.admit(user(1), &[one, two, two]).is_ok());
     assert_eq!(
         custody.admit(user(1), &[two, one, one]).unwrap_err(),
@@ -155,7 +174,7 @@ fn admit_sns_checks_only_the_open_transfers_and_counts_the_call() {
         custody.admit(user(2), &[]).unwrap_err(),
         CommonError::TooManyInFlight
     );
-    heap::opened(token);
+    heap::opened(Counted::withdrawal(token));
     assert_eq!(
         custody
             .admit_sns(GOVERNANCE, &[(token, ledger(1))])
@@ -164,6 +183,105 @@ fn admit_sns_checks_only_the_open_transfers_and_counts_the_call() {
     );
     drop((user_call, first, second));
     assert_eq!(in_flight(&GOVERNANCE), (0, 0));
+}
+
+/// A call that deposits a token may fill only the entry part of its room, 3 of 4 here; a call
+/// that only withdraws it may fill all of it. Open transfers and reserved room count, whoever
+/// holds them. A landed deposit that waits for its other leg counts for entries, as it may
+/// come back as a refund or a leftover; only exits leave it out.
+#[test]
+fn admit_keeps_the_exit_share_of_each_token_room() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    set_limits(&env, |limits| limits.max_open_transfers_per_token = 4);
+    heap::opened(Counted::deposit(token, user(9)));
+    heap::opened(Counted::withdrawal(token));
+    let reserved = heap::reserve(Counted::withdrawal(token));
+    let busy = CommonError::TokenBusy { token: ledger(1) };
+    assert_eq!(
+        custody.admit(user(1), &[deposit_of(token, 1)]).unwrap_err(),
+        busy
+    );
+    assert_eq!(
+        custody
+            .admit(user(1), &[deposit_of(other, 2), deposit_of(token, 1)])
+            .unwrap_err(),
+        busy
+    );
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
+    // A call that deposits the token counts all it opens of it against the entry part.
+    assert_eq!(
+        custody
+            .admit(user(1), &[deposit_of(token, 1), withdrawal_of(token, 1)])
+            .unwrap_err(),
+        busy
+    );
+    // The whole room is used. A landed deposit frees a place for exits only.
+    let output = heap::reserve(Counted::withdrawal(token));
+    assert_eq!(
+        custody
+            .admit(user(1), &[withdrawal_of(token, 1)])
+            .unwrap_err(),
+        busy
+    );
+    let landed = heap::landed(token);
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
+    drop((reserved, output));
+    assert!(custody.admit(user(1), &[deposit_of(token, 1)]).is_ok());
+    assert_eq!(
+        custody
+            .admit(user(1), &[deposit_of(token, 1), deposit_of(token, 1)])
+            .unwrap_err(),
+        busy,
+        "entries count the landed deposit"
+    );
+    assert!(custody
+        .admit(user(1), &[withdrawal_of(token, 1); 3])
+        .is_ok());
+    drop(landed);
+    assert!(custody
+        .admit(user(1), &[withdrawal_of(token, 1), withdrawal_of(token, 1)])
+        .is_ok());
+    heap::opened(Counted::withdrawal(token));
+    heap::opened(Counted::withdrawal(token));
+    assert_eq!(
+        custody
+            .admit(user(1), &[withdrawal_of(token, 1)])
+            .unwrap_err(),
+        busy
+    );
+}
+
+/// A payer may have `max_in_flight_per_caller` open deposits of each token, 2 here, counting
+/// those the call opens and those reserved while an allowance is read. Other tokens, other
+/// payers and exits are not held back.
+#[test]
+fn admit_caps_the_open_deposits_of_each_payer_and_token() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    set_limits(&env, |limits| limits.max_in_flight_per_caller = 2);
+    heap::opened(Counted::deposit(token, user(1)));
+    let reserved = heap::reserve(Counted::deposit(token, user(1)));
+    let capped = CommonError::TooManyInFlight;
+    assert_eq!(
+        custody.admit(user(1), &[deposit_of(token, 1)]).unwrap_err(),
+        capped
+    );
+    assert!(custody.admit(user(1), &[deposit_of(other, 2)]).is_ok());
+    assert!(custody.admit(user(2), &[deposit_of(token, 1)]).is_ok());
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
+    let three = [deposit_of(other, 2); 3];
+    assert_eq!(custody.admit(user(2), &three).unwrap_err(), capped);
+    drop(reserved);
+    assert!(custody.admit(user(1), &[deposit_of(token, 1)]).is_ok());
+    heap::opened(Counted::withdrawal(token));
+    assert_eq!(
+        heap::open_deposits(user(1), token),
+        1,
+        "withdrawals are no deposits"
+    );
 }
 
 #[test]
@@ -189,11 +307,36 @@ fn commits_follow_the_open_records_and_start_the_timer() {
     };
     assert!(env.timer_times().is_empty());
     custody.commit(kind(), opening).unwrap();
-    assert_eq!(heap::open_count(token), 1);
+    let counts = || {
+        (
+            heap::open_count(token),
+            heap::open_deposits(alice().owner, token),
+        )
+    };
+    assert_eq!(counts(), (1, 1));
     assert_eq!(env.timer_times().len(), 1);
     // A commit that writes no record changes no count and schedules nothing more.
     custody.commit(kind(), Changes::default()).unwrap();
     custody.ensure_timer();
+    assert_eq!(env.timer_times().len(), 1);
+    // A deposit that goes Stuck leaves its payer's count and keeps its token's, and a commit
+    // that changes a record schedules nothing.
+    let rewrite = |record: TransferRecord| {
+        read_state(|state| {
+            let mut overlay = Overlay::new(&state.store);
+            overlay.set_transfer(TransferId(0), Some(record));
+            overlay.into_changes()
+        })
+    };
+    let open = call.record(TransferId(0), EventId(0));
+    custody
+        .commit(kind(), rewrite(open.after_stuck(None, START)))
+        .unwrap();
+    assert_eq!(counts(), (1, 0));
+    custody
+        .commit(kind(), rewrite(open.after_stuck(None, START + 1)))
+        .unwrap();
+    assert_eq!(counts(), (1, 0));
     assert_eq!(env.timer_times().len(), 1);
     let delete = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
@@ -216,8 +359,8 @@ fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
     };
     let (first, _) = with_waiting(|waiting| waiting.add(&request, None, START)).unwrap();
     let (second, _) = with_waiting(|waiting| waiting.add(&request, None, START)).unwrap();
-    heap::opened(token);
-    heap::opened(token);
+    heap::opened(Counted::deposit(token, alice().owner));
+    heap::opened(Counted::deposit(token, alice().owner));
     let kind = || EventKind::TransferStuck {
         transfer: TransferId(0),
     };
@@ -247,7 +390,7 @@ fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
     // A damaged entry still waits: the call that saves it has the call in memory. Its
     // token is unknown, so the counts are counted again.
     with_waiting(|waiting| waiting.put_damaged(50));
-    heap::opened(token);
+    heap::opened(Counted::deposit(token, alice().owner));
     custody
         .commit_saving(kind(), Changes::default(), &[50])
         .unwrap();

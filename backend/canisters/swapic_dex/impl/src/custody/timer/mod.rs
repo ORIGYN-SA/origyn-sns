@@ -24,7 +24,7 @@ use swapic_dex_core::types::{EventId, TokenId, TokenInfo, TransferId};
 use super::answer::answer;
 use super::books::Closing;
 use super::deposits::transfer_from_arg;
-use super::heap::{self, Held, HoldGuard};
+use super::heap::{self, Counted, Counts, Held, HoldGuard};
 use super::{with_waiting, Custody, NANOS_PER_SECOND};
 use crate::env::Env;
 use crate::ledger::LedgerClient;
@@ -77,7 +77,6 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             return;
         }
         heap::set_timer_at(None);
-        count_without_damaged();
         if !anything_open() {
             heap::set_cursor(None);
             return;
@@ -224,14 +223,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
     }
 
-    /// After an upgrade: counts the open transfers of each token again from the journal and
-    /// the waiting list, and starts the settle timer if any is open. `refunds` are the late
+    /// After an upgrade: counts the open transfers of each token, the open deposits of each
+    /// payer and the damaged waiting entries again from the journal and the waiting list, and
+    /// starts the settle timer if any transfer is open. `refunds` are the late
     /// deposits the upgrade's resolutions sent back, committed and not sent yet: an upgrade
     /// cannot call a ledger, so they go out in a task of their own once it has finished, as
     /// the settle timer sends a late deposit back in the run that settles it. A refund that
     /// task never sends is left to the settle timer, as any withdrawal whose call trapped.
     pub fn restore(&self, refunds: Vec<TransferId>) {
-        heap::set_open_counts(open_counts());
+        heap::set_counts(counts());
         if anything_open() {
             self.schedule_run();
         }
@@ -260,29 +260,24 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 }
 
-/// Waiting entries whose bytes do not decode stay in place: such an entry may be a deposit
-/// the ledger executed, which an upgrade with code that reads it can still settle. It names
-/// no token, so it counts nowhere: while any exists, each run counts the open transfers
-/// again without it, should one have been counted before its bytes were damaged.
-fn count_without_damaged() {
-    if with_waiting(|waiting| waiting.damaged_count()) > 0 {
-        heap::set_open_counts(open_counts());
-    }
-}
-
-/// The open transfers of each token: every journal record, Stuck ones included, and every
-/// waiting deposit call that decodes.
-pub(super) fn open_counts() -> BTreeMap<TokenId, u32> {
+/// Every count custody derives from stable memory: the open transfers of each token (every
+/// journal record, Stuck ones included, and every waiting deposit call that decodes), the
+/// open deposits of each payer (the same, less Stuck records: `Counted::record`), and the
+/// waiting entries whose bytes do not decode. Those stay
+/// in place: such an entry may be a deposit the ledger executed, which an upgrade with code
+/// that reads it can still settle. It names no token and no payer, so it counts nowhere else.
+pub(super) fn counts() -> Counts {
     let records = read_state(|state| state.store.scan_transfers());
-    let waiting = with_waiting(|waiting| waiting.entries());
-    let tokens = records
-        .iter()
-        .map(|(_, record)| record.token)
-        .chain(waiting.iter().map(|(_, entry)| entry.call.token));
-    let mut counts: BTreeMap<TokenId, u32> = BTreeMap::new();
-    for token in tokens {
-        let count = counts.entry(token).or_insert(0);
-        *count = count.saturating_add(1);
+    let (waiting, damaged) = with_waiting(|waiting| (waiting.entries(), waiting.damaged_count()));
+    let mut counts = Counts {
+        damaged,
+        ..Counts::default()
+    };
+    for (_, record) in &records {
+        counts.add(Counted::record(record));
+    }
+    for (_, entry) in &waiting {
+        counts.add(Counted::call(&entry.call));
     }
     counts
 }

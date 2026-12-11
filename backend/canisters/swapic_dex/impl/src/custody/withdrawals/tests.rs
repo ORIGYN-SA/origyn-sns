@@ -243,7 +243,7 @@ fn the_withdraw_checks_refuse_before_anything_moves() {
         (
             |env, token| {
                 set_limits(env, |limits| limits.max_open_transfers_per_token = 1);
-                crate::custody::heap::opened(token);
+                crate::custody::heap::opened(crate::custody::heap::Counted::withdrawal(token));
             },
             args(100),
             rejected(CommonError::TokenBusy { token: ledger(1) }),
@@ -303,7 +303,7 @@ fn the_withdraw_checks_refuse_before_anything_moves() {
         (
             |env, token| {
                 set_limits(env, |limits| limits.max_open_transfers_per_token = 1);
-                crate::custody::heap::opened(token);
+                crate::custody::heap::opened(crate::custody::heap::Counted::withdrawal(token));
             },
             args(5_000),
             WithdrawError::InsufficientDexBalance {

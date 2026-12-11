@@ -139,3 +139,47 @@ fn lowered_caps_refuse_new_calls_until_the_count_drops_below_them() {
     drop(guards);
     assert!(InFlightGuard::new(user(1), &low).is_ok());
 }
+
+/// Each room keeps a quarter for exits, rounded down: a pool of 4,000 keeps 1,000, and a room
+/// of 3 or less keeps nothing, so entries are never shut out of a room of 1.
+#[test]
+fn entry_room_keeps_a_quarter_of_each_room_for_exits() {
+    assert_eq!(entry_room(4_000), 3_000);
+    assert_eq!(entry_room(2_000), 1_500);
+    assert_eq!(entry_room(1_000), 750);
+    assert_eq!(entry_room(8), 6);
+    assert_eq!(entry_room(4), 3);
+    for small in 0..4 {
+        assert_eq!(entry_room(small), small);
+    }
+    assert_eq!(entry_room(u32::MAX), 3_221_225_472);
+}
+
+/// Entry calls stop at the entry part of the pool, 3 of 4 here; exit calls may fill all of it.
+/// The per-caller cap holds for both.
+#[test]
+fn entry_calls_fill_only_the_entry_part_of_the_pool() {
+    let limits = limits(2, 4);
+    let entries: Vec<InFlightGuard> = (1..=3)
+        .map(|byte| InFlightGuard::entry(user(byte), &limits).unwrap())
+        .collect();
+    assert_eq!(
+        InFlightGuard::entry(user(4), &limits).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    let exit = InFlightGuard::new(user(4), &limits).unwrap();
+    assert_eq!(in_flight(&user(4)), (1, 4));
+    assert_eq!(
+        InFlightGuard::new(user(5), &limits).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    drop((entries, exit));
+    let first = InFlightGuard::entry(user(1), &limits).unwrap();
+    let second = InFlightGuard::new(user(1), &limits).unwrap();
+    assert_eq!(
+        InFlightGuard::entry(user(1), &limits).unwrap_err(),
+        CommonError::TooManyInFlight
+    );
+    drop((first, second));
+    assert_eq!(in_flight(&user(1)), (0, 0));
+}

@@ -25,7 +25,7 @@ use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo};
 use super::answer::{answer, Answer};
 use super::books::Closing;
 use super::heap::{self, Held, HoldGuard};
-use super::{icrc_account, usable_token, Custody};
+use super::{icrc_account, usable_token, Custody, Opening};
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
@@ -151,9 +151,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         reject_anonymous(caller).map_err(WithdrawError::Rejected)?;
         let dex = self.env.canister_id();
         let plan = read_state(|state| plan_withdraw(&state.store, caller, dex, args))?;
-        let token = (plan.start.token, plan.ledger);
+        let opening = Opening::Withdrawal {
+            token: plan.start.token,
+            ledger: plan.ledger,
+        };
         let guard = self
-            .admit(caller, &[token])
+            .admit(caller, &[opening])
             .map_err(WithdrawError::Rejected)?;
         let event = self.next_event();
         let committed = self.commit_withdraw(&plan, event).map_err(|failure| {

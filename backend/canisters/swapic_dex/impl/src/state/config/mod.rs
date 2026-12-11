@@ -25,6 +25,15 @@ pub const MAX_COMMIT_HASH_BYTES: usize = 64;
 /// The page size of a listing that names no limit.
 pub const DEFAULT_PAGE_LIMIT: u32 = 100;
 
+/// The share of each admission room kept for exits, in percent: of `max_in_flight_total`, and
+/// of each token's `max_open_transfers_per_token`. Exits (withdrawals, refunds and leftovers)
+/// may use a whole room; deposits only the rest. Deposits need nothing at stake and can wait
+/// on a slow ledger, or stay Stuck on a ledger of another kind, so without this share they
+/// could fill a room and refuse every exit; with it, a flood of deposits refuses only new
+/// deposits. A fixed share of the limits the SNS sets, not a limit of its own: a pool of
+/// 4,000 keeps 1,000 for exits.
+pub const EXIT_SHARE_PERCENT: u32 = 25;
+
 /// The limits a fresh install gets when its argument names none. The step limits come from
 /// the measured worst cases (integration test `cost.rs`): the worst four-hop swap from a
 /// wallet to a wallet costs about 317 K instructions a step, so 5,000 steps keep it near
@@ -91,7 +100,9 @@ pub fn limit_ranges(limits: &Limits) -> [(LimitRange, u32); 11] {
         // context awaits at most 5 ledger calls in a row: a wallet swap or a wallet add
         // deposits, sends that deposit once more after TooOld or CreatedInFuture, withdraws,
         // sends the rebuilt withdrawal once more after TooOld or CreatedInFuture, and reads
-        // the fee after BadFee. So 5 times this maximum, 250 s, stays well inside the window.
+        // the fee after BadFee. On a ledger of another kind the deposit's allowance read
+        // takes the place of its resend, which it never sends. So 5 times this maximum,
+        // 250 s, stays well inside the window.
         // The maximum was 120 s before, but no swapic_dex was ever installed with it, so no
         // stored config can hold a value above 50 and none needs a migration.
         (

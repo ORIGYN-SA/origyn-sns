@@ -12,13 +12,13 @@ use swapic_dex_api_canister::{
 use swapic_dex_core::events::RefundReason;
 use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
 use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
-use swapic_dex_core::types::{Account, IdCounters, Limits, PoolState};
+use swapic_dex_core::types::{Account, IdCounters, LedgerKind, Limits, PoolState, TokenInfo};
 
 use super::*;
-use crate::custody::{fail_commits, with_waiting};
+use crate::custody::{fail_commits, used_room, with_waiting};
 use crate::flows::checks::check_swap;
 use crate::flows::testkit::*;
-use crate::testing::{ledger, user, LedgerCall, DEX, START};
+use crate::testing::{ledger, token_info, user, LedgerCall, Release, DEX, START};
 use crate::wire::account_to_wire;
 
 fn nat(value: u128) -> Nat {
@@ -649,15 +649,19 @@ fn only_a_swap_that_reaches_a_ledger_is_admitted() {
 fn a_swap_reaches_the_ledgers_of_its_wallet_ends_only() {
     let market = market();
     let [token1, token2, ..] = market.tokens;
+    let input = Opening::Deposit {
+        token: token1,
+        ledger: ledger(1),
+    };
+    let output = Opening::Withdrawal {
+        token: token2,
+        ledger: ledger(2),
+    };
     let cases = [
         (dex_balance(), to_dex(), vec![]),
-        (wallet(), to_dex(), vec![(token1, ledger(1))]),
-        (dex_balance(), to_wallet(), vec![(token2, ledger(2))]),
-        (
-            wallet(),
-            to_wallet(),
-            vec![(token1, ledger(1)), (token2, ledger(2))],
-        ),
+        (wallet(), to_dex(), vec![input]),
+        (dex_balance(), to_wallet(), vec![output]),
+        (wallet(), to_wallet(), vec![input, output]),
     ];
     for (from, to, expected) in cases {
         let args = exact_output(&[1, 2], 100, 200, from, to);
@@ -1573,4 +1577,157 @@ fn swap_exact_out_3_hops() {
         1_024_467_570_922_834_110,
         E18,
     );
+}
+
+/// Starts a wallet swap of 1,000 from `ledger(input)` to the caller's wallet in token 2, whose
+/// deposit waits until the test answers through the returned handle.
+fn held_swap_into_2(market: &Market, input: u8) -> (Running<SwapResponse>, Release<DepositReply>) {
+    let answer = market.icrc.hold_transfer_from();
+    let args = exact_input(&[input, 2], 1_000, 0, wallet(), to_wallet());
+    let custody = market.custody.clone();
+    let mut call = start(async move { swap(&custody, &args).await });
+    assert!(call.poll().is_none(), "the swap waits on its deposit");
+    (call, answer)
+}
+
+/// The answer of one icrc2_transfer_from.
+type DepositReply = crate::ledger::LedgerOutcome<Nat, TransferFromError>;
+
+/// A wallet swap to a wallet holds a place for its output in the output token's room from its
+/// admission until the commit opens the withdrawal. Two swaps into token 2 waiting on their
+/// deposits fill its room of 2, so a third is refused before it deposits; a refused deposit
+/// gives the place back, and each commit's withdrawal takes the place of its reservation.
+#[test]
+fn fix_wallet_swap_output_reserves_room() {
+    let market = market();
+    let [token1, token2, token3, ..] = market.tokens;
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_open_transfers_per_token = 2;
+    });
+    let into_2 = |input| exact_input(&[input, 2], 1_000, 0, wallet(), to_wallet());
+    market
+        .icrc
+        .reply_transfer_from(refusal(TransferFromError::InsufficientAllowance {
+            allowance: nat(0),
+        }));
+    assert!(matches!(
+        swap_now(&market, &into_2(1)),
+        Err(SwapError::DepositFailed(_))
+    ));
+    assert_eq!(used_room(token2), 0);
+    let (mut calls, answers): (Vec<_>, Vec<_>) =
+        [held_swap_into_2(&market, 1), held_swap_into_2(&market, 3)]
+            .into_iter()
+            .unzip();
+    assert_eq!(
+        (used_room(token1), used_room(token2), used_room(token3)),
+        (1, 2, 1)
+    );
+    assert_eq!(
+        swap_now(&market, &into_2(1)),
+        Err(SwapError::Rejected(SwapFailure::TokenBusy {
+            token: ledger(2)
+        }))
+    );
+    // A swap into another token still starts.
+    market.icrc.reply_transfer_from(executed_at(9));
+    market.icrc.reply_transfer(executed_at(10));
+    assert!(swap_now(
+        &market,
+        &exact_input(&[1, 2, 3], 1_000, 0, wallet(), to_wallet())
+    )
+    .is_ok());
+    let withdrawals: Vec<_> = (0..2).map(|_| market.icrc.hold_transfer()).collect();
+    for ((call, answer), block) in calls.iter_mut().zip(answers).zip([11u128, 12]) {
+        answer.send(executed_at(block)).unwrap();
+        assert!(call.poll().is_none(), "the withdrawal waits");
+    }
+    assert_eq!((used_room(token1), used_room(token2)), (0, 2));
+    for (release, block) in withdrawals.into_iter().zip([13u128, 14]) {
+        release.send(executed_at(block)).unwrap();
+    }
+    for mut call in calls {
+        assert!(call.poll().unwrap().is_ok());
+    }
+    assert_eq!(
+        (used_room(token1), used_room(token2), used_room(token3)),
+        (0, 0, 0)
+    );
+    assert_books();
+}
+
+/// A wallet swap from a token on a ledger of another kind reads the allowance first, an await,
+/// and runs its checks again once the read answers. A guardian that paused the input token
+/// meanwhile refuses the swap: no deposit is sent, nothing moves, and the places held for its
+/// deposit and its output go back.
+#[test]
+fn fix_a_pause_during_the_allowance_read_refuses_a_wallet_swap() {
+    let market = market();
+    let [token1, ..] = market.tokens;
+    let token6 = approve_info(
+        &market.env,
+        TokenInfo {
+            ledger_kind: LedgerKind::Other,
+            ..token_info(ledger(6))
+        },
+    );
+    create_pool(&market.custody, 1, 6);
+    provide(&market.custody, &market.env, (1, 6), DEPTH);
+    let read = market.icrc.hold_allowance();
+    let args = exact_input(&[6, 1], 1_000, 0, wallet(), to_wallet());
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    assert!(call.poll().is_none(), "the read waits");
+    assert_eq!((used_room(token6), used_room(token1)), (1, 1));
+    pause_token(&market.env, token6, true);
+    read.send(allowed()).unwrap();
+    assert_eq!(
+        call.poll().unwrap(),
+        Err(SwapError::Rejected(SwapFailure::TokenPaused {
+            token: ledger(6)
+        }))
+    );
+    let sent = market
+        .icrc
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, LedgerCall::TransferFrom { .. }))
+        .count();
+    assert_eq!(sent, 0, "no deposit sent");
+    assert_eq!((used_room(token6), used_room(token1)), (0, 0));
+    assert_eq!(balance(alice(), token1), 0);
+    assert_books();
+}
+
+/// A wallet swap that cannot run once its deposit landed never opens its output: the place it
+/// held in the output token's room goes back before the deposit goes back.
+#[test]
+fn a_refunded_wallet_swap_gives_its_output_room_back() {
+    let market = market();
+    let [token1, token2, ..] = market.tokens;
+    let deposit = market.icrc.hold_transfer_from();
+    let mut args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    args.deadline = Some(START + 1_000);
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    assert_eq!((used_room(token1), used_room(token2)), (1, 1));
+    market.env.advance(Duration::from_secs(1));
+    let refund = market.icrc.hold_transfer();
+    deposit.send(executed_at(7)).unwrap();
+    assert!(call.poll().is_none(), "the refund waits");
+    assert_eq!((used_room(token1), used_room(token2)), (1, 0));
+    refund.send(executed_at(8)).unwrap();
+    assert!(matches!(
+        call.poll().unwrap(),
+        Err(SwapError::Refunded {
+            error: SwapFailure::DeadlinePassed { .. },
+            ..
+        })
+    ));
+    assert_eq!((used_room(token1), used_room(token2)), (0, 0));
+    assert_books();
 }

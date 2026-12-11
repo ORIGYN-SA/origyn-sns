@@ -35,6 +35,8 @@ pub struct Metrics {
     pub open_transfers: u64,
     /// Waiting deposit calls whose stored bytes do not decode. Each may be a deposit the
     /// ledger executed: they stay until an upgrade with code that reads them settles them.
+    /// Only memory written before an upgrade holds them, so the upgrade counts them, and this
+    /// reads that count without reading the waiting list.
     pub damaged_waiting_deposits: u64,
     pub guardians: usize,
     pub paused_swaps: bool,
@@ -44,8 +46,8 @@ pub struct Metrics {
     pub paused_withdrawals: bool,
 }
 
-/// The `/metrics` body: `state`, `runtime`, and custody's waiting list, which lives in its
-/// own stable memory outside `state`.
+/// The `/metrics` body: `state`, `runtime`, and the damaged entries of custody's waiting list,
+/// counted at the last upgrade.
 pub fn metrics<M: Memory>(state: &State<M>, runtime: &Runtime) -> Metrics {
     let config = state.store.config();
     let counters = state.store.counters();

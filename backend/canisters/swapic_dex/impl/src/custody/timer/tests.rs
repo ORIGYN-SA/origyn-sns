@@ -110,26 +110,29 @@ fn hardening_44_no_timer_runs_while_nothing_is_open() {
 
 #[test]
 fn damaged_waiting_entries_stay_count_nowhere_and_keep_no_run_going() {
-    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
-    // Two calls counted as open whose entries no longer decode. Either may be a deposit the
-    // ledger executed, so nothing deletes them: an upgrade with code that reads them can
-    // still settle them.
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    // Two entries whose bytes no longer decode, as memory written before an upgrade may hold
+    // them. Either may be a deposit the ledger executed, so nothing deletes them: an upgrade
+    // with code that reads them can still settle them.
     with_waiting(|waiting| {
         waiting.put_damaged(7);
         waiting.put_damaged(8);
     });
-    heap::opened(token);
-    heap::opened(token);
     lost_withdrawal(&custody, &icrc, 100);
-    assert_eq!(heap::open_count(token), 3);
+    // The upgrade counts everything again: they count nowhere but in their own count.
+    heap::reset();
+    let env = TestEnv::new();
+    let custody = TestCustody::new(env.clone(), icrc.clone());
+    custody.restore(Vec::new());
+    assert_eq!(heap::open_count(token), 1, "only the withdrawal counts");
+    assert_eq!(heap::damaged(), 2);
     let damaged_stay = || with_waiting(|waiting| waiting.contains(7) && waiting.contains(8));
-    // Runs go on for the withdrawal. Each leaves the damaged entries in place and counts
-    // the open transfers without them.
+    // Runs go on for the withdrawal and leave the damaged entries in place.
     for _ in 0..3 {
         icrc.reply_transfer(lost());
         assert_eq!(after(&env, MINUTE), 1);
         assert!(damaged_stay());
-        assert_eq!(heap::open_count(token), 1, "only the withdrawal counts");
+        assert_eq!(heap::open_count(token), 1);
     }
     icrc.reply_transfer(executed_at(1));
     assert_eq!(after(&env, MINUTE), 1);
@@ -144,17 +147,40 @@ fn damaged_waiting_entries_stay_count_nowhere_and_keep_no_run_going() {
     set_limits(&env, |limits| limits.max_open_transfers_per_token = 1);
     icrc.reply_transfer(executed_at(2));
     assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_ok());
-    // After an upgrade they are counted nowhere either, and start no run.
-    heap::reset();
-    let upgraded_env = TestEnv::new();
-    let upgraded = TestCustody::new(upgraded_env.clone(), icrc.clone());
-    upgraded.restore(Vec::new());
-    assert!(heap::open_counts().is_empty());
-    assert!(upgraded_env.timer_times().is_empty());
-    assert!(damaged_stay());
     // The metrics show how many there are.
     let metrics = read_state(|state| crate::http::metrics(state, &Runtime::default()));
     assert_eq!(metrics.damaged_waiting_deposits, 2);
+}
+
+/// /metrics serves the count of damaged waiting entries that the last upgrade counted. Neither
+/// it nor a settle run reads the waiting list: entries damaged since that count stay out of it
+/// until the next upgrade counts them.
+#[test]
+fn fix_metrics_reads_a_stored_waiting_count() {
+    let (custody, env, icrc, _) = on_ledger(LedgerKind::Dfinity);
+    let shown = || {
+        read_state(|state| crate::http::metrics(state, &Runtime::default()))
+            .damaged_waiting_deposits
+    };
+    with_waiting(|waiting| {
+        waiting.put_damaged(7);
+        waiting.put_damaged(8);
+    });
+    assert_eq!(shown(), 0, "the list was never counted");
+    // Settle runs leave the count alone.
+    lost_withdrawal(&custody, &icrc, 100);
+    icrc.reply_transfer(executed_at(1));
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(records().is_empty());
+    assert_eq!(shown(), 0);
+    // The upgrade counts them, once.
+    custody.restore(Vec::new());
+    assert_eq!(shown(), 2);
+    with_waiting(|waiting| waiting.put_damaged(9));
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(shown(), 2);
+    custody.restore(Vec::new());
+    assert_eq!(shown(), 3);
 }
 
 #[test]
@@ -669,6 +695,7 @@ fn waiting_deposit(
 fn fix_surely_refused_deposit_after_takeover_closes_the_record() {
     // On a ledger of another kind the timer saves the call Stuck and never sends it again.
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+    icrc.reply_allowance(allowed());
     let (mut call, answer) = waiting_deposit(&custody, &icrc);
     after(&env, MINUTE);
     after(&env, MINUTE);
@@ -785,6 +812,7 @@ fn stale_deposit_calls_are_saved_a_batch_per_run() {
 #[test]
 fn a_stale_deposit_call_on_another_ledger_is_saved_stuck() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+    icrc.reply_allowance(allowed());
     trapped_deposit(&custody, &icrc, 300);
     let start = log_len();
     after(&env, Duration::from_secs(181));
@@ -816,7 +844,7 @@ fn a_late_swap_deposit_goes_back_to_its_wallet_in_the_same_run() {
         amount: NonZeroU128::new(300).unwrap(),
         purpose: Purpose::Swap,
     };
-    let outcome = run(custody.deposit_all(vec![request]));
+    let outcome = run(custody.deposit_all_unchecked(vec![request]));
     let [DepositOutcome::Pending(transfer)] = &outcome[..] else {
         panic!("the answer was lost: {outcome:?}");
     };

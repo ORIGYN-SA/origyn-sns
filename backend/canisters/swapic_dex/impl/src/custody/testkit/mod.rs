@@ -16,6 +16,7 @@ use futures::task::LocalSpawnExt;
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::deposit::DepositArgs;
 use swapic_dex_api_canister::withdraw::WithdrawArgs;
@@ -318,6 +319,14 @@ pub fn garbled<T, E>() -> LedgerOutcome<T, E> {
     }
 }
 
+/// An allowance read's answer that covers any deposit.
+pub fn allowed() -> LedgerOutcome<Allowance> {
+    LedgerOutcome::Ok(Allowance {
+        allowance: Nat::from(u128::MAX),
+        expires_at: None,
+    })
+}
+
 /// A future started on a pool of its own and run until it waits for a held ledger reply.
 /// Dropping it drops the future, as ic-cdk does after a trap in a callback.
 pub struct Running<T> {
@@ -401,6 +410,15 @@ impl LedgerClient for FeeHoldLedger {
             Some(reply) => reply.await.unwrap_or_else(|_| lost()),
             None => self.ledger.icrc1_fee(ledger, timeout).await,
         }
+    }
+
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance> {
+        self.ledger.icrc2_allowance(ledger, args, timeout).await
     }
 
     async fn icrc1_balance_of(

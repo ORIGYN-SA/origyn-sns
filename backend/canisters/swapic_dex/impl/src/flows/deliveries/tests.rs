@@ -51,7 +51,11 @@ fn a_slot_holds_what_its_view_needs() {
         },
     ];
     assert_eq!(read, expected);
-    assert_eq!(withdrawn(&read), [(market.tokens[1], ledger(2))]);
+    let opening = Opening::Withdrawal {
+        token: market.tokens[1],
+        ledger: ledger(2),
+    };
+    assert_eq!(withdrawn(&read), [opening]);
     // A withdrawal with no outcome shows as pending; a credit shows the balance its slot
     // read before the commit, whatever another call changed since.
     fund(&market.env, alice(), market.tokens[0], 7);
