@@ -14,6 +14,13 @@ if [[ -n $CI_COMMIT_TAG && $NETWORK == "ic" ]]; then
 	VERSION_STRING=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $2}')
 	REINSTALL=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $3}')
 
+	# swapic_dex is never reinstalled: a reinstall would wipe the DEX's books and its transfer
+	# journal.
+	if [[ $CANISTER_NAME == "swapic_dex" && -n $REINSTALL ]]; then
+			echo "Error: swapic_dex is never reinstalled, and $CI_COMMIT_TAG asks for a reinstall." >&2
+			exit 1
+	fi
+
 	VERSION="${VERSION_STRING#*v}" # converts v1.2.3 into 1.2.3
 
 	VERSION_MAJOR=$(echo "$VERSION" | awk -F'.' '{print $1}')

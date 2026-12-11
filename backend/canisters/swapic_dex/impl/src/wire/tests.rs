@@ -16,7 +16,9 @@ use swapic_dex_core::types::{
 };
 
 use super::events::config_record;
+use super::results::INTERNAL_ERROR_CODE;
 use super::*;
+use crate::flows::testkit::error_lines;
 use crate::state::config::default_limits;
 use crate::testing::{ledger, token_info, user};
 
@@ -1444,8 +1446,14 @@ fn every_route_refusal_has_its_public_name() {
     }
 }
 
-fn internal(failure: &impl std::fmt::Debug) -> String {
-    format!("{failure:?}")
+/// The reply of an internal error: the code alone.
+fn internal() -> String {
+    INTERNAL_ERROR_CODE.to_string()
+}
+
+/// The canister log's line for an internal error about `failure`.
+fn internal_line(failure: &impl std::fmt::Debug) -> Vec<String> {
+    vec![format!("internal error: {failure:?}")]
 }
 
 #[test]
@@ -1555,11 +1563,15 @@ fn a_swap_refusal_only_a_bug_can_cause_is_an_internal_error() {
         Core::Unexpected(Box::new(Unexpected::DepositMismatch)),
     ];
     for failure in cases {
-        let message = internal(&failure);
+        let line = internal_line(&failure);
+        let (reply, lines) = error_lines(|| swap_failure(failure, &store));
         assert_eq!(
-            swap_failure(failure, &store),
-            api::SwapFailure::InternalError { message }
+            reply,
+            api::SwapFailure::InternalError {
+                message: internal()
+            }
         );
+        assert_eq!(lines, line);
     }
 }
 
@@ -1708,11 +1720,15 @@ fn a_liquidity_refusal_only_a_bug_can_cause_is_an_internal_error() {
         ),
     ];
     for (failure, liquidity) in cases {
-        let message = internal(&failure);
+        let line = internal_line(&failure);
+        let (reply, lines) = error_lines(|| liquidity_failure(failure, &store, liquidity));
         assert_eq!(
-            liquidity_failure(failure, &store, liquidity),
-            api::LiquidityFailure::InternalError { message }
+            reply,
+            api::LiquidityFailure::InternalError {
+                message: internal()
+            }
         );
+        assert_eq!(lines, line);
     }
 }
 
@@ -1765,11 +1781,15 @@ fn every_create_pool_refusal_gets_its_public_name() {
         Core::TokenPaused(TokenId(9)),
         Core::Unexpected(Box::new(Unexpected::DepositMismatch)),
     ] {
-        let message = internal(&failure);
+        let line = internal_line(&failure);
+        let (reply, lines) = error_lines(|| create_pool_failure(failure, &store));
         assert_eq!(
-            create_pool_failure(failure, &store),
-            Wire::InternalError { message }
+            reply,
+            Wire::InternalError {
+                message: internal()
+            }
         );
+        assert_eq!(lines, line);
     }
 }
 
@@ -1797,13 +1817,36 @@ fn a_key_that_names_no_pool_is_never_sorted_for_the_caller() {
     }
 }
 
+/// An internal error replies one short code whatever went wrong, so a reply never shows
+/// internal values; what went wrong goes to the canister log only, on a line that starts with
+/// the code.
 #[test]
-fn an_internal_error_carries_what_went_wrong() {
-    let error: api::CommonError = internal_error(&("no row", PoolId(3)));
+fn fix_internal_error_replies_carry_a_stable_code() {
+    assert_eq!(INTERNAL_ERROR_CODE, "internal error");
+    let row = ("no row", PoolId(3));
+    let unexpected = swapic_dex_core::ops::Unexpected::TokenMissing(TokenId(9));
+    let (replies, lines) = error_lines(|| {
+        let replies: [api::CommonError; 3] = [
+            internal_error(&row),
+            internal_error(&unexpected),
+            internal_error(&"a principal: aaaaa-aa"),
+        ];
+        replies
+    });
+    for reply in replies {
+        assert_eq!(
+            reply,
+            api::CommonError::InternalError {
+                message: "internal error".to_string(),
+            }
+        );
+    }
     assert_eq!(
-        error,
-        api::CommonError::InternalError {
-            message: "(\"no row\", PoolId(3))".to_string(),
-        }
+        lines,
+        [
+            "internal error: (\"no row\", PoolId(3))",
+            "internal error: TokenMissing(TokenId(9))",
+            "internal error: \"a principal: aaaaa-aa\"",
+        ]
     );
 }

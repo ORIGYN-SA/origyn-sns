@@ -22,6 +22,19 @@ if [[ $NETWORK == ic && ! $CI_COMMIT_TAG =~ ^($CANISTER-v[0-9]+\.[0-9]+\.[0-9]+(
   exit 2
 fi
 
+# swapic_dex on ic: never a reinstall, which would wipe the DEX's books and its transfer
+# journal; and nothing at all while canister_ids.json has no swapic_dex id on ic, as now.
+if [[ $CANISTER == "swapic_dex" && $NETWORK == "ic" ]]; then
+  if [[ $REINSTALL == "reinstall" || $CI_COMMIT_TAG == *-reinstall ]]; then
+    echo "Error: swapic_dex is never reinstalled." >&2
+    exit 2
+  fi
+  if [[ -z $(jq -r '.swapic_dex.ic // empty' canister_ids.json) ]]; then
+    echo "Error: canister_ids.json has no swapic_dex id on ic, so nothing is proposed." >&2
+    exit 2
+  fi
+fi
+
 if [[ $DEPLOYMENT_VIA == "direct" || $NETWORK != "ic" ]]; then
 
   if [[ $REINSTALL == "reinstall" ]]; then

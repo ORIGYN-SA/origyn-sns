@@ -26,8 +26,6 @@ pub mod updates;
 pub mod views;
 pub mod wire;
 
-#[cfg(feature = "inttest")]
-use inttest::*;
 use lifecycle::*;
 use queries::*;
 use updates::*;

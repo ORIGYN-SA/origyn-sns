@@ -76,17 +76,19 @@ pub const METHODS: [(&str, Ingress); 31] = [
 /// The queries the candid interface does not list.
 pub const HIDDEN_QUERIES: [&str; 2] = ["http_request", "__get_candid_interface_tmp_hack"];
 
-/// The methods only integration test builds have, with their rules.
+/// The methods only integration test builds have, with their rules: the rule of each one's
+/// guard. `debug_replace_config_bytes` must run while the stored config does not decode, so
+/// this reads no config for it; its guard takes only a controller.
 #[cfg(feature = "inttest")]
 const DEBUG_METHODS: [(&str, Ingress); 8] = [
-    ("debug_approve_token", Ingress::Signed),
-    ("debug_custody", Ingress::Anyone),
+    ("debug_approve_token", Ingress::SnsGovernance),
+    ("debug_custody", Ingress::SnsGovernance),
     ("debug_replace_config_bytes", Ingress::Signed),
-    ("debug_set_paused", Ingress::Signed),
-    ("debug_set_token_paused", Ingress::Signed),
-    ("debug_state_dump", Ingress::Anyone),
-    ("lose_next_ledger_reply", Ingress::Signed),
-    ("trap_after_next_ledger_call", Ingress::Signed),
+    ("debug_set_paused", Ingress::SnsGovernance),
+    ("debug_set_token_paused", Ingress::SnsGovernance),
+    ("debug_state_dump", Ingress::SnsGovernance),
+    ("lose_next_ledger_reply", Ingress::SnsGovernance),
+    ("trap_after_next_ledger_call", Ingress::SnsGovernance),
 ];
 
 #[cfg(not(feature = "inttest"))]

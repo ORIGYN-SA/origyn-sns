@@ -434,19 +434,19 @@ struct ApproveTokenArgs {
     ledger_kind: LedgerKind,
 }
 
-/// The debug methods of the inttest build stay callable by ingress: the two that only read
-/// by anyone, the others by a signed caller. Each argument here changes nothing for good.
+/// The debug methods of the inttest build take ingress only from their caller: SNS
+/// governance, which the tests stand in for, and for `debug_replace_config_bytes` a
+/// controller of the DEX, here SNS root. Inspect refuses every other caller of the first
+/// seven. The eighth must run while the stored config does not decode, so inspect only
+/// refuses the anonymous principal for it, and its guard refuses every signed caller that is
+/// not a controller. Each argument here changes nothing for good.
 #[test]
-fn inspect_lets_the_debug_methods_through_in_inttest_builds() {
+fn inspect_lets_the_debug_methods_through_only_from_their_caller_in_inttest_builds() {
     with_installed_dex(|env| {
         let none = || encode_args(()).unwrap();
-        for method in ["debug_state_dump", "debug_custody"] {
-            for sender in [Principal::anonymous(), user(1)] {
-                let answer = accepted(env, sender, method, none());
-                assert!(answer.is_ok(), "{method}: {answer:?}");
-            }
-        }
         let calls = [
+            ("debug_state_dump", none()),
+            ("debug_custody", none()),
             ("lose_next_ledger_reply", encode_one(0u32).unwrap()),
             // This DEX approves no ledger, so the hook never fires.
             ("trap_after_next_ledger_call", none()),
@@ -475,30 +475,44 @@ fn inspect_lets_the_debug_methods_through_in_inttest_builds() {
                 .unwrap(),
             ),
         ];
+        let strangers = [
+            Principal::anonymous(),
+            user(1),
+            guardian(1),
+            env.sns.root_id,
+        ];
         for (method, arg) in calls {
-            assert_eq!(
-                inspect_refusal(env.ingress(Principal::anonymous(), method, arg.clone())),
-                format!("anonymous callers cannot call {method}")
-            );
-            let answer = accepted(env, user(1), method, arg);
+            for sender in strangers {
+                assert_eq!(
+                    inspect_refusal(env.ingress(sender, method, arg.clone())),
+                    format!("{method}: only SNS governance calls this method, never by ingress"),
+                    "{sender}"
+                );
+            }
+            let answer = accepted(env, env.debug_caller(), method, arg);
             assert!(answer.is_ok(), "{method}: {answer:?}");
         }
         // The config's bytes, replaced and put back at once.
         let method = "debug_replace_config_bytes";
+        let x = encode_one(b"x".to_vec()).unwrap();
+        assert_eq!(
+            inspect_refusal(env.ingress(Principal::anonymous(), method, x.clone())),
+            format!("anonymous callers cannot call {method}")
+        );
+        for sender in [user(1), guardian(1), env.debug_caller()] {
+            assert_eq!(
+                guard_refusal(accepted(env, sender, method, x.clone())),
+                format!(
+                    "only a controller of the DEX may call this method, and {sender} is not one"
+                )
+            );
+        }
         let replace = |bytes: Vec<u8>| -> Vec<u8> {
-            let answer = accepted(env, user(1), method, encode_one(bytes).unwrap());
+            let answer = accepted(env, env.sns.root_id, method, encode_one(bytes).unwrap());
             decode_one(&answer.expect("the bytes were not replaced")).unwrap()
         };
         let old = replace(b"x".to_vec());
         assert_eq!(replace(old), b"x".to_vec());
-        assert_eq!(
-            inspect_refusal(env.ingress(
-                Principal::anonymous(),
-                method,
-                encode_one(b"x".to_vec()).unwrap()
-            )),
-            format!("anonymous callers cannot call {method}")
-        );
         assert_eq!(env.config().paused, PauseState::default());
         assert!(env.tokens().is_empty());
     });
@@ -650,10 +664,9 @@ const UNGUARDED: [&str; 1] = ["icrc10_supported_standards"];
 
 /// Every method of can.did and the two hidden queries refuse a huge nat in their decode guard
 /// before their code runs: as a query, by ingress from a caller canister_inspect_message lets
-/// through, and within the method's own byte limit. http_request, whose limit is the largest
-/// ingress message, refuses any nat for being one. A method without an argument never reads
-/// it, so within its limit a nat passes, as the cdk lets it. A method added without the guard
-/// fails here.
+/// through, and within the method's own byte limit. http_request refuses a nat within its limit
+/// of 64 KiB for being one. A method without an argument never reads it, so within its limit a
+/// nat passes, as the cdk lets it. A method added without the guard fails here.
 #[test]
 fn every_method_of_the_interface_refuses_a_huge_nat() {
     with_installed_dex(|env| {
@@ -687,9 +700,12 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
                 continue;
             }
             if method == "http_request" {
-                for answer in by_query.into_iter().chain([by_ingress]) {
-                    assert_eq!(guard_refusal(answer), NAT_OR_INT);
-                }
+                let by_query = by_query.expect("http_request is a query");
+                assert_eq!(
+                    guard_refusal(by_query),
+                    "the argument has 100000 bytes; this method takes at most 65536"
+                );
+                assert_eq!(guard_refusal(by_ingress), NAT_OR_INT);
                 continue;
             }
             let mut max = MAX_INGRESS_ARG_BYTES;
@@ -805,17 +821,24 @@ fn browser_request(bytes: usize) -> GatewayRequest {
 
 /// A browser with many cookies sends a request far longer than the old limit of 14,586 bytes,
 /// and the gateway forwards it as a query with `certificate_version`. The DEX answers it, up
-/// to the largest ingress message. A nat in it is refused before anything decodes.
+/// to 64 KiB; one byte more is refused for its length. A nat in it is refused before anything
+/// decodes.
 #[test]
 fn http_request_answers_a_browser_request_with_many_cookies() {
     with_installed_dex(|env| {
-        for bytes in [32 * 1024, 64 * 1024, 1024 * 1024, 2 * 1024 * 1024 - 64] {
+        for bytes in [32 * 1024, 48 * 1024, 64 * 1024] {
             let arg = encode_one(browser_request(bytes)).unwrap();
             let answer = env.query_bytes(Principal::anonymous(), "http_request", arg);
             let reply = answer.unwrap_or_else(|reject| panic!("{bytes} bytes: {reject:?}"));
             let response: HttpResponse = decode_one(&reply).unwrap();
             assert_eq!(response.status_code, 200, "{bytes} bytes");
         }
+        let too_long = encode_one(browser_request(64 * 1024 + 1)).unwrap();
+        let answer = env.query_bytes(Principal::anonymous(), "http_request", too_long);
+        assert_eq!(
+            guard_refusal(answer),
+            "the argument has 65537 bytes; this method takes at most 65536"
+        );
         let with_nat = encode_args((browser_request(32 * 1024), Nat::from(0u8))).unwrap();
         let answer = env.query_bytes(Principal::anonymous(), "http_request", with_nat);
         assert_eq!(guard_refusal(answer), NAT_OR_INT);
