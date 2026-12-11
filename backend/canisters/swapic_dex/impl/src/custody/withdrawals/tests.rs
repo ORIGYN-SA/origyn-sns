@@ -9,6 +9,7 @@ use swapic_dex_core::types::{PauseState, TransferId};
 use super::*;
 use crate::custody::fail_commits;
 use crate::custody::testkit::*;
+use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
@@ -465,14 +466,19 @@ fn a_refused_time_sends_the_identical_withdrawal_again_with_a_new_time() {
 }
 
 #[test]
-fn a_withdrawal_that_cannot_be_saved_calls_nothing() {
+fn fix_withdraw_commit_failure_is_an_internal_error() {
+    // No ledger call failed: the DEX could not save the withdrawal, so it calls nothing and
+    // replies a logged InternalError.
     let (custody, _, icrc, token) = funded();
     fail_commits(0, 1);
-    let error = run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err();
-    let expected = WithdrawError::LedgerCallFailed {
-        message: "the withdrawal could not be saved, nothing moved: Commit(LogFull)".to_string(),
-    };
+    let (error, lines) =
+        error_lines(|| run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err());
+    let message = "the withdrawal could not be saved, nothing moved: Commit(LogFull)";
+    let expected = WithdrawError::Rejected(CommonError::InternalError {
+        message: message.to_string(),
+    });
     assert_eq!(error, expected);
+    assert_eq!(lines, [format!("internal error: {message}")]);
     assert!(icrc.calls().is_empty());
     assert_eq!(balance(alice(), token), 1_000);
     assert!(records().is_empty());

@@ -717,6 +717,24 @@ fn a_committed_refund_the_reply_cannot_show_is_an_internal_error_never_deposit_n
 }
 
 #[test]
+fn a_swap_deposit_the_dex_cannot_save_is_a_logged_internal_error() {
+    let market = market();
+    market.icrc.reply_transfer_from(lost());
+    fail_commits(0, 1);
+    let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    let (reply, lines) = error_lines(|| run(swap(&market.custody, &args)));
+    let Err(SwapError::Rejected(SwapFailure::InternalError { message })) = reply else {
+        panic!("an internal error: {reply:?}");
+    };
+    assert!(
+        message.contains("could not be saved (Commit(LogFull))"),
+        "{message}"
+    );
+    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert_eq!((waiting(), records()), (1, Vec::new()));
+}
+
+#[test]
 fn a_deposit_that_was_never_sent_is_an_internal_error() {
     let reply = deposit_reply(None).map(|_| ());
     assert!(

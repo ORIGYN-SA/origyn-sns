@@ -30,7 +30,8 @@ use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
 use crate::state::{read_state, CommitError};
 use crate::wire::{
-    account_from_wire, account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat,
+    account_from_wire, account_to_wire, internal_error, nat_from_u128, pause_switch_to_wire,
+    u128_from_nat,
 };
 
 /// A withdrawal an operation commits: `to` receives `amounts.amount`, and if it fails for
@@ -148,9 +149,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             .map_err(WithdrawError::Rejected)?;
         let event = self.next_event();
         let (record, token) = self.commit_withdraw(&plan, event).map_err(|failure| {
-            WithdrawError::LedgerCallFailed {
-                message: format!("the withdrawal could not be saved, nothing moved: {failure:?}"),
-            }
+            WithdrawError::Rejected(internal_error(&format_args!(
+                "the withdrawal could not be saved, nothing moved: {failure:?}"
+            )))
         })?;
         Ok(Started {
             record,

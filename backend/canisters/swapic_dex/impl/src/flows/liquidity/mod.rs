@@ -402,10 +402,16 @@ struct Deposits {
     failed: Option<Unpaid>,
 }
 
-/// The deposit of an add that did not land, as the reply tells it. With two failures a lost
-/// answer comes first (those tokens may still arrive), then a refusal, then a failed call.
+/// The deposit of an add that did not land, as the reply tells it. With two failures a
+/// failure of the DEX itself comes first (it is always logged), then a lost answer (those
+/// tokens may still arrive), then a refusal, then a failed call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Unpaid {
+    /// A failure of the DEX itself (`DepositOutcome::Internal`).
+    Internal {
+        token: (TokenId, Principal),
+        message: String,
+    },
     /// Answers lost: the journal records that settle them, the first one's token first.
     Pending {
         token: TokenId,
@@ -435,6 +441,7 @@ fn sort(
     };
     let mut landed = Vec::new();
     let mut lost: Vec<(TokenId, TransferId)> = Vec::new();
+    let mut internal = Vec::new();
     let mut others = Vec::new();
     for (token, outcome) in outcomes {
         match outcome {
@@ -448,6 +455,10 @@ fn sort(
                 token: named(token),
                 message,
             }),
+            DepositOutcome::Internal { message } => internal.push(Unpaid::Internal {
+                token: named(token),
+                message,
+            }),
         }
     }
     others.sort_by_key(|failed| matches!(failed, Unpaid::CallFailed { .. }));
@@ -455,9 +466,10 @@ fn sort(
         token: *token,
         transfers: lost.iter().map(|(_, transfer)| *transfer).collect(),
     });
+    let failed = internal.into_iter().next().or(pending);
     Deposits {
         landed,
-        failed: pending.or_else(|| others.into_iter().next()),
+        failed: failed.or_else(|| others.into_iter().next()),
     }
 }
 
@@ -478,12 +490,12 @@ where
             token: *token,
             transfer: transfers.first().copied(),
         },
-        Unpaid::Refused { token, .. } | Unpaid::CallFailed { token, .. } => {
-            RefundReason::OtherDepositFailed {
-                token: token.0,
-                transfer: None,
-            }
-        }
+        Unpaid::Refused { token, .. }
+        | Unpaid::CallFailed { token, .. }
+        | Unpaid::Internal { token, .. } => RefundReason::OtherDepositFailed {
+            token: token.0,
+            transfer: None,
+        },
     };
     let given = give_back(custody, Purpose::AddLiquidity, reason, landed, &blocks).await;
     failed_reply(failed, blocks, given)
@@ -491,11 +503,12 @@ where
 
 /// The reply of an add whose deposit `failed`, once the landed ones were given back: the add
 /// never ran. A deposit the settle timer took over is pending too, and every reply names the
-/// records of the answers that were lost.
+/// records of the answers that were lost. A failure of the DEX itself replies a logged
+/// `InternalError`, whose message names where the landed deposits went.
 fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> AddLiquidityError {
     let lost: Vec<u64> = match &failed {
         Unpaid::Pending { transfers, .. } => transfers.iter().map(|id| id.0).collect(),
-        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => Vec::new(),
+        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } | Unpaid::Internal { .. } => Vec::new(),
     };
     let (refunds, taken) = match given {
         GivenBack::Refunded(refunds) => (refunds, Vec::new()),
@@ -517,6 +530,13 @@ fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> 
             refunds,
             error: None,
         },
+        Unpaid::Internal { token, message } => {
+            AddLiquidityError::Rejected(internal_error(&format_args!(
+                "the deposit of {} failed: {message}; the add never ran, the landed deposits \
+                 went back as {refunds:?}, and the settle timer settles the records {taken:?}",
+                token.1
+            )))
+        }
         _ if !taken.is_empty() => AddLiquidityError::DepositPending {
             transfer_ids: taken,
             refunds,

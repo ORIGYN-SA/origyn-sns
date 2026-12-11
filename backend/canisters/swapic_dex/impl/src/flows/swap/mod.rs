@@ -167,6 +167,9 @@ fn deposit_reply(outcome: Option<DepositOutcome>) -> Result<LandedDeposit, SwapE
         Some(DepositOutcome::CallFailed { message }) => {
             Err(SwapError::LedgerCallFailed { message })
         }
+        Some(DepositOutcome::Internal { message }) => Err(SwapError::Rejected(internal_error(
+            &format_args!("{message}"),
+        ))),
         Some(DepositOutcome::Pending(transfer)) => Err(SwapError::DepositPending {
             transfer_id: transfer.0,
             error: None,

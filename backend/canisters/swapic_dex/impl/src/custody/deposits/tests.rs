@@ -16,6 +16,7 @@ use super::*;
 use crate::custody::fail_commits;
 use crate::custody::heap;
 use crate::custody::testkit::*;
+use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::memory::{self, WAITING_DEPOSITS};
@@ -514,20 +515,33 @@ fn fix_deposit_resend_after_fee_change_is_never_charged_twice() {
 }
 
 #[test]
-fn a_lost_answer_that_cannot_be_saved_waits_in_the_list() {
-    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+fn fix_unsaved_lost_deposit_answer_is_an_internal_error() {
+    // The ledger may have taken the tokens, so the reply is never LedgerCallFailed ("nothing
+    // moved"): it is a logged InternalError, and the call waits in the list for the timer.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(lost());
     fail_commits(0, 1);
     let start = log_len();
-    let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
-    let Err(DepositError::LedgerCallFailed { message }) = reply else {
-        panic!("the caller hears that nothing is known yet: {reply:?}");
-    };
-    assert!(message.contains("could not be saved"), "{message}");
+    let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 300))));
+    let message = "the answer of deposit attempt 0 was lost and could not be saved \
+                   (Commit(LogFull)); the settle timer finds the call later";
+    let expected = DepositError::Rejected(CommonError::InternalError {
+        message: message.to_string(),
+    });
+    assert_eq!(reply, Err(expected));
+    assert_eq!(lines, [format!("internal error: {message}")]);
     assert_eq!(log_len(), start);
     assert!(records().is_empty());
     assert_eq!(waiting().len(), 1);
     assert_eq!(heap::open_count(token), 1);
+    // The deposit had landed: the settle timer saves the call and credits it once.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(3u8),
+    }));
+    env.advance(Duration::from_secs(120));
+    env.run_due_timers();
+    assert!(records().is_empty() && waiting().is_empty());
+    assert_eq!(balance(alice(), token), 300);
 }
 
 #[test]
@@ -1267,15 +1281,25 @@ fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
 
 #[test]
 fn a_deposit_call_needs_a_token_row_and_an_attempt_number() {
+    // Neither is the ledger's failure: both are failures of the DEX itself.
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     let outcome = run(custody.deposit_all(vec![request(TokenId(42), 1, Purpose::Deposit)]));
-    assert!(matches!(outcome[..], [DepositOutcome::CallFailed { .. }]));
+    let no_row = DepositOutcome::Internal {
+        message: "the deposit's token TokenId(42) has no row".to_string(),
+    };
+    assert_eq!(outcome, vec![no_row]);
     with_waiting(|waiting| waiting.set_next_attempt(u64::MAX));
     let outcome = run(custody.deposit_all(vec![request(token, 1, Purpose::Deposit)]));
-    let [DepositOutcome::CallFailed { message }] = &outcome[..] else {
+    let [DepositOutcome::Internal { message }] = &outcome[..] else {
         panic!("no attempt number is left");
     };
     assert_eq!(message, "every deposit attempt number is used");
+    let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 1))));
+    let expected = DepositError::Rejected(CommonError::InternalError {
+        message: "every deposit attempt number is used".to_string(),
+    });
+    assert_eq!(reply, Err(expected));
+    assert_eq!(lines.len(), 1);
     assert!(icrc.calls().is_empty());
     assert!(heap::open_counts().is_empty());
 }

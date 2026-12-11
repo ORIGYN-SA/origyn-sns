@@ -46,7 +46,9 @@ use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
 use crate::state::read_state;
-use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat};
+use crate::wire::{
+    account_to_wire, internal_error, nat_from_u128, pause_switch_to_wire, u128_from_nat,
+};
 
 /// A deposit the ledger executed, not saved yet: the commit of the call it pays for credits
 /// it (the core operation credits the `receipt` it is given), or `refund_deposits` sends it
@@ -140,9 +142,13 @@ pub enum DepositOutcome {
     Landed(LandedDeposit),
     /// The ledger refused it, with its own error. Nothing was saved.
     Refused(TransferFromError),
-    /// The ledger could not be called, or did not run the call. Nothing was saved, except a
-    /// deposit whose answer could not be saved: the settle timer finds its call later.
+    /// The ledger could not be called, or did not run the call. Nothing was saved.
     CallFailed { message: String },
+    /// A failure of the DEX itself, never the ledger's: the token has no row, every attempt
+    /// number is used, or a lost answer could not be saved (the settle timer then finds its
+    /// call in the waiting list later, so its tokens may still land). The reply is a logged
+    /// `InternalError` with `message`.
+    Internal { message: String },
     /// The answer was lost, or came after the settle timer took the call over: the journal
     /// record settles it, or has settled it already.
     Pending(TransferId),
@@ -160,6 +166,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             DepositOutcome::CallFailed { message } => {
                 Err(DepositError::LedgerCallFailed { message })
             }
+            DepositOutcome::Internal { message } => Err(DepositError::Rejected(internal_error(
+                &format_args!("{message}"),
+            ))),
             DepositOutcome::Pending(id) => Err(DepositError::DepositPending { transfer_id: id.0 }),
         }
     }
@@ -274,14 +283,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     async fn deposit_one(&self, request: DepositRequest, holds: &DepositHolds) -> DepositOutcome {
         let now = self.env.now();
         let Some(token) = read_state(|state| state.store.token(request.token)) else {
-            return DepositOutcome::CallFailed {
-                message: format!("token {:?} is not approved", request.token),
+            return DepositOutcome::Internal {
+                message: format!("the deposit's token {:?} has no row", request.token),
             };
         };
         let fee = deposit_fee(&token);
         let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, fee, now))
         else {
-            return DepositOutcome::CallFailed {
+            return DepositOutcome::Internal {
                 message: "every deposit attempt number is used".to_string(),
             };
         };
@@ -367,10 +376,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         match self.save_deposit(attempt, call, record, reply) {
             Ok(saved) => DepositOutcome::Pending(saved.id),
             Err(SaveError::NotWaiting(_)) => taken_over(attempt, call),
-            Err(failure) => DepositOutcome::CallFailed {
+            Err(failure) => DepositOutcome::Internal {
                 message: format!(
-                    "the deposit's answer was lost and could not be saved ({failure:?}); \
-                     the DEX settles it later"
+                    "the answer of deposit attempt {attempt} was lost and could not be saved \
+                     ({failure:?}); the settle timer finds the call later"
                 ),
             },
         }

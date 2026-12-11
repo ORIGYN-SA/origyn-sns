@@ -242,6 +242,76 @@ fn a_deposit_whose_ledger_cannot_be_called_sends_the_landed_one_back() {
     assert_books();
 }
 
+/// An add from `payer`'s wallet whose first deposit lands at block 5 and whose second
+/// deposit's answer is lost and cannot be saved: a failure of the DEX itself. The landed
+/// deposit goes back first, then the reply is a logged InternalError.
+fn internal_after_one_landed(
+    market: &Market,
+    payer: Account,
+    add: impl FnOnce() -> AddLiquidityResponse,
+) {
+    market.icrc.reply_transfer_from(executed_at(5));
+    market.icrc.reply_transfer_from(lost());
+    market.icrc.reply_transfer(executed_at(6));
+    fail_commits(0, 1);
+    let start = log_len();
+    let (reply, lines) = error_lines(add);
+    let Err(AddLiquidityError::Rejected(LiquidityFailure::InternalError { message })) = reply
+    else {
+        panic!("an internal error: {reply:?}");
+    };
+    // The landed deposit went back before the reply, and the reply says where it went.
+    let returned = withdrawal(payer, 0, 1, 990, 10, 6);
+    assert!(message.contains(&format!("{returned:?}")), "{message}");
+    assert!(
+        message.contains("could not be saved (Commit(LogFull))"),
+        "{message}"
+    );
+    assert!(message.contains(&ledger(2).to_string()), "{message}");
+    assert_eq!(lines, [format!("internal error: {message}")]);
+    assert_eq!(
+        refund_reasons(start),
+        [RefundReason::OtherDepositFailed {
+            token: market.tokens[1],
+            transfer: None
+        }]
+    );
+    assert!(added_events(start).is_empty());
+    // The unsaved call waits for the settle timer, which sends it back once it landed.
+    assert_eq!(waiting(), 1);
+    market
+        .icrc
+        .reply_transfer_from(refusal(TransferFromError::Duplicate {
+            duplicate_of: nat(7),
+        }));
+    market.icrc.reply_transfer(executed_at(8));
+    market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!((waiting(), records()), (0, Vec::new()));
+    assert_books();
+}
+
+#[test]
+fn a_deposit_the_dex_cannot_save_returns_the_landed_one_and_replies_an_internal_error() {
+    let market = market();
+    let args = open_args((1, 2), 1_000, 1_000, wallet());
+    internal_after_one_landed(&market, alice(), || open_now(&market, &args));
+}
+
+#[test]
+fn an_add_to_a_position_whose_deposit_the_dex_cannot_save_replies_an_internal_error() {
+    let market = market();
+    let id = provide(&market.custody, &market.env, (1, 2), 1_000_000).position_id;
+    market.env.set_caller(bob().owner);
+    let args = AddLiquidityArgs {
+        from: wallet(),
+        ..add_to(id, amounts(1_000, 1_000))
+    };
+    internal_after_one_landed(&market, bob(), || {
+        run(add_liquidity(&market.custody, &args))
+    });
+}
+
 #[test]
 fn two_refused_deposits_reply_the_first_refusal_and_move_nothing() {
     let market = market();
@@ -819,6 +889,23 @@ fn the_first_failed_deposit_names_the_reply() {
             token: token1,
             transfers: vec![TransferId(3), TransferId(4)],
         })
+    );
+    let internal = |token| {
+        (
+            token,
+            DepositOutcome::Internal {
+                message: "no row".to_string(),
+            },
+        )
+    };
+    let sorted = sort(&checked, [pending(token1, 3), internal(token2)]);
+    assert_eq!(
+        sorted.failed,
+        Some(Unpaid::Internal {
+            token: (token2, ledger(2)),
+            message: "no row".to_string(),
+        }),
+        "a failure of the DEX itself comes first"
     );
     let sorted = sort(&checked, [failed(TokenId(9))]);
     assert_eq!(
