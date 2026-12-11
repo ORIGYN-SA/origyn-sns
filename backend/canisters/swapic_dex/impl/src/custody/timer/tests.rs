@@ -499,6 +499,27 @@ fn a_fee_read_the_timer_overtook_leaves_the_record_to_the_timer() {
     assert_eq!(balance(alice(), token), 10_000 - 110);
 }
 
+/// A resend names the fee of the record's first call, never the token's fee now: after a
+/// deposit's BadFee stored 20, a lost withdrawal is sent again with fee 10 and debits 110 once.
+#[test]
+fn a_resend_names_the_first_calls_fee_after_the_stored_fee_changed() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    lost_withdrawal(&custody, &icrc, 100);
+    icrc.reply_transfer_from(refusal(TransferFromError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    assert_eq!(token_row(token).fee, 20);
+    icrc.reply_transfer(executed_at(5));
+    after(&env, MINUTE);
+    let sent = sent_transfers(&icrc);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].0, sent[0].0);
+    assert_eq!(sent[1].0.fee, Some(Nat::from(10u8)));
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 10_000 - 110);
+}
+
 #[test]
 fn fix_lowered_timeout_keeps_calls_inside_their_own_wait() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
