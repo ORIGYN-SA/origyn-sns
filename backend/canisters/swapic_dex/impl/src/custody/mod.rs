@@ -41,7 +41,9 @@ use crate::state::{self, read_state, CommitError};
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
 pub use deposits::{check_deposit, CheckedDeposit};
-pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved};
+pub use deposits::{
+    DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved, LOST_NOT_SAVED_MESSAGE,
+};
 pub use resolve::{check_resolutions, resolve_transfers, ResolveError, Resolved, MAX_RESOLUTIONS};
 pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
 pub use withdrawals::{

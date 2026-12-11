@@ -600,21 +600,26 @@ fn a_deposit_bad_fee_stores_only_a_dfinity_ledgers_transfer_fee() {
 
 #[test]
 fn fix_unsaved_lost_deposit_answer_is_an_internal_error() {
-    // The ledger may have taken the tokens, so the reply is never LedgerCallFailed ("nothing
-    // moved"): it is a logged InternalError, and the call waits in the list for the timer.
+    // The DEX failed to save the answer, a failure of its own, logged. The ledger may have
+    // taken the tokens, so the reply is never LedgerCallFailed or Rejected ("nothing moved"):
+    // it is DepositNotSaved with no block, and the call waits in the list for the timer.
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(lost());
     fail_commits(0, 1);
     let start = log_len();
     let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 300))));
-    // The reply carries the stable text only; the log line holds the details.
-    let internal = DepositError::Rejected(CommonError::InternalError {
-        message: "internal error".to_string(),
-    });
-    assert_eq!(reply, Err(internal));
-    let detail = "the answer of deposit attempt 0 was lost and could not be saved \
-                  (Commit(LogFull)); the settle timer finds the call later";
-    assert_eq!(lines, [format!("internal error: {detail}")]);
+    // The reply carries a stable text only; the log line holds the details.
+    let not_saved = DepositError::DepositNotSaved {
+        token: ledger(1),
+        block_index: None,
+        message: "the ledger's answer was lost and could not be saved yet; the settle timer \
+                  settles the deposit later"
+            .to_string(),
+    };
+    assert_eq!(reply, Err(not_saved));
+    let detail = "the answer of deposit attempt 0 of TokenId(0) was lost and could not be \
+                  saved (Commit(LogFull)); the settle timer finds the call later";
+    assert_eq!(lines, [detail]);
     assert_eq!(log_len(), start);
     assert!(records().is_empty());
     assert_eq!(waiting().len(), 1);
@@ -733,7 +738,7 @@ fn hardening_37_a_landed_deposit_whose_credit_no_longer_fits_is_saved_stuck() {
         assert!(matches!(
             reply,
             Err(DepositError::DepositNotSaved { token, block_index, .. })
-                if token == ledger(1) && block_index == 21u8
+                if token == ledger(1) && block_index == Some(Nat::from(21u8))
         ));
         assert_eq!(waiting().len(), 1);
     });
@@ -753,7 +758,7 @@ fn a_landed_deposit_that_cannot_be_saved_is_credited_by_the_timer() {
     else {
         panic!("the landed deposit is not saved yet: {reply:?}");
     };
-    assert_eq!((named, block_index), (ledger(1), Nat::from(12u8)));
+    assert_eq!((named, block_index), (ledger(1), Some(Nat::from(12u8))));
     assert!(message.contains("block 12"), "{message}");
     assert_eq!(waiting().len(), 1);
     assert_eq!(balance(alice(), token), 0);
@@ -1505,6 +1510,6 @@ fn the_deposit_reply_follows_the_answer_kind() {
     else {
         panic!("a landed deposit not saved yet");
     };
-    assert_eq!((token, block_index), (ledger(3), Nat::from(77u8)));
+    assert_eq!((token, block_index), (ledger(3), Some(Nat::from(77u8))));
     assert!(message.contains("block 77"));
 }

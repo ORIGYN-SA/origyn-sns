@@ -144,14 +144,17 @@ pub enum DepositOutcome {
     Refused(TransferFromError),
     /// The ledger could not be called, or did not run the call. Nothing was saved.
     CallFailed { message: String },
-    /// A failure of the DEX itself, never the ledger's: the token has no row, every attempt
-    /// number is used, or a lost answer could not be saved (the settle timer then finds its
-    /// call in the waiting list later, so its tokens may still land). The reply is an
-    /// `InternalError`, and `message` goes to the canister log.
+    /// A failure of the DEX itself before any ledger call: the token has no row, or every
+    /// attempt number is used. Nothing moved. The reply is an `InternalError`, and `message`
+    /// goes to the canister log.
     Internal { message: String },
     /// The answer was lost, or came after the settle timer took the call over: the journal
     /// record settles it, or has settled it already.
     Pending(TransferId),
+    /// The answer was lost and the DEX could not save its record, with the cause already in
+    /// the canister log. Its tokens may land: the call still waits in the waiting list, where
+    /// the settle timer finds it and settles it later.
+    LostNotSaved,
 }
 
 impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
@@ -170,6 +173,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 &format_args!("{message}"),
             ))),
             DepositOutcome::Pending(id) => Err(DepositError::DepositPending { transfer_id: id.0 }),
+            DepositOutcome::LostNotSaved => Err(DepositError::DepositNotSaved {
+                token: ledger,
+                block_index: None,
+                message: LOST_NOT_SAVED_MESSAGE.to_string(),
+            }),
         }
     }
 
@@ -217,12 +225,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             let stuck = call
                 .record_with(TransferId(0), EventId(0), landed.fee)
                 .after_stuck(Some(&reply), self.env.now());
-            return match self.save_lost(landed.attempt, &call, &stuck, &reply) {
-                DepositOutcome::Pending(id) => {
-                    Err(DepositError::DepositPending { transfer_id: id.0 })
-                }
-                _ => Err(not_saved(&landed, ledger)),
+            let saved = match self.save_deposit(landed.attempt, &call, &stuck, &reply) {
+                Ok(saved) => Some(saved.id),
+                Err(SaveError::NotWaiting(_)) => taken_record(landed.attempt, &call),
+                Err(_) => None,
             };
+            return Err(saved.map_or_else(
+                || not_saved(&landed, ledger),
+                |id| DepositError::DepositPending { transfer_id: id.0 },
+            ));
         };
         let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
             Ok(event) => event,
@@ -366,7 +377,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Saves the deposit `call`, waiting as `attempt`, as the journal record `record` (its
     /// state after `reply`), in one commit that also drops the waiting entry. A record saved
-    /// Stuck gets its TransferStuck event too. A failed commit leaves the entry to the timer.
+    /// Stuck gets its TransferStuck event too. A failed commit leaves the entry to the timer,
+    /// with an error line in the canister log.
     fn save_lost(
         &self,
         attempt: u64,
@@ -377,12 +389,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         match self.save_deposit(attempt, call, record, reply) {
             Ok(saved) => DepositOutcome::Pending(saved.id),
             Err(SaveError::NotWaiting(_)) => taken_over(attempt, call),
-            Err(failure) => DepositOutcome::Internal {
-                message: format!(
-                    "the answer of deposit attempt {attempt} was lost and could not be saved \
-                     ({failure:?}); the settle timer finds the call later"
-                ),
-            },
+            Err(failure) => {
+                error!(
+                    "the answer of deposit attempt {attempt} of {:?} was lost and could not be \
+                     saved ({failure:?}); the settle timer finds the call later",
+                    call.token
+                );
+                DepositOutcome::LostNotSaved
+            }
         }
     }
 
@@ -625,6 +639,10 @@ fn deposit_record(call: &DepositCall) -> Option<TransferId> {
     })
 }
 
+/// The reply message of a deposit whose answer was lost and could not be saved.
+pub const LOST_NOT_SAVED_MESSAGE: &str = "the ledger's answer was lost and could not be saved \
+                                          yet; the settle timer settles the deposit later";
+
 /// The answer of a deposit that executed nothing.
 fn refused(answered: Answer<TransferFromError>) -> DepositOutcome {
     match answered {
@@ -645,7 +663,7 @@ fn not_saved(landed: &LandedDeposit, ledger: Principal) -> DepositError {
     error!("{message} (token {ledger})");
     DepositError::DepositNotSaved {
         token: ledger,
-        block_index: nat_from_u128(landed.block_index),
+        block_index: Some(nat_from_u128(landed.block_index)),
         message,
     }
 }

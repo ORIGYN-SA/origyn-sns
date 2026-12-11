@@ -23,7 +23,7 @@ use super::deliveries::{self, Slot};
 use super::{
     admit, deposit_requests, give_back, next_commit, operation_failed, unsaved_failure, GivenBack,
 };
-use crate::custody::{Custody, DepositOutcome, LandedDeposit, Unsaved};
+use crate::custody::{Custody, DepositOutcome, LandedDeposit, Unsaved, LOST_NOT_SAVED_MESSAGE};
 use crate::env::Env;
 use crate::guards::reject_anonymous;
 use crate::ledger::LedgerClient;
@@ -156,11 +156,14 @@ where
 {
     let amount = (checked.route.token_in(), checked.deposit_amount());
     let requests = deposit_requests(checked.args.from, Purpose::Swap, [amount]);
-    deposit_reply(custody.deposit_all(requests).await.pop())
+    deposit_reply(custody.deposit_all(requests).await.pop(), checked.ledger_in)
 }
 
-/// What became of the swap's deposit, as the swap goes on or replies.
-fn deposit_reply(outcome: Option<DepositOutcome>) -> Result<LandedDeposit, SwapError> {
+/// What became of the swap's deposit into `ledger`, as the swap goes on or replies.
+fn deposit_reply(
+    outcome: Option<DepositOutcome>,
+    ledger: Principal,
+) -> Result<LandedDeposit, SwapError> {
     match outcome {
         Some(DepositOutcome::Landed(landed)) => Ok(landed),
         Some(DepositOutcome::Refused(error)) => Err(SwapError::DepositFailed(error)),
@@ -173,6 +176,11 @@ fn deposit_reply(outcome: Option<DepositOutcome>) -> Result<LandedDeposit, SwapE
         Some(DepositOutcome::Pending(transfer)) => Err(SwapError::DepositPending {
             transfer_id: transfer.0,
             error: None,
+        }),
+        Some(DepositOutcome::LostNotSaved) => Err(SwapError::DepositNotSaved {
+            token: ledger,
+            block_index: None,
+            message: LOST_NOT_SAVED_MESSAGE.to_string(),
         }),
         None => Err(SwapError::Rejected(internal_error(&"no deposit was sent"))),
     }
@@ -265,7 +273,7 @@ fn refund_reply(
         },
         GivenBack::NotSaved(message) => SwapError::DepositNotSaved {
             token: block.token,
-            block_index: block.block_index,
+            block_index: Some(block.block_index),
             message,
         },
     }

@@ -52,11 +52,12 @@ pub enum SwapError {
         error: SwapFailure,
         refund: Box<Delivery>,
     },
-    /// Your deposit landed at `block_index`, but the DEX could not save it or its refund; no
-    /// swap. The settle timer sends it back to your wallet when it settles it.
+    /// Your deposit landed at `block_index`, or may land when `block_index` is null (the
+    /// ledger's answer was lost), but the DEX could not save it or its refund; no swap. The
+    /// settle timer sends it back to your wallet when it settles it.
     DepositNotSaved {
         token: Principal,
-        block_index: Nat,
+        block_index: Option<Nat>,
         message: String,
     },
 }

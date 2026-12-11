@@ -58,8 +58,10 @@ pub enum AddLiquidityError {
         refunds: Vec<Delivery>,
     },
     /// A deposit's answer was lost, or the settle timer took a deposit over; it goes back to
-    /// the wallet when it settles. `error` is why the add failed when it ran after the
-    /// deposits landed; null when it never ran.
+    /// the wallet when it settles. `transfer_ids` names the journal records that settle them;
+    /// a lost answer the DEX could not save has no record yet, and the settle timer finds it.
+    /// `error` is why the add failed when it ran after the deposits landed, or InternalError
+    /// when the DEX itself failed on a deposit; null otherwise.
     DepositPending {
         transfer_ids: Vec<u64>,
         refunds: Vec<Delivery>,
@@ -70,9 +72,10 @@ pub enum AddLiquidityError {
         error: LiquidityFailure,
         refunds: Vec<Delivery>,
     },
-    /// Your deposits landed, but the DEX could not save them or their refunds; nothing was
-    /// added. The settle timer sends each back to your wallet when it settles it, and settles
-    /// the deposits whose answers were lost, `pending_transfer_ids`, too.
+    /// Your deposits landed (`landed`) or may land, but the DEX could not save them or their
+    /// refunds; nothing was added. The settle timer sends each back to your wallet when it
+    /// settles it, and settles the deposits whose answers were lost too; `pending_transfer_ids`
+    /// names those it has records for.
     DepositNotSaved {
         landed: Vec<DepositBlock>,
         message: String,
