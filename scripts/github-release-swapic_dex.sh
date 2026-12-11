@@ -44,7 +44,8 @@ fail() {
 # The checks that need no call to GitHub. Nothing is sent before all of them passed.
 [[ -n ${GITHUB_TOKEN:-} ]] \
   || fail "GITHUB_TOKEN is not set: it is a protected CI/CD variable of the environment github_release"
-[[ ${GITHUB_REPO:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+# Neither part may start with a dot, so "." and ".." never reach a URL.
+[[ ${GITHUB_REPO:-} =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] \
   || fail "GITHUB_REPO is not <owner>/<repo>: '${GITHUB_REPO:-}'"
 [[ ${CI_COMMIT_TAG:-} =~ ^swapic_dex-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] \
   || fail "'${CI_COMMIT_TAG:-}' is not a release tag swapic_dex-vX.Y.Z"
