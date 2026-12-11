@@ -140,6 +140,13 @@ find_tag() {
 
 (umask 077 && printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" > "$WORK/auth")
 
+# How the tag reaches GitHub is not written in this repository: no file sets up a mirror, and
+# the shared github release job leaves it to GitHub. This script does the same and makes no tag
+# itself. When GitHub has the tag (copied by a mirror, say), the release takes it, once the
+# lookups found it on this commit. When GitHub has none, it makes a lightweight tag on
+# target_commitish, CI_COMMIT_SHA, as the release is published. Either way GitHub must have the
+# commit, as the commit links of the proposal summaries need too.
+#
 # A tag GitHub has already must be on this commit: GitHub ignores target_commitish for it.
 find_tag
 [[ -z $TAG_AT || $TAG_AT == "$CI_COMMIT_SHA" ]] \
