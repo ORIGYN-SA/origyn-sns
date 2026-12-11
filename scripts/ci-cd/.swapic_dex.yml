@@ -4,9 +4,9 @@
 # - the production build runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z: never for a
 #   branch of that name, and never for a -reinstall tag, since a reinstall would wipe the
 #   DEX's books and its transfer journal;
-# - both builds below fail unless their wasm exports exactly the functions of a release build
-#   (scripts/check-swapic_dex-exports.sh), so an integration-test wasm, which also exports
-#   the test hooks, never reaches a proposal;
+# - both builds below fail unless their wasm's interface is the committed api/can.did and the
+#   wasm exports exactly the functions of a release build (scripts/check-swapic_dex-exports.sh),
+#   so an integration-test wasm, which also exports the test hooks, never reaches a proposal;
 # - the production deploy never retries: a retry after quill sent the proposal would submit a
 #   second one;
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
@@ -34,8 +34,14 @@ swapic_dex build:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_COMMIT_REF_NAME != "develop"
       changes: *swapic_dex_changes
   script:
+    # The committed interface, copied before the wasm-only build empties api/can.did
+    - COMMITTED_DID=$(mktemp)
+    - cp backend/canisters/swapic_dex/api/can.did "$COMMITTED_DID"
     - scripts/build-canister.sh --wasmonly swapic_dex
     - scripts/generate-did.sh swapic_dex
+    # The interface of the wasm must be the committed one, so the export gate below checks the
+    # wasm against the committed interface: a method that is not in it fails here.
+    - diff -u "$COMMITTED_DID" backend/canisters/swapic_dex/api/can.did
     - scripts/build-canister.sh swapic_dex
     - scripts/check-swapic_dex-exports.sh backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
   artifacts:
@@ -78,8 +84,12 @@ swapic_dex production build:
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
   script:
+    # As in the swapic_dex build: the wasm's interface must be the committed one
+    - COMMITTED_DID=$(mktemp)
+    - cp backend/canisters/swapic_dex/api/can.did "$COMMITTED_DID"
     - scripts/build-canister.sh --wasmonly swapic_dex
     - scripts/generate-did.sh swapic_dex
+    - diff -u "$COMMITTED_DID" backend/canisters/swapic_dex/api/can.did
     - scripts/build-canister.sh --checksum swapic_dex
     - ic-wasm backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm info
     - scripts/check-swapic_dex-exports.sh backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz
