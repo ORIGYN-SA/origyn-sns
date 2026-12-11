@@ -3,6 +3,7 @@ use swapic_dex_core::types::TransferId;
 
 use super::*;
 use crate::flows::testkit::*;
+use crate::state::read_state;
 use crate::testing::ledger;
 
 fn credit_of(market: &Market, amount: u128) -> Delivery {
@@ -42,6 +43,7 @@ fn a_slot_holds_what_its_view_needs() {
             token: market.tokens[0],
             ledger: ledger(1),
             amount: 300,
+            balance_after: 500,
         },
         Slot::Withdrawal {
             record: Box::new(record.clone()),
@@ -50,7 +52,9 @@ fn a_slot_holds_what_its_view_needs() {
     ];
     assert_eq!(read, expected);
     assert_eq!(withdrawn(&read), [(market.tokens[1], ledger(2))]);
-    // A withdrawal with no outcome shows as pending; a credit shows the balance now.
+    // A withdrawal with no outcome shows as pending; a credit shows the balance its slot
+    // read before the commit, whatever another call changed since.
+    fund(&market.env, alice(), market.tokens[0], 7);
     let mut unsent = Sent {
         withdrawals: Vec::new().into_iter(),
     };

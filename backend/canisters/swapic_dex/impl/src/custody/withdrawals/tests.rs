@@ -466,6 +466,22 @@ fn a_refused_time_sends_the_identical_withdrawal_again_with_a_new_time() {
 }
 
 #[test]
+fn fix_reply_balance_after_is_the_committed_balance() {
+    // Another call credits the payer while the withdrawal waits for its ledger: the reply
+    // shows the balance the withdrawal's own commit left, not the balance at reply time.
+    let (custody, env, icrc, token) = funded();
+    let held = icrc.hold_transfer();
+    let mut call = start_withdraw(&custody, 500);
+    assert_eq!(balance(alice(), token), 490);
+    fund(&env, alice(), token, 300);
+    held.send(executed_at(7)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    assert_eq!(ok.balance_after, Nat::from(490u16));
+    assert_eq!(balance(alice(), token), 790);
+    assert_log_reruns();
+}
+
+#[test]
 fn fix_withdraw_commit_failure_is_an_internal_error() {
     // No ledger call failed: the DEX could not save the withdrawal, so it calls nothing and
     // replies a logged InternalError.

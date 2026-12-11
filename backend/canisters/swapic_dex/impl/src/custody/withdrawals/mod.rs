@@ -103,10 +103,20 @@ struct Plan {
 /// A `withdraw` call after its commit.
 struct Started {
     record: TransferRecord,
-    from: Account,
     token: TokenInfo,
+    /// The payer's DEX balance as the commit left it: the reply shows it, whatever other
+    /// calls change while the withdrawal is sent.
+    balance_after: u128,
     event: EventId,
     _guard: InFlightGuard,
+}
+
+/// What a `withdraw` commit wrote: the record, its token, and the payer's DEX balance after
+/// the debit.
+struct Committed {
+    record: TransferRecord,
+    token: TokenInfo,
+    balance_after: u128,
 }
 
 impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
@@ -117,13 +127,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let status = self
             .send_withdrawal(started.record.clone(), &started.token)
             .await;
-        let balance_after =
-            read_state(|state| state.store.balance(&started.from, started.record.token));
         let withdrawal = withdrawal_view(&started.record, started.token.ledger, status.clone());
         match status {
             WithdrawalStatus::Completed { .. } | WithdrawalStatus::Pending => Ok(WithdrawOk {
                 withdrawal,
-                balance_after: nat_from_u128(balance_after),
+                balance_after: nat_from_u128(started.balance_after),
                 event_id: started.event.0,
             }),
             WithdrawalStatus::FeeChanged { old_fee, new_fee } => {
@@ -148,28 +156,24 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             .admit(caller, &[token])
             .map_err(WithdrawError::Rejected)?;
         let event = self.next_event();
-        let (record, token) = self.commit_withdraw(&plan, event).map_err(|failure| {
+        let committed = self.commit_withdraw(&plan, event).map_err(|failure| {
             WithdrawError::Rejected(internal_error(&format_args!(
                 "the withdrawal could not be saved, nothing moved: {failure:?}"
             )))
         })?;
         Ok(Started {
-            record,
-            from: plan.from,
-            token,
+            record: committed.record,
+            token: committed.token,
+            balance_after: committed.balance_after,
             event,
             _guard: guard,
         })
     }
 
-    fn commit_withdraw(
-        &self,
-        plan: &Plan,
-        event: EventId,
-    ) -> Result<(TransferRecord, TokenInfo), SaveError> {
+    fn commit_withdraw(&self, plan: &Plan, event: EventId) -> Result<Committed, SaveError> {
         let now = self.env.now();
         let withdrawal = &plan.withdrawal;
-        let (changes, record, token) = read_state(|state| {
+        let (changes, committed) = read_state(|state| {
             let store = &state.store;
             let token = store
                 .token(withdrawal.token)
@@ -179,10 +183,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .sub_balance(&plan.from, withdrawal.token, plan.required)
                 .map_err(SaveError::Overlay)?;
             let record = add_withdrawal(&mut overlay, withdrawal, event, now)?;
-            Ok::<_, SaveError>((overlay.into_changes(), record, token))
+            let committed = Committed {
+                record,
+                token,
+                balance_after: overlay.balance(&plan.from, withdrawal.token),
+            };
+            Ok::<_, SaveError>((overlay.into_changes(), committed))
         })?;
         let kind = EventKind::WithdrawStarted {
-            transfer: record.id,
+            transfer: committed.record.id,
             token: withdrawal.token,
             from: plan.from,
             to: withdrawal.to,
@@ -190,7 +199,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             fee: withdrawal.amounts.fee,
         };
         self.commit(kind, changes).map_err(SaveError::Commit)?;
-        Ok((record, token))
+        Ok(committed)
     }
 
     /// Sends committed withdrawal records, each with its token, all at once, and settles each

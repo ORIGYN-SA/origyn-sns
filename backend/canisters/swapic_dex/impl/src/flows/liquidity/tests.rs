@@ -777,6 +777,39 @@ fn hardening_2_an_amount_at_or_below_its_fee_stays_while_the_other_token_is_with
 }
 
 #[test]
+fn fix_reply_balance_after_is_the_committed_balance_of_a_removal() {
+    // The removal withdraws token 1 and credits token 2, whose fee is above its amount.
+    // Another call credits the owner while the withdrawal waits for its ledger: the credit
+    // shows the balance the removal's commit left.
+    let (custody, env, icrc) = setup();
+    approve(&env, 1);
+    let token2 = approve_info(
+        &env,
+        TokenInfo {
+            fee: 2 * DEPTH,
+            ..token_info(ledger(2))
+        },
+    );
+    create_pool(&custody, 1, 2);
+    provide(&custody, &env, (1, 2), DEPTH);
+    env.set_caller(bob().owner);
+    let held = icrc.hold_transfer();
+    let args = remove_all(to_wallet());
+    let mut call = {
+        let custody = custody.clone();
+        start(async move { remove_liquidity(&custody, &args).await })
+    };
+    let committed = balance(bob(), token2);
+    fund(&env, bob(), token2, 5);
+    held.send(executed_at(3)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    let credited = credit(bob(), 2, amount(&ok.amount1), committed);
+    assert_eq!(ok.deliveries[1], credited);
+    assert_eq!(balance(bob(), token2), committed + 5);
+    assert_books();
+}
+
+#[test]
 fn a_removal_or_collection_whose_commit_fails_moves_nothing() {
     let market = market();
     market.env.set_caller(bob().owner);

@@ -315,6 +315,29 @@ fn an_exact_output_from_a_wallet_sends_the_unused_input_back() {
 }
 
 #[test]
+fn fix_reply_balance_after_is_the_committed_balance_of_a_swap() {
+    // The unused input stays in the DEX balance and the output goes to the wallet. Another
+    // call credits the payer while the output waits for its ledger: the credit shows the
+    // balance the swap's commit left.
+    let market = market();
+    let paid = amount(&quote_out(&[1, 2], 510).amount_in);
+    market.icrc.reply_transfer_from(executed_at(3));
+    let held = market.icrc.hold_transfer();
+    let args = exact_output(&[1, 2], 500, paid + 10, wallet(), to_wallet());
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    assert_eq!(balance(alice(), market.tokens[0]), 10);
+    fund(&market.env, alice(), market.tokens[0], 7);
+    held.send(executed_at(4)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    assert_eq!(ok.refund, Some(credit(alice(), 1, 10, 10)));
+    assert_eq!(balance(alice(), market.tokens[0]), 17);
+    assert_books();
+}
+
+#[test]
 fn an_unused_input_at_or_below_the_fee_stays_in_the_dex_balance() {
     let market = market();
     // To a wallet the route produces the amount out and the fee.

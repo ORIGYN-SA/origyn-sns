@@ -1310,28 +1310,74 @@ fn a_deposit_call_needs_a_token_row_and_an_attempt_number() {
 }
 
 #[test]
-fn a_dex_balance_delivery_of_an_unknown_token_has_no_view() {
-    let (custody, _, _, _) = on_ledger(LedgerKind::Dfinity);
-    let delivery = Delivery::DexBalance {
+fn fix_reply_balance_after_is_the_committed_balance_of_a_refund() {
+    // One deposit goes back to the wallet, the other is at or below the fee and stays. While
+    // the withdrawal waits for its ledger another call credits the payer: the credit shows
+    // the balance the refund's commit left.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(executed_at(4));
+    icrc.reply_transfer_from(executed_at(5));
+    let landed = landed_only(run(custody.deposit_all(vec![
+        request(token, 300, Purpose::Swap),
+        request(token, 10, Purpose::Swap),
+    ])));
+    let held = icrc.hold_transfer();
+    let reason = RefundReason::OperationFailed {
+        error: ErrorText::new("no"),
+    };
+    let mut call = {
+        let custody = custody.clone();
+        start(async move { custody.refund_deposits(Purpose::Swap, reason, landed).await })
+    };
+    assert_eq!(balance(alice(), token), 10);
+    fund(&env, alice(), token, 100);
+    held.send(executed_at(6)).unwrap();
+    let refunds = call.poll().unwrap().unwrap();
+    let [WireDelivery::Wallet(_), WireDelivery::DexBalance(credit)] = &refunds.deliveries[..]
+    else {
+        panic!("a withdrawal and a credit: {:?}", refunds.deliveries);
+    };
+    assert_eq!(credit, &credit_view(&alice(), ledger(1), 10, 10));
+    assert_eq!(balance(alice(), token), 110);
+    assert_log_reruns();
+}
+
+#[test]
+fn a_refund_credit_needs_its_token_row_and_a_delivery_needs_its_view() {
+    let (_, _, _, token) = on_ledger(LedgerKind::Dfinity);
+    let credit = |token| Delivery::DexBalance {
         account: alice(),
-        token: TokenId(42),
+        token,
         amount: 1,
     };
-    assert_eq!(
-        custody.delivery_view(&delivery, &mut std::iter::empty()),
-        None
-    );
+    let refund = |refunds| DepositRefund {
+        purpose: Purpose::Swap,
+        reason: RefundReason::OtherDepositFailed {
+            token,
+            transfer: None,
+        },
+        refunds,
+        deposits: Vec::new(),
+    };
+    let credits = |refund: &DepositRefund| {
+        read_state(|state| refund_credits(&Overlay::new(&state.store), refund))
+    };
+    let unknown = refund(vec![credit(token), credit(TokenId(42))]);
+    assert_eq!(credits(&unknown), Err(SaveError::UnknownToken(TokenId(42))));
+    let known = refund(vec![credit(token)]);
+    let view = credit_view(&alice(), ledger(1), 1, 0);
+    assert_eq!(credits(&known), Ok(vec![view]));
     let wallet = Delivery::Wallet {
         transfer: TransferId(0),
         to: alice(),
-        token: TokenId(0),
+        token,
         amount: 1,
         fee: 1,
     };
-    assert_eq!(
-        custody.delivery_view(&wallet, &mut std::iter::empty()),
-        None
-    );
+    for delivery in [credit(token), wallet] {
+        let view = delivery_view(&delivery, &mut std::iter::empty(), &mut std::iter::empty());
+        assert_eq!(view, None);
+    }
 }
 
 #[test]

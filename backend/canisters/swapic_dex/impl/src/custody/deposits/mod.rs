@@ -488,46 +488,67 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             event: self.next_event(),
         };
         let receipts: Vec<DepositReceipt> = landed.iter().map(LandedDeposit::receipt).collect();
-        let (refund, changes, sends) = read_state(|state| {
+        let (refund, changes, sends, credits) = read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
             let refund = ops::refund_deposits(&mut overlay, purpose, reason, &receipts, commit)
                 .map_err(SaveError::Deposit)?;
             let sends = refund_sends(&overlay, &refund)?;
-            Ok::<_, SaveError>((refund, overlay.into_changes(), sends))
+            let credits = refund_credits(&overlay, &refund)?;
+            Ok::<_, SaveError>((refund, overlay.into_changes(), sends, credits))
         })?;
         self.commit_operation(refund.kind(), changes, landed)
             .map_err(|unsaved| unsaved.error)?;
         let mut sent = self.send_withdrawals(sends).await.into_iter();
+        let mut credits = credits.into_iter();
         let deliveries = refund
             .refunds
             .iter()
-            .filter_map(|delivery| self.delivery_view(delivery, &mut sent))
+            .filter_map(|delivery| delivery_view(delivery, &mut credits, &mut sent))
             .collect();
         Ok(Refunds { deliveries, taken })
     }
+}
 
-    /// The public view of a delivery of `refund_deposits`; wallet deliveries take their views
-    /// from `sent`, in order.
-    fn delivery_view(
-        &self,
-        delivery: &Delivery,
-        sent: &mut impl Iterator<Item = Withdrawal>,
-    ) -> Option<WireDelivery> {
-        match delivery {
-            Delivery::Wallet { .. } => sent.next().map(WireDelivery::Wallet),
+/// The public view of a delivery of `refund_deposits`, in order: credits take theirs from
+/// `credits`, wallet deliveries from `sent`.
+fn delivery_view(
+    delivery: &Delivery,
+    credits: &mut impl Iterator<Item = Credit>,
+    sent: &mut impl Iterator<Item = Withdrawal>,
+) -> Option<WireDelivery> {
+    match delivery {
+        Delivery::Wallet { .. } => sent.next().map(WireDelivery::Wallet),
+        Delivery::DexBalance { .. } => credits.next().map(WireDelivery::DexBalance),
+    }
+}
+
+/// The views of the credits of `refund`, in order, as `overlay` holds them before its
+/// commit: each shows the balance the commit leaves, whatever later calls change while the
+/// refund withdrawals are sent.
+fn refund_credits<S: Store>(
+    overlay: &Overlay<S>,
+    refund: &DepositRefund,
+) -> Result<Vec<Credit>, SaveError> {
+    refund
+        .refunds
+        .iter()
+        .filter_map(|delivery| match *delivery {
             Delivery::DexBalance {
                 account,
                 token,
                 amount,
-            } => read_state(|state| {
-                let ledger = state.store.token(*token)?.ledger;
-                let balance = state.store.balance(account, *token);
-                Some(WireDelivery::DexBalance(credit_view(
-                    account, ledger, *amount, balance,
-                )))
-            }),
-        }
-    }
+            } => Some((account, token, amount)),
+            Delivery::Wallet { .. } => None,
+        })
+        .map(|(account, token, amount)| {
+            let ledger = overlay
+                .token(token)
+                .ok_or(SaveError::UnknownToken(token))?
+                .ledger;
+            let balance = overlay.balance(&account, token);
+            Ok(credit_view(&account, ledger, amount, balance))
+        })
+        .collect()
 }
 
 /// The refund withdrawals of `refund`, in order, with their token rows, as `overlay` holds
