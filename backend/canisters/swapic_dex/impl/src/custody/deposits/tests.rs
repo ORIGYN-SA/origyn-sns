@@ -7,6 +7,7 @@ use swapic_dex_api_canister::withdraw::WithdrawError;
 use swapic_dex_api_canister::{
     Account as WireAccount, PauseSwitch as WirePauseSwitch, WithdrawalStatus,
 };
+use swapic_dex_core::events::TokenFeeBy;
 use swapic_dex_core::journal::{
     deposit_memo, ErrorText, FailCause, LedgerError, TransferKind, DEDUP_WINDOW_NANOS,
 };
@@ -21,7 +22,7 @@ use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::memory::{self, WAITING_DEPOSITS};
 use crate::state::CommitError;
-use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, START};
+use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
 
 const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
@@ -298,7 +299,7 @@ fn a_refused_deposit_leaves_no_trace() {
 
 #[test]
 fn a_thousand_refused_deposits_grow_nothing() {
-    let (custody, _, icrc, _) = on_ledger(LedgerKind::Dfinity);
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     let refusals = [
         TransferFromError::InsufficientAllowance {
             allowance: Nat::from(0u8),
@@ -314,8 +315,10 @@ fn a_thousand_refused_deposits_grow_nothing() {
             message: "x".repeat(5_000),
         },
     ];
-    icrc.reply_transfer_from(refusal(refusals[0].clone()));
+    // The first BadFee stores the fee it names; the refusals after it store nothing more.
+    icrc.reply_transfer_from(refusal(refusals[2].clone()));
     assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_err());
+    assert_eq!(token_row(token).fee, 3);
     let before = (dump(), log_len(), waiting_pages());
     for round in 0..1_000 {
         let error = refusals[round % refusals.len()].clone();
@@ -511,6 +514,87 @@ fn fix_deposit_resend_after_fee_change_is_never_charged_twice() {
         icrc.reply_transfer_from(executed_at(1));
         assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
         assert_eq!(deposit_args_sent(&icrc)[0].fee, None);
+    });
+}
+
+/// A deposit refused with BadFee.
+fn bad_fee(expected_fee: Nat) -> LedgerOutcome<Nat, TransferFromError> {
+    refusal(TransferFromError::BadFee { expected_fee })
+}
+
+/// A deposit on a DFINITY ledger refused with BadFee stores the fee the ledger names, with no
+/// fee read, so the payer's next deposit names it and lands. A waiting deposit keeps naming
+/// its first fee.
+#[test]
+fn fix_deposit_bad_fee_stores_the_ledgers_fee() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(lost());
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    assert_eq!(only_record().fee, Some(10));
+    // The ledger's fee is now 20: the next deposit, naming 10, is refused and moves nothing.
+    icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
+    let start = log_len();
+    let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+    let refused = DepositError::DepositFailed(TransferFromError::BadFee {
+        expected_fee: Nat::from(20u8),
+    });
+    assert_eq!(reply, Err(refused));
+    let stored = EventKind::TokenFeeUpdated {
+        token,
+        old_fee: 10,
+        new_fee: 20,
+        by: TokenFeeBy::Dex,
+    };
+    assert_eq!(events_since(start), [stored]);
+    assert_eq!(token_row(token).fee, 20);
+    assert_eq!(balance(alice(), token), 0);
+    icrc.reply_transfer_from(executed_at(7));
+    assert!(run(custody.deposit(deposit_args(ledger(1), 500))).is_ok());
+    assert_eq!(balance(alice(), token), 500);
+    // The waiting deposit's resend is its first call again, fee 10, and gets Duplicate.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(4u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 800);
+    let sent = deposit_args_sent(&icrc);
+    let fees: Vec<Option<Nat>> = sent.iter().map(|arg| arg.fee.clone()).collect();
+    let fee = |fee: u8| Some(Nat::from(fee));
+    assert_eq!(fees, [fee(10), fee(10), fee(20), fee(10)]);
+    assert_eq!(sent[3], sent[0]);
+    assert_eq!(icrc.calls().len(), 4, "no fee read");
+    assert_log_reruns();
+}
+
+/// A deposit's BadFee stores nothing on a ledger of another kind, nor for a deposit from the
+/// token's minting account (a mint, whose fee is not the token's). A fee beyond 128 bits makes
+/// no answer the DEX can use, as after a fee read: the deposit counts as lost.
+#[test]
+fn a_deposit_bad_fee_stores_only_a_dfinity_ledgers_transfer_fee() {
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Other);
+    icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
+    run(custody.deposit(deposit_args(ledger(1), 500))).unwrap_err();
+    assert_eq!(token_row(token).fee, 10);
+    fresh(|| {
+        let (custody, env, icrc) = setup();
+        let info = TokenInfo {
+            minting_account: Some(alice()),
+            ..token_info(ledger(1))
+        };
+        let token = approve_info(&env, info);
+        icrc.reply_transfer_from(bad_fee(Nat::from(0u8)));
+        let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+        assert!(matches!(reply, Err(DepositError::DepositFailed(_))));
+        assert_eq!(token_row(token).fee, 10);
+    });
+    fresh(|| {
+        let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        icrc.reply_transfer_from(bad_fee(Nat::from(u128::MAX) + Nat::from(1u8)));
+        let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+        assert!(matches!(reply, Err(DepositError::DepositPending { .. })));
+        assert_eq!(token_row(token).fee, 10);
     });
 }
 

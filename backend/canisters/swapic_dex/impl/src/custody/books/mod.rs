@@ -286,7 +286,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Stores `new_fee` as the token's fee when it differs. Only the token's row changes.
-    fn update_fee(&self, token: TokenId, new_fee: u128) {
+    pub(super) fn update_fee(&self, token: TokenId, new_fee: u128) {
         let row = read_state(|state| state.store.token(token)).filter(|row| row.fee != new_fee);
         if let Some(row) = row {
             let old_fee = row.fee;

@@ -27,7 +27,8 @@ pub struct DepositOk {
 pub enum DepositError {
     /// Nothing moved.
     Rejected(CommonError),
-    /// The ledger refused, with its own error; nothing moved.
+    /// The ledger refused, with its own error; nothing moved. After BadFee the DEX holds the
+    /// fee the ledger named, so a new deposit names it.
     DepositFailed(TransferFromError),
     /// The ledger could not be called (stopped, missing, out of cycles); nothing moved.
     LedgerCallFailed { message: String },
