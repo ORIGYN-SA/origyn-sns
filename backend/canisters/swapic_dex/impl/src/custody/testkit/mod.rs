@@ -16,6 +16,7 @@ use futures::task::LocalSpawnExt;
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_api_canister::deposit::DepositArgs;
 use swapic_dex_api_canister::withdraw::WithdrawArgs;
@@ -401,6 +402,15 @@ impl LedgerClient for FeeHoldLedger {
             Some(reply) => reply.await.unwrap_or_else(|_| lost()),
             None => self.ledger.icrc1_fee(ledger, timeout).await,
         }
+    }
+
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance> {
+        self.ledger.icrc2_allowance(ledger, args, timeout).await
     }
 
     async fn icrc1_balance_of(

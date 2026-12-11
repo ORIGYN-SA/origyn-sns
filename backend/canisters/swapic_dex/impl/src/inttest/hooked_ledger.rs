@@ -8,6 +8,7 @@ use ic_cdk::call::RejectCode;
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 use swapic_dex_core::journal::ErrorText;
 
@@ -90,6 +91,15 @@ impl LedgerClient for HookedLedger {
 
     async fn icrc1_fee(&self, ledger: Principal, timeout: CallTimeout) -> LedgerOutcome<Nat> {
         IcLedger.icrc1_fee(ledger, timeout).await
+    }
+
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance> {
+        IcLedger.icrc2_allowance(ledger, args, timeout).await
     }
 
     async fn icrc1_balance_of(

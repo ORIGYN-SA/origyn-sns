@@ -3,6 +3,7 @@ use ic_cdk::call::Call;
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
+use icrc_ledger_types::icrc2::allowance::{Allowance, AllowanceArgs};
 use icrc_ledger_types::icrc2::transfer_from::{TransferFromArgs, TransferFromError};
 
 use ic_cdk_management_canister::CanisterInfoArgs;
@@ -59,6 +60,18 @@ impl LedgerClient for IcLedger {
 
     async fn icrc1_fee(&self, ledger: Principal, timeout: CallTimeout) -> LedgerOutcome<Nat> {
         match send(Call::bounded_wait(ledger, "icrc1_fee"), timeout).await {
+            Ok(reply) => value_outcome(&reply),
+            Err(outcome) => outcome,
+        }
+    }
+
+    async fn icrc2_allowance(
+        &self,
+        ledger: Principal,
+        args: AllowanceArgs,
+        timeout: CallTimeout,
+    ) -> LedgerOutcome<Allowance> {
+        match send(with_arg(ledger, "icrc2_allowance", args), timeout).await {
             Ok(reply) => value_outcome(&reply),
             Err(outcome) => outcome,
         }

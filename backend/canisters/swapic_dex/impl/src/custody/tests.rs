@@ -50,6 +50,7 @@ fn finding_14_ledger_client_uses_bounded_wait() {
             LedgerCall::Transfer { timeout, .. }
             | LedgerCall::TransferFrom { timeout, .. }
             | LedgerCall::Fee { timeout, .. }
+            | LedgerCall::Allowance { timeout, .. }
             | LedgerCall::BalanceOf { timeout, .. }
             | LedgerCall::Metadata { timeout, .. }
             | LedgerCall::SupportedStandards { timeout, .. }
