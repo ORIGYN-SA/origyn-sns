@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use candid::{Int, Nat};
 use swapic_dex_api_canister::get_ticks::GetTicksArgs;
-use swapic_dex_api_canister::{PoolView, PositionView, TickView};
+use swapic_dex_api_canister::{LiquidityFailure, PoolView, PositionView, TickView};
 
 use crate::swapic_dex_suite::setup::custody::{with_custody, CustodyEnv};
 use crate::swapic_dex_suite::setup::trading::{
@@ -142,9 +142,22 @@ fn a_client_reads_ticks_liquidity_and_fee_growth_inside_from_the_views() {
         // getFeeGrowthInside: a collect records the fee growth inside of the moment, and the
         // client's number from the views is the same.
         let mut earned = 0;
-        for id in ids {
+        // A position the swaps never reached owes nothing, so its collect is refused, and the
+        // fee growth inside it recorded at opening is still the current one. Every other
+        // collect pays what the position's view showed.
+        let mut paid = Vec::new();
+        for &id in &ids {
+            let view = c.position(id).expect("the position is open");
+            let owed = (raw(&view.tokens_owed0), raw(&view.tokens_owed1));
             let reply = c.collect_fees(provider().owner, &collect_args(id, to_dex(provider())));
-            assert!(reply.is_ok(), "{reply:?}");
+            if owed == (0, 0) {
+                let nothing = LiquidityFailure::NothingToCollect { position_id: id };
+                assert_eq!(reply, Err(nothing));
+            } else {
+                let collected = reply.as_ref().map(|ok| (raw(&ok.fees0), raw(&ok.fees1)));
+                assert_eq!(collected, Ok(owed), "position {id}");
+            }
+            paid.push((owed, reply));
             let position = c.position(id).expect("the position is open");
             let inside = fee_growth_inside(
                 &c.pool_view(&pool),
@@ -162,5 +175,21 @@ fn a_client_reads_ticks_liquidity_and_fee_growth_inside_from_the_views() {
             }
         }
         assert!(earned > 0, "no position earned fees in both tokens");
+
+        // The loop's rule could pass with the view and the collect wrong in the same way, so
+        // two positions are pinned: (120, 600), never in range, owes nothing and is refused;
+        // the full range position, always in range, is paid fees in both tokens.
+        let (owed, reply) = &paid[4];
+        assert_eq!(*owed, (0, 0));
+        assert_eq!(
+            *reply,
+            Err(LiquidityFailure::NothingToCollect {
+                position_id: ids[4]
+            })
+        );
+        let (owed, reply) = &paid[0];
+        assert!(owed.0 > 0 && owed.1 > 0, "{owed:?}");
+        let collected = reply.as_ref().map(|ok| (raw(&ok.fees0), raw(&ok.fees1)));
+        assert_eq!(collected, Ok(*owed));
     });
 }

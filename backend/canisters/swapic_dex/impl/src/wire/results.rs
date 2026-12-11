@@ -247,6 +247,9 @@ fn named_liquidity_failure<S: Store>(
             liquidity: nat_from_u128(liquidity?),
             owned: nat_from_u128(*owned),
         },
+        LiquidityFailure::NothingToCollect(position) => Wire::NothingToCollect {
+            position_id: position.0,
+        },
         LiquidityFailure::ReserveShortfall(pool) => Wire::NotEnoughLiquidity {
             pool: names.reserve_shortfall(*pool)?,
         },

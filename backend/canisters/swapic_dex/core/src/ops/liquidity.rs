@@ -136,6 +136,10 @@ pub enum LiquidityFailure {
     LiquidityAboveOwned {
         owned: u128,
     },
+    /// A fee collection with nothing owed, once the position's fees are brought up to date.
+    /// Uniswap's collect then does nothing; the DEX refuses it, so a call that moves nothing
+    /// adds no event to the log.
+    NothingToCollect(PositionId),
     ReserveShortfall(PoolId),
     /// An amount past `u128`.
     AmountTooLarge,
@@ -553,6 +557,7 @@ pub fn remove_liquidity<S: Store>(
 }
 
 /// Pays every unclaimed fee of a position to the destination, as `remove_liquidity` pays.
+/// Refuses with `NothingToCollect` when no fee is owed once the fees are brought up to date.
 pub fn collect_fees<S: Store>(
     ov: &mut Overlay<'_, S>,
     args: &CollectFeesArgs,
@@ -561,6 +566,9 @@ pub fn collect_fees<S: Store>(
     let (held, state) = delivery_checks(ov, args.caller, args.position, args.to)?;
     pool::modify_liquidity(ov, args.position, 0)?;
     let (fees0, fees1) = pool::take_owed(ov, args.position)?;
+    if fees0 == 0 && fees1 == 0 {
+        return Err(LiquidityFailure::NothingToCollect(args.position));
+    }
     let plans = plan(ov, &state, args.to, held.owner, [fees0, fees1])?;
     let purpose = Purpose::CollectFees;
     let deliveries = deliver(ov, &state, plans, held.owner, purpose, commit)?;

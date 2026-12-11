@@ -79,6 +79,10 @@ with_common_errors! {
             liquidity: Nat,
             owned: Nat,
         },
+        /// collect_fees: the position owes no fee, so the call moves nothing and is refused.
+        NothingToCollect {
+            position_id: u64,
+        },
         /// The reserve check, which should never fire.
         NotEnoughLiquidity {
             pool: PoolKey,

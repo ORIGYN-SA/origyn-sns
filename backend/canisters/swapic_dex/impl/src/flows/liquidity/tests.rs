@@ -885,6 +885,7 @@ fn fix_reply_balance_after_is_the_committed_balance_of_a_removal() {
 #[test]
 fn a_removal_or_collection_whose_commit_fails_moves_nothing() {
     let market = market();
+    earn_fees(&market);
     market.env.set_caller(bob().owner);
     let start = log_len();
     fail_commits(0, 2);
@@ -919,12 +920,18 @@ fn a_withdrawal_needs_room_in_flight_and_a_credit_does_not() {
     assert!(run(remove_liquidity(&market.custody, &remove_all(to_dex()))).is_ok());
 }
 
-#[test]
-fn collecting_pays_the_fees_the_position_earned() {
-    let market = market();
+/// Alice swaps 100_000 of token 1 through the pool of bob's position 0, which then owes fees.
+fn earn_fees(market: &Market) {
+    market.env.set_caller(alice().owner);
     fund(&market.env, alice(), market.tokens[0], 100_000);
     let swap = exact_input(&[1, 2], 100_000, 0, dex_balance(), to_dex());
     run(crate::flows::swap(&market.custody, &swap)).unwrap();
+}
+
+#[test]
+fn collecting_pays_the_fees_the_position_earned() {
+    let market = market();
+    earn_fees(&market);
     market.env.set_caller(bob().owner);
     market.icrc.reply_transfer(executed_at(3));
     let collect = CollectFeesArgs {
@@ -948,8 +955,40 @@ fn collecting_pays_the_fees_the_position_earned() {
             event_id: start,
         }
     );
-    let again = run(collect_fees(&market.custody, &collect)).unwrap();
-    assert_eq!((again.fees0, again.deliveries), (nat(0), Vec::new()));
+    let refused = Err(LiquidityFailure::NothingToCollect { position_id: 0 });
+    assert_eq!(run(collect_fees(&market.custody, &collect)), refused);
+    assert_books();
+}
+
+/// A collection with nothing owed is refused before the commit: it adds no event to the log
+/// and calls no ledger, whether the position never earned a fee or its fees were just
+/// collected, to the wallet or the DEX balance. Only collect_fees refuses: a removal with no
+/// fee owed still pays the principal.
+#[test]
+fn fix_collect_fees_with_nothing_owed_is_refused() {
+    let market = market();
+    market.env.set_caller(bob().owner);
+    let refused = Err(LiquidityFailure::NothingToCollect { position_id: 0 });
+    let collect = |to| CollectFeesArgs { position_id: 0, to };
+    let (start, calls) = (log_len(), market.icrc.calls().len());
+    for to in [to_wallet(), to_dex()] {
+        assert_eq!(run(collect_fees(&market.custody, &collect(to))), refused);
+    }
+    assert_eq!((log_len(), market.icrc.calls().len()), (start, calls));
+
+    earn_fees(&market);
+    market.env.set_caller(bob().owner);
+    let ok = run(collect_fees(&market.custody, &collect(to_dex()))).unwrap();
+    assert!(amount(&ok.fees0) > 0);
+    let collected = log_len();
+    for to in [to_wallet(), to_dex()] {
+        assert_eq!(run(collect_fees(&market.custody, &collect(to))), refused);
+    }
+    assert_eq!(log_len(), collected);
+
+    let removed = run(remove_liquidity(&market.custody, &remove_all(to_dex()))).unwrap();
+    assert_eq!((removed.fees0, removed.fees1), (nat(0), nat(0)));
+    assert!(amount(&removed.amount0) > 0 && amount(&removed.amount1) > 0);
     assert_books();
 }
 

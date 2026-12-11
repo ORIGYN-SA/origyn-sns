@@ -637,6 +637,8 @@ type LiquidityFailure = variant {
   PoolNotInitialized : record { pool : PoolKey };
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   TokenBusy : record { token : principal };
+  // collect_fees: the position owes no fee, so the call moves nothing and is refused.
+  NothingToCollect : record { position_id : nat64 };
   TickLiquidityOverflow : record { tick : int32 };
   InvalidSubaccount;
   TokenPaused : record { token : principal };

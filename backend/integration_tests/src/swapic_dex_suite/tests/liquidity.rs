@@ -743,8 +743,13 @@ fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
         assert!(c.open_position(owner.owner, &open).is_ok());
         let add = add_args(other, amounts(1_000, 1_000), from_dex(owner));
         assert!(c.add_liquidity(owner.owner, &add).is_ok());
+        // No swap ran, so the position owes nothing: past the pause check, the collect is
+        // refused as every collect with nothing owed is.
         let collect = collect_args(other, to_dex(owner));
-        assert!(c.collect_fees(owner.owner, &collect).is_ok());
+        assert_eq!(
+            c.collect_fees(owner.owner, &collect),
+            Err(LiquidityFailure::NothingToCollect { position_id: other })
+        );
         let remove = remove_args(other, None, to_dex(owner));
         assert!(c.remove_liquidity(owner.owner, &remove).is_ok());
 
@@ -854,8 +859,15 @@ fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sn
             assert!(opened.is_ok(), "{opened:?}");
             let added = c.add_liquidity(owner.owner, &add(from_dex(owner)));
             assert!(added.is_ok(), "{added:?}");
-            let collected = c.collect_fees(owner.owner, &collect);
-            assert!(collected.is_ok(), "{collected:?}");
+            // Past the pause check, the collect is refused for owing nothing, as measured: the
+            // swap of 1_000 leaves the position no fee after rounding. The view agrees.
+            let position = c.position(held).expect("the position is open");
+            let owed = (raw(&position.tokens_owed0), raw(&position.tokens_owed1));
+            assert_eq!(owed, (0, 0));
+            assert_eq!(
+                c.collect_fees(owner.owner, &collect),
+                Err(LiquidityFailure::NothingToCollect { position_id: held })
+            );
             let removed = c.remove_liquidity(owner.owner, &remove);
             assert!(removed.is_ok(), "{removed:?}");
         }
