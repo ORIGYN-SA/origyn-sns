@@ -754,11 +754,10 @@ fn a_swap_deposit_the_dex_cannot_save_is_a_logged_internal_error() {
     fail_commits(0, 1);
     let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
     let (reply, lines) = error_lines(|| run(swap(&market.custody, &args)));
-    let internal = matches!(
-        reply,
-        Err(SwapError::Rejected(SwapFailure::InternalError { .. }))
-    );
-    assert!(internal, "{reply:?}");
+    let internal = SwapFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    assert_eq!(reply, Err(SwapError::Rejected(internal)));
     let [line] = &lines[..] else {
         panic!("one error line: {lines:?}");
     };

@@ -490,11 +490,11 @@ fn fix_withdraw_commit_failure_is_an_internal_error() {
     fail_commits(0, 1);
     let (error, lines) =
         error_lines(|| run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err());
-    let internal = matches!(
-        error,
-        WithdrawError::Rejected(CommonError::InternalError { .. })
-    );
-    assert!(internal, "{error:?}");
+    // The reply carries the stable text only; the log line holds the details.
+    let internal = WithdrawError::Rejected(CommonError::InternalError {
+        message: "internal error".to_string(),
+    });
+    assert_eq!(error, internal);
     let detail = "the withdrawal could not be saved, nothing moved: Commit(LogFull)";
     assert_eq!(lines, [format!("internal error: {detail}")]);
     assert!(icrc.calls().is_empty());

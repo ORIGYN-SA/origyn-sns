@@ -256,13 +256,10 @@ fn internal_after_one_landed(
     fail_commits(0, 1);
     let start = log_len();
     let (reply, lines) = error_lines(add);
-    let internal = matches!(
-        reply,
-        Err(AddLiquidityError::Rejected(
-            LiquidityFailure::InternalError { .. }
-        ))
-    );
-    assert!(internal, "{reply:?}");
+    let internal = LiquidityFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    assert_eq!(reply, Err(AddLiquidityError::Rejected(internal)));
     // The landed deposit went back before the reply, and the log line says where it went.
     let [line] = &lines[..] else {
         panic!("one error line: {lines:?}");

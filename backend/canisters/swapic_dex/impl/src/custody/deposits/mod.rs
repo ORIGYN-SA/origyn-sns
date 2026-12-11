@@ -146,8 +146,8 @@ pub enum DepositOutcome {
     CallFailed { message: String },
     /// A failure of the DEX itself, never the ledger's: the token has no row, every attempt
     /// number is used, or a lost answer could not be saved (the settle timer then finds its
-    /// call in the waiting list later, so its tokens may still land). The reply is a logged
-    /// `InternalError` with `message`.
+    /// call in the waiting list later, so its tokens may still land). The reply is an
+    /// `InternalError`, and `message` goes to the canister log.
     Internal { message: String },
     /// The answer was lost, or came after the settle timer took the call over: the journal
     /// record settles it, or has settled it already.

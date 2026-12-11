@@ -504,7 +504,7 @@ where
 /// The reply of an add whose deposit `failed`, once the landed ones were given back: the add
 /// never ran. A deposit the settle timer took over is pending too, and every reply names the
 /// records of the answers that were lost. A failure of the DEX itself replies a logged
-/// `InternalError`, whose message names where the landed deposits went.
+/// `InternalError`, whose log line names where the landed deposits went.
 fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> AddLiquidityError {
     let lost: Vec<u64> = match &failed {
         Unpaid::Pending { transfers, .. } => transfers.iter().map(|id| id.0).collect(),
