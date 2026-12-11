@@ -92,6 +92,8 @@ pub fn limit_ranges(limits: &Limits) -> [(LimitRange, u32); 11] {
         // deposits, sends that deposit once more after TooOld or CreatedInFuture, withdraws,
         // sends the rebuilt withdrawal once more after TooOld or CreatedInFuture, and reads
         // the fee after BadFee. So 5 times this maximum, 250 s, stays well inside the window.
+        // The maximum was 120 s before, but no swapic_dex was ever installed with it, so no
+        // stored config can hold a value above 50 and none needs a migration.
         (
             range("ledger_call_timeout_seconds", 10, 50),
             limits.ledger_call_timeout_seconds,
