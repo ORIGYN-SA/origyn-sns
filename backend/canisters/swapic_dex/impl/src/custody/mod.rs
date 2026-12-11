@@ -198,11 +198,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// open transfer counts follow the journal, and a commit that writes a new record makes
     /// sure the settle timer runs.
     pub fn commit(&self, kind: EventKind, changes: Changes) -> Result<EventId, CommitError> {
-        let (opened, closed) = read_state(|state| record_moves(&state.store, &changes));
+        let moves = read_state(|state| record_moves(&state.store, &changes));
         let id = fail_point().map_or_else(|| state::commit(&self.env, kind, changes), Err)?;
-        opened.iter().copied().for_each(heap::opened);
-        closed.iter().copied().for_each(heap::closed);
-        if !opened.is_empty() {
+        moves.opened.iter().copied().for_each(heap::opened);
+        moves.closed.iter().copied().for_each(heap::closed);
+        if moves.new_record {
             self.ensure_timer();
         }
         Ok(id)
@@ -269,18 +269,20 @@ fn check_room(openings: &[Opening], limits: &Limits) -> Result<(), CommonError> 
     }
 }
 
-/// The most open deposits one payer may have in one token: waiting calls and deposit records,
-/// Stuck ones included. An honest payer opens one deposit for each call it has in flight, so
-/// `max_in_flight_per_caller` of them cover every call it may make at once; only a deposit
-/// whose answer was lost stays open after its call, until the settle timer or an SNS upgrade
-/// closes it. One principal can then hold at most this many Stuck deposits of a token.
+/// The most open deposits one payer may have in one token: waiting calls, reservations and
+/// deposit records that are not Stuck. An honest payer opens one deposit for each call it has
+/// in flight, so `max_in_flight_per_caller` of them cover every call it may make at once; only
+/// a deposit whose answer was lost stays open after its call, until the settle timer settles
+/// it or marks it Stuck.
 fn open_deposits_cap(limits: &Limits) -> u32 {
     limits.max_in_flight_per_caller
 }
 
 /// Refuses `TooManyInFlight` when `payer`, the caller whose wallet pays the deposits of
 /// `openings`, would have more open deposits of a token than `open_deposits_cap`. Reads one
-/// count per token, never the waiting list.
+/// count per token, never the waiting list. Stuck records are left out by the owner's
+/// decision (2026-12-11), so no user is blocked by stuck deposits; they still count in their
+/// token's room (`check_room`), as open transfers.
 fn check_open_deposits(
     payer: Principal,
     openings: &[Opening],
@@ -377,19 +379,32 @@ pub fn used_room_for_exits(token: TokenId) -> u32 {
     heap::used_room_for_exits(token)
 }
 
-/// What the records `changes` writes new count against, and what those it deletes counted
-/// against.
-fn record_moves(store: &impl Store, changes: &Changes) -> (Vec<Counted>, Vec<Counted>) {
-    let mut opened = Vec::new();
-    let mut closed = Vec::new();
+/// How one commit's records move the open counts.
+#[derive(Debug, Default)]
+struct RecordMoves {
+    /// What the records it writes count against, where that changes.
+    opened: Vec<Counted>,
+    /// What the records it deletes or changes counted against before, where that changes.
+    closed: Vec<Counted>,
+    /// Whether it writes a record that was not there.
+    new_record: bool,
+}
+
+/// How the records `changes` writes move the open counts. A record counts against its token
+/// while it exists; a deposit record counts against its payer too until it is Stuck
+/// (`Counted::record`), so one that goes Stuck closes its old count and opens its new one.
+fn record_moves(store: &impl Store, changes: &Changes) -> RecordMoves {
+    let mut moves = RecordMoves::default();
     for (id, row) in &changes.transfers {
-        match (store.transfer(*id), row) {
-            (None, Some(record)) => opened.extend([Counted::record(record)]),
-            (Some(record), None) => closed.extend([Counted::record(&record)]),
-            _ => {}
+        let before = store.transfer(*id).map(|record| Counted::record(&record));
+        let after = row.as_ref().map(Counted::record);
+        moves.new_record |= before.is_none() && after.is_some();
+        if before != after {
+            moves.closed.extend(before);
+            moves.opened.extend(after);
         }
     }
-    (opened, closed)
+    moves
 }
 
 /// The approved token of `ledger`, refused while it is paused.

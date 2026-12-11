@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::TransferError;
-use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose};
+use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose, TransferRecord};
 use swapic_dex_core::store::Overlay;
 use swapic_dex_core::types::TransferId;
 
@@ -307,11 +307,36 @@ fn commits_follow_the_open_records_and_start_the_timer() {
     };
     assert!(env.timer_times().is_empty());
     custody.commit(kind(), opening).unwrap();
-    assert_eq!(heap::open_count(token), 1);
+    let counts = || {
+        (
+            heap::open_count(token),
+            heap::open_deposits(alice().owner, token),
+        )
+    };
+    assert_eq!(counts(), (1, 1));
     assert_eq!(env.timer_times().len(), 1);
     // A commit that writes no record changes no count and schedules nothing more.
     custody.commit(kind(), Changes::default()).unwrap();
     custody.ensure_timer();
+    assert_eq!(env.timer_times().len(), 1);
+    // A deposit that goes Stuck leaves its payer's count and keeps its token's, and a commit
+    // that changes a record schedules nothing.
+    let rewrite = |record: TransferRecord| {
+        read_state(|state| {
+            let mut overlay = Overlay::new(&state.store);
+            overlay.set_transfer(TransferId(0), Some(record));
+            overlay.into_changes()
+        })
+    };
+    let open = call.record(TransferId(0), EventId(0));
+    custody
+        .commit(kind(), rewrite(open.after_stuck(None, START)))
+        .unwrap();
+    assert_eq!(counts(), (1, 0));
+    custody
+        .commit(kind(), rewrite(open.after_stuck(None, START + 1)))
+        .unwrap();
+    assert_eq!(counts(), (1, 0));
     assert_eq!(env.timer_times().len(), 1);
     let delete = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);

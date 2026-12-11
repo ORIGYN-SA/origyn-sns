@@ -260,9 +260,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 }
 
-/// Every count custody derives from stable memory: the open transfers of each token and the
-/// open deposits of each payer (every journal record, Stuck ones included, and every waiting
-/// deposit call that decodes), and the waiting entries whose bytes do not decode. Those stay
+/// Every count custody derives from stable memory: the open transfers of each token (every
+/// journal record, Stuck ones included, and every waiting deposit call that decodes), the
+/// open deposits of each payer (the same, less Stuck records: `Counted::record`), and the
+/// waiting entries whose bytes do not decode. Those stay
 /// in place: such an entry may be a deposit the ledger executed, which an upgrade with code
 /// that reads it can still settle. It names no token and no payer, so it counts nowhere else.
 pub(super) fn counts() -> Counts {

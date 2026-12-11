@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use candid::Principal;
-use swapic_dex_core::journal::{DepositCall, TransferKind, TransferRecord};
+use swapic_dex_core::journal::{DepositCall, TransferKind, TransferRecord, TransferState};
 use swapic_dex_core::types::{TokenId, TransferId};
 
 use super::lost_after;
@@ -20,7 +20,8 @@ use crate::ledger::CallTimeout;
 #[derive(Default)]
 struct Heap {
     open: BTreeMap<TokenId, u32>,
-    /// The open deposits of each payer and token: deposit records and waiting deposit calls.
+    /// The open deposits of each payer and token: deposit records that are not Stuck and
+    /// waiting deposit calls.
     deposits: BTreeMap<(Principal, TokenId), u32>,
     /// Room running calls hold for transfers they open only after an await. Kept apart from
     /// the open counts, which a recount from stable memory replaces.
@@ -203,12 +204,12 @@ pub fn taken(attempt: u64) -> Option<Taken> {
     HEAP.with_borrow(|heap| heap.taken.get(&attempt).cloned())
 }
 
-/// What one open transfer counts against: the room of its token and, for a deposit, the open
-/// deposits of its payer in that token.
+/// What one open transfer counts against: the room of its token and, for a deposit that is
+/// not Stuck, the open deposits of its payer in that token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Counted {
     pub token: TokenId,
-    /// The principal whose wallet pays, for a deposit.
+    /// The principal whose wallet pays, for a deposit that is not Stuck.
     pub payer: Option<Principal>,
 }
 
@@ -224,11 +225,17 @@ impl Counted {
         Self { token, payer: None }
     }
 
-    /// A journal record: a deposit counts against its payer too.
+    /// A journal record: a deposit counts against its payer too, until it is Stuck. By the
+    /// owner's decision (2026-12-11) no payer is blocked by its own Stuck deposits; they
+    /// still count in their token's room.
     pub fn record(record: &TransferRecord) -> Self {
-        match record.kind {
-            TransferKind::Deposit { from } => Self::deposit(record.token, from.owner),
-            TransferKind::Withdrawal { .. } => Self::withdrawal(record.token),
+        let payer = match (&record.kind, &record.state) {
+            (_, TransferState::Stuck { .. }) | (TransferKind::Withdrawal { .. }, _) => None,
+            (TransferKind::Deposit { from }, _) => Some(from.owner),
+        };
+        Self {
+            token: record.token,
+            payer,
         }
     }
 

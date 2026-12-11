@@ -60,8 +60,9 @@ fn recorded(name: &str, measured: u128, recorded: u128) {
 
 /// On a ledger of another kind a lost deposit answer is Stuck at once, and it holds a place in
 /// its token's room until an SNS upgrade. With a room of 8 and at most 4 open deposits a payer:
-/// a payer with no allowance opens nothing, a stopped ledger opens nothing, one payer holds at
-/// most 4 Stuck deposits and all payers together 6, and withdrawals of the token still start.
+/// a payer with no allowance opens nothing, a stopped ledger opens nothing, Stuck deposits fill
+/// at most 6 places, and withdrawals of the token still start. Stuck records leave their
+/// payer's open deposits (the owner's decision of 2026-12-11), so one payer makes all 6.
 #[test]
 fn fix_stuck_deposits_leave_room_for_withdrawals() {
     let limits = Limits {
@@ -97,31 +98,24 @@ fn fix_stuck_deposits_leave_room_for_withdrawals() {
         assert_eq!(fake.received_through(Method::TransferFrom).len(), sent);
         assert_eq!(open_of(c, token), 0);
 
-        // Lost answers: bob holds 4 Stuck deposits, and his next deposit is refused.
-        ready_for(c, token, bob(), 4);
-        let mut stuck: Vec<u64> = (0..4)
+        // Lost answers: bob's Stuck deposits never count against his cap of 4, so his 6 fill
+        // the 6 places of 8 that deposits may use. Then his next deposit and another payer's
+        // are refused.
+        ready_for(c, token, bob(), 6);
+        let stuck: Vec<u64> = (0..6)
             .map(|_| c.lost_deposit(bob(), token, AMOUNT))
             .collect();
-        assert_eq!(
-            c.deposit(bob(), token, AMOUNT),
-            Err(DepositError::Rejected(CommonError::TooManyInFlight))
-        );
-        // Another payer's 2 fill the 6 places of 8 that deposits may use.
-        let second = payer(5);
-        ready_for(c, token, second, 2);
-        stuck.extend((0..2).map(|_| c.lost_deposit(second, token, AMOUNT)));
         for id in &stuck {
             assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");
         }
         assert_eq!(open_of(c, token), 6);
-        let third = payer(6);
-        ready_for(c, token, third, 1);
-        assert_eq!(
-            c.deposit(third, token, AMOUNT),
-            Err(DepositError::Rejected(CommonError::TokenBusy {
-                token: token.ledger
-            }))
-        );
+        let busy = Err(DepositError::Rejected(CommonError::TokenBusy {
+            token: token.ledger,
+        }));
+        assert_eq!(c.deposit(bob(), token, AMOUNT), busy);
+        let other = payer(5);
+        ready_for(c, token, other, 1);
+        assert_eq!(c.deposit(other, token, AMOUNT), busy);
 
         // The quarter kept for exits: alice's withdrawals of the token still complete.
         for _ in 0..2 {

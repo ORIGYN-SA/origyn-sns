@@ -1617,8 +1617,9 @@ fn stuck_deposit(custody: &TestCustody, env: &TestEnv, icrc: &TestLedger, payer:
 /// On a ledger of another kind a lost deposit answer makes a Stuck record at once, and it holds
 /// a place in its token's room until an SNS upgrade. A payer who allowed the DEX too little
 /// opens nothing: the allowance read refuses the deposit before anything is saved. Lost
-/// answers fill at most the entry part of the room, 6 of 8 here, each payer at most its cap of
-/// 4, and withdrawals of the token still start up to the whole room.
+/// answers fill at most the entry part of the room, 6 of 8 here, and withdrawals of the token
+/// still start up to the whole room. Stuck records leave their payer's open deposits (the
+/// owner's decision of 2026-12-11), so one payer, capped at 4, holds all 6.
 #[test]
 fn fix_unfunded_deposits_cannot_fill_a_token_cap() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
@@ -1643,25 +1644,18 @@ fn fix_unfunded_deposits_cannot_fill_a_token_cap() {
     assert_eq!((dump(), log_len()), before, "nothing saved");
     assert!(deposit_args_sent(&icrc).is_empty(), "no deposit sent");
     assert_eq!(used_room(token), 0);
-    // A payer whose answers are lost holds at most 4 Stuck deposits of the token.
-    for _ in 0..4 {
+    // Stuck deposits never count against their payer's cap of 4: one payer makes all 6
+    // that fit, as a quarter of the room is kept for exits.
+    for _ in 0..6 {
         stuck_deposit(&custody, &env, &icrc, user(1));
     }
-    assert_eq!(
-        deposit(),
-        Err(DepositError::Rejected(CommonError::TooManyInFlight))
-    );
-    // All payers together hold at most 6: a quarter of the room is kept for exits.
-    for _ in 0..2 {
-        stuck_deposit(&custody, &env, &icrc, user(2));
-    }
+    assert_eq!(heap::open_deposits(user(1), token), 0);
+    let busy = Err(DepositError::Rejected(CommonError::TokenBusy {
+        token: ledger(1),
+    }));
+    assert_eq!(deposit(), busy);
     env.set_caller(user(3));
-    assert_eq!(
-        deposit(),
-        Err(DepositError::Rejected(CommonError::TokenBusy {
-            token: ledger(1)
-        }))
-    );
+    assert_eq!(deposit(), busy);
     let records = records();
     assert_eq!(records.len(), 6);
     assert!(records
@@ -1776,10 +1770,11 @@ fn a_deposit_holds_its_room_while_its_allowance_is_read() {
     assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
 }
 
-/// A payer has at most `max_in_flight_per_caller` open deposits of one token, lost answers and
-/// Stuck records included, even with no call in flight. Its deposits of other tokens, other
-/// payers' deposits and its withdrawals still start. An upgrade counts them again, and once
-/// the settle timer settles them the payer deposits again.
+/// A payer has at most `max_in_flight_per_caller` open deposits of one token, lost answers
+/// included, even with no call in flight (Stuck records are not: see
+/// `fix_stuck_deposits_never_block_their_payer`). Its deposits of other tokens, other payers'
+/// deposits and its withdrawals still start. An upgrade counts them again, and once the settle
+/// timer settles them the payer deposits again.
 #[test]
 fn a_payer_has_at_most_its_cap_of_open_deposits_of_a_token() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
@@ -1821,6 +1816,85 @@ fn a_payer_has_at_most_its_cap_of_open_deposits_of_a_token() {
     assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
     // Her withdrawal of 100 took its fee, 10, too.
     assert_eq!(balance(alice(), token), 1_000 - 110 + 3 * 300);
+}
+
+/// Stuck records leave their payer's open deposits, by the owner's decision (2026-12-11): a
+/// payer with `max_in_flight_per_caller` Stuck deposits of a token still deposits it, and those
+/// records still hold their places in the token's room. The counts stay right as a waiting
+/// deposit becomes a Stuck record, at once on a ledger of another kind and through an Unknown
+/// record on a DFINITY ledger, and across an upgrade.
+#[test]
+fn fix_stuck_deposits_never_block_their_payer() {
+    for kind in [LedgerKind::Other, LedgerKind::Dfinity] {
+        fresh(move || {
+            let (custody, env, icrc, token) = on_ledger(kind);
+            set_limits(&env, |limits| {
+                limits.max_in_flight_per_caller = 2;
+                limits.max_open_transfers_per_token = 4;
+            });
+            let other = kind == LedgerKind::Other;
+            let counts = || (used_room(token), heap::open_deposits(alice().owner, token));
+            for n in [1u32, 2] {
+                if other {
+                    icrc.reply_allowance(allowed());
+                }
+                let answer = icrc.hold_transfer_from();
+                let mut call = start_deposit(&custody, 300);
+                assert!(call.poll().is_none(), "the deposit waits");
+                // A waiting deposit and an Unknown record count against the payer.
+                let unknown = if other { 0 } else { n - 1 };
+                assert_eq!(counts(), (n, unknown + 1));
+                answer.send(lost()).unwrap();
+                let reply = call.poll().unwrap();
+                assert!(
+                    matches!(reply, Err(DepositError::DepositPending { .. })),
+                    "{reply:?}"
+                );
+                assert_eq!(counts(), (n, unknown + u32::from(!other)));
+            }
+            if !other {
+                assert_eq!(
+                    run(custody.deposit(deposit_args(ledger(1), 300))),
+                    Err(DepositError::Rejected(CommonError::TooManyInFlight))
+                );
+                // A day later the resends' answers are lost too: the records go Stuck.
+                for _ in 0..2 {
+                    icrc.reply_transfer_from(lost());
+                }
+                env.advance(Duration::from_nanos(DEDUP_WINDOW_NANOS));
+                env.run_due_timers();
+            }
+            let records = records();
+            assert_eq!(records.len(), 2);
+            assert!(records
+                .iter()
+                .all(|record| matches!(record.state, TransferState::Stuck { .. })));
+            assert_eq!(counts(), (2, 0));
+            heap::reset();
+            custody.restore(Vec::new());
+            assert_eq!(counts(), (2, 0), "an upgrade counts the same");
+            // The payer deposits again. With her deposit waiting, the Stuck records fill the
+            // entry part of the room, 3 of 4, so bob's deposit is refused.
+            if other {
+                icrc.reply_allowance(allowed());
+            }
+            let answer = icrc.hold_transfer_from();
+            let mut call = start_deposit(&custody, 300);
+            assert!(call.poll().is_none(), "the deposit waits");
+            assert_eq!(counts(), (3, 1));
+            env.set_caller(bob().owner);
+            assert_eq!(
+                run(custody.deposit(deposit_args(ledger(1), 300))),
+                Err(DepositError::Rejected(CommonError::TokenBusy {
+                    token: ledger(1)
+                }))
+            );
+            answer.send(executed_at(9)).unwrap();
+            assert!(call.poll().unwrap().is_ok());
+            assert_eq!(counts(), (2, 0));
+            assert_eq!(balance(alice(), token), 300);
+        });
+    }
 }
 
 /// Calls that deposit fill only the entry part of the shared in-flight pool, 3 of 4 here, so a
