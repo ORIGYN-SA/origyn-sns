@@ -663,9 +663,11 @@ fn rule_text(error: &ActionError) -> String {
             "the ledger's symbol holds the hidden character {}",
             code_point(*character)
         ),
-        ActionError::SymbolMismatch { expected, found } => {
-            format!("the ledger's symbol is {found:?}, not {expected:?}")
-        }
+        ActionError::SymbolMismatch { expected, found } => format!(
+            "the ledger's symbol is {}, not {}",
+            text::shown_symbol(found),
+            text::shown_symbol(expected)
+        ),
         ActionError::DecimalsMismatch { expected, found } => {
             format!("the ledger has {found} decimals, not {expected}")
         }

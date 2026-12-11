@@ -138,7 +138,7 @@ fn snapshot_approve_token_for_dfinity_ledger_code() {
         approve_token(&approval(LedgerKind::Dfinity), &facts()),
         format!(
             "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 \
-             (0.01 \"ckUSDC\"). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: \
+             (0.01 \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: \
              sv3dd-oaaaa-aaaar-qacoa-cai. Ledger controllers: [r7inp-6aaaa-aaaaa-aaabq-cai]. \
              Module hash: {hash}. Kind: DFINITY ledger code; compare this hash with DFINITY's \
              published ledger releases before voting. After approval anyone can create pools \
@@ -158,7 +158,7 @@ fn snapshot_approve_token_for_a_custom_ledger_without_minter_or_code() {
     assert_eq!(
         approve_token(&approval(LedgerKind::Other), &facts),
         "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
-         \"ckUSDC\"). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: none. Ledger \
+         \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: none. Ledger \
          controllers: []. Module hash: none. Kind: custom ledger. If a reply from this ledger \
          is lost, that transfer stays open until an SNS upgrade settles it. After approval \
          anyone can create pools pairing \"ckUSDC\" with any other approved token."
@@ -174,9 +174,7 @@ fn an_approval_names_ten_icrc_standards_at_most_and_counts_the_rest() {
         ..facts()
     };
     let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
-    let shown =
-        "Standards: ICRC-1, ICRC-2, ICRC-3, ICRC-4, ICRC-5, ICRC-6, ICRC-7, ICRC-8, ICRC-9, \
-                 ICRC-10 and 1 more; 1 other entry not shown. Minting account";
+    let shown = r"Standards: ICRC\-1, ICRC\-2, ICRC\-3, ICRC\-4, ICRC\-5, ICRC\-6, ICRC\-7, ICRC\-8, ICRC\-9, ICRC\-10 and 1 more; 1 other entry not shown. Minting account";
     assert!(text.contains(shown), "{text}");
     // An escaped text is cut between two characters.
     assert_eq!(escaped("ééé", 3), "é");
@@ -200,7 +198,7 @@ fn standards_of_any_other_form_are_only_counted() {
             ]
             .map(str::to_owned)
             .to_vec(),
-            "ICRC-99999; 5 other entries not shown",
+            r"ICRC\-99999; 5 other entries not shown",
         ),
         (Vec::new(), "none"),
     ] {
@@ -414,31 +412,37 @@ fn snapshot_collect_protocol_fees() {
     );
 }
 
+/// The Rust escape shows hidden characters, backslashes and quotes; the markdown escape then
+/// puts a backslash before every ASCII punctuation character, so markdown shows the Rust
+/// escape as written: `\\u\{a\}` renders as `\u{a}`.
 #[test]
 fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
     let all = |text| escaped(text, usize::MAX);
-    assert_eq!(all("X\n2. Pause swaps"), "X\\u{a}2. Pause swaps");
-    assert_eq!(all("ck\u{202E}CDSU"), "ck\\u{202e}CDSU");
+    assert_eq!(all("X\n2. Pause swaps"), r"X\\u\{a\}2\. Pause swaps");
+    assert_eq!(all("ck\u{202E}CDSU"), r"ck\\u\{202e\}CDSU");
     assert_eq!(
         all("\u{FEFF}a\u{2028}b\u{E0041}"),
-        "\\u{feff}a\\u{2028}b\\u{e0041}"
+        r"\\u\{feff\}a\\u\{2028\}b\\u\{e0041\}"
     );
-    assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), "ckBTC\\u{3164}\\u{fe0f}");
-    assert_eq!(all("a\\u{a}b"), "a\\\\u{a}b");
-    assert_eq!(all("say \"hi\""), "say \\\"hi\\\"");
+    assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), r"ckBTC\\u\{3164\}\\u\{fe0f\}");
+    assert_eq!(all(r"a\u{a}b"), r"a\\\\u\{a\}b");
+    assert_eq!(all(r#"say "hi""#), r#"say \\\"hi\\\""#);
     assert_eq!(all("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
+    assert_eq!(all("**x** [y](z) # h"), r"\*\*x\*\* \[y\]\(z\) \# h");
 }
 
 /// Escaping comes first and the cut after it, between two pieces: an escape or a doubled
 /// backslash shows whole or not at all.
 #[test]
 fn an_escaped_text_is_cut_after_escaping_and_never_inside_an_escape() {
-    assert_eq!(escaped("a\n", 5), "a");
-    assert_eq!(escaped("a\n", 6), "a\\u{a}");
-    assert_eq!(escaped("a\\b", 2), "a");
-    assert_eq!(escaped("a\\b", 3), "a\\\\");
-    assert_eq!(escaped("\u{E0041}x", 8), "");
-    assert_eq!(escaped("\u{E0041}x", 10), "\\u{e0041}x");
+    assert_eq!(escaped("a\n", 8), "a");
+    assert_eq!(escaped("a\n", 9), r"a\\u\{a\}");
+    assert_eq!(escaped(r"a\b", 4), "a");
+    assert_eq!(escaped(r"a\b", 5), r"a\\\\");
+    assert_eq!(escaped("\u{E0041}x", 11), "");
+    assert_eq!(escaped("\u{E0041}x", 13), r"\\u\{e0041\}x");
+    assert_eq!(escaped("a*", 2), "a");
+    assert_eq!(escaped("a*", 3), r"a\*");
     // A cut text shows nothing after it, even a piece that would still fit.
     assert_eq!(escaped("\nab", 3), "");
 }
@@ -448,7 +452,7 @@ fn an_escaped_text_is_cut_after_escaping_and_never_inside_an_escape() {
 #[test]
 fn every_text_escapes_what_a_ledger_supplied() {
     let injected = "X\n2. Pause swaps\u{202E}";
-    let shown = "X\\u{a}2. Pause swaps\\u{202e}";
+    let shown = r"X\\u\{a\}2\. Pause swaps\\u\{202e\}";
     let answered = LedgerFacts {
         symbol: injected.to_owned(),
         standards: vec!["ICRC-1".to_owned(), injected.to_owned()],
@@ -478,7 +482,7 @@ fn every_text_escapes_what_a_ledger_supplied() {
     }
     let standards_shown = approve_token(&stated, &answered);
     assert!(
-        standards_shown.contains("Standards: ICRC-1; 1 other entry not shown."),
+        standards_shown.contains(r"Standards: ICRC\-1; 1 other entry not shown."),
         "{standards_shown}"
     );
 }

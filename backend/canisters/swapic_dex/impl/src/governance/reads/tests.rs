@@ -100,10 +100,8 @@ fn a_ledger_without_icrc2_transfer_from_is_refused() {
         facts_with(|test| test.reply_transfer_from(callee_failed)),
         Err(ReadError::NoAnswer {
             method: "icrc2_transfer_from",
-            reason: ErrorText::new(
-                "the canister failed the call (reject code 5): Canister has no update method \
-                 'icrc2_transfer_from'"
-            ),
+            why: NoReply::CalleeFailed { reject_code: 5 },
+            message: ErrorText::new("Canister has no update method 'icrc2_transfer_from'"),
         })
     );
 }
@@ -119,46 +117,47 @@ fn every_call_without_a_reply_of_its_type_refuses_with_its_reason() {
     let decode = LedgerOutcome::DecodeFailed {
         message: ErrorText::new("wrong type"),
     };
-    let no_answer = |method, reason: &str| {
+    let no_answer = |method, why, message: &str| {
         Err(ReadError::NoAnswer {
             method,
-            reason: ErrorText::new(reason),
+            why,
+            message: ErrorText::new(message),
         })
     };
+    let wait_ended = NoReply::WaitEnded { reject_code: 6 };
     assert_eq!(
         facts_with(|test| test.reply_metadata(lost())),
-        no_answer(
-            "icrc1_metadata",
-            "no reply before the wait ended (reject code 6): Call deadline has expired."
-        )
+        no_answer("icrc1_metadata", wait_ended, "Call deadline has expired.")
     );
     assert_eq!(
         facts_with(|test| test.reply_fee(rejected(None))),
         no_answer(
             "icrc1_fee",
-            "the call did not reach the canister (reject code none): Canister is stopped"
+            NoReply::NotReached { reject_code: None },
+            "Canister is stopped"
         )
     );
     assert_eq!(
         facts_with(|test| test.reply_minting_account(rejected(Some(2)))),
         no_answer(
             "icrc1_minting_account",
-            "the call did not reach the canister (reject code 2): Canister is stopped"
+            NoReply::NotReached {
+                reject_code: Some(2)
+            },
+            "Canister is stopped"
         )
     );
     assert_eq!(
         facts_with(|test| test.reply_supported_standards(decode)),
         no_answer(
             "icrc1_supported_standards",
-            "the reply does not decode: wrong type"
+            NoReply::Undecodable,
+            "wrong type"
         )
     );
     assert_eq!(
         facts_with(|test| test.reply_canister_info(lost())),
-        no_answer(
-            "canister_info",
-            "no reply before the wait ended (reject code 6): Call deadline has expired."
-        )
+        no_answer("canister_info", wait_ended, "Call deadline has expired.")
     );
 }
 
@@ -182,9 +181,8 @@ fn a_ledger_that_never_answers_ends_with_the_bounded_wait() {
         read,
         Err(ReadError::NoAnswer {
             method: "canister_info",
-            reason: ErrorText::new(
-                "no reply before the wait ended (reject code 6): the test dropped the held reply"
-            ),
+            why: NoReply::WaitEnded { reject_code: 6 },
+            message: ErrorText::new("the test dropped the held reply"),
         })
     );
 }
@@ -296,9 +294,8 @@ fn a_fee_read_asks_icrc1_fee_with_the_bounded_wait() {
         block_on(reader(&test).fee(ledger(2))),
         Err(ReadError::NoAnswer {
             method: "icrc1_fee",
-            reason: ErrorText::new(
-                "no reply before the wait ended (reject code 6): Call deadline has expired."
-            ),
+            why: NoReply::WaitEnded { reject_code: 6 },
+            message: ErrorText::new("Call deadline has expired."),
         })
     );
     assert_eq!(
@@ -315,13 +312,33 @@ fn a_fee_read_asks_icrc1_fee_with_the_bounded_wait() {
 
 #[test]
 fn every_read_error_reads_as_text() {
+    let no_answer = |why| ReadError::NoAnswer {
+        method: "icrc1_fee",
+        why,
+        message: ErrorText::new("boom"),
+    };
     let cases = [
         (
-            ReadError::NoAnswer {
-                method: "icrc1_fee",
-                reason: ErrorText::new("why"),
-            },
-            "icrc1_fee: why",
+            no_answer(NoReply::WaitEnded { reject_code: 6 }),
+            "icrc1_fee: no reply before the wait ended (reject code 6): boom",
+        ),
+        (
+            no_answer(NoReply::CalleeFailed { reject_code: 5 }),
+            "icrc1_fee: the canister failed the call (reject code 5): boom",
+        ),
+        (
+            no_answer(NoReply::NotReached { reject_code: None }),
+            "icrc1_fee: the call did not reach the canister (reject code none): boom",
+        ),
+        (
+            no_answer(NoReply::NotReached {
+                reject_code: Some(2),
+            }),
+            "icrc1_fee: the call did not reach the canister (reject code 2): boom",
+        ),
+        (
+            no_answer(NoReply::Undecodable),
+            "icrc1_fee: the reply does not decode: boom",
         ),
         (
             ReadError::MissingMetadata { key: SYMBOL_KEY },
@@ -352,32 +369,44 @@ fn a_long_reason_is_cut_short() {
             message: ErrorText::new(&long),
         })
     });
-    let Err(ReadError::NoAnswer { reason, .. }) = facts else {
+    let Err(ReadError::NoAnswer { message, .. }) = facts else {
         panic!("refused expected: {facts:?}");
     };
-    assert!(reason.as_str().len() <= 256, "{}", reason.as_str().len());
+    assert!(message.as_str().len() <= 256, "{}", message.as_str().len());
 }
 
 /// A reject message of 256 control characters grows when it is escaped. It is escaped first
-/// and cut after, so the refusal shows at most 256 bytes of it, and none cut inside an escape.
+/// and cut after, so the refusal shows at most 256 bytes of it, and none cut inside an escape:
+/// each control character takes eight bytes, `\\u\{1\}`.
 #[test]
 fn a_ledger_message_of_control_characters_stays_within_its_cap_after_escaping() {
     let error = ReadError::NoAnswer {
         method: "icrc1_fee",
-        reason: ErrorText::new(&"\u{1}".repeat(256)),
+        why: NoReply::Undecodable,
+        message: ErrorText::new(&"\u{1}".repeat(256)),
     };
     let text = error.text();
-    let shown = text.strip_prefix("icrc1_fee: ").unwrap();
+    let shown = text
+        .strip_prefix("icrc1_fee: the reply does not decode: ")
+        .unwrap();
     assert!(shown.len() <= ErrorText::MAX_BYTES, "{}", shown.len());
-    assert_eq!(shown, "\\u{1}".repeat(51));
+    assert_eq!(shown, r"\\u\{1\}".repeat(32));
 }
 
-/// A ledger's reject message shows escaped in the refusal the SNS shows, so it can add no line.
+/// A ledger's reject message shows escaped in the refusal the SNS shows, so it can add no line
+/// and start no markdown; the DEX's own words before it stay as they are.
 #[test]
 fn a_ledger_message_shows_escaped_in_the_refusal() {
     let error = ReadError::NoAnswer {
         method: "icrc1_fee",
-        reason: ErrorText::new("boom\n2. Pause swaps\u{202E}"),
+        why: NoReply::CalleeFailed { reject_code: 5 },
+        message: ErrorText::new("boom\n2. Pause swaps\u{202E} **x** [y](z) # h"),
     };
-    assert_eq!(error.text(), "icrc1_fee: boom\\u{a}2. Pause swaps\\u{202e}");
+    assert_eq!(
+        error.text(),
+        concat!(
+            "icrc1_fee: the canister failed the call (reject code 5): ",
+            r"boom\\u\{a\}2\. Pause swaps\\u\{202e\} \*\*x\*\* \[y\]\(z\) \# h"
+        )
+    );
 }

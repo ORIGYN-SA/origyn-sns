@@ -1,9 +1,15 @@
 //! The texts voters read before they vote. Amounts show the raw nat first and whole tokens in
 //! brackets after it ("10000 (0.01 "ckUSDC")"), fee tiers show percent and pips, accounts use
-//! the ICRC-1 text form. Every text a ledger or a proposal supplied is shown escaped, so it
-//! can add no line and turn no text around, and then cut short, so a hostile ledger cannot
-//! fill the proposal. A symbol always stands in double quotes and a ledger's standards show
+//! the ICRC-1 text form. A symbol always stands in double quotes and a ledger's standards show
 //! only names of the form ICRC-n, so neither can pass for the DEX's own words.
+//!
+//! SNS governance puts these texts into a markdown document, which the NNS dapp renders. So
+//! every free text a ledger or a proposal supplied (symbols, standard names, a ledger's reject
+//! messages) is escaped for markdown too, as the consent texts escape their values: it can
+//! add no line, turn no text around, and start no heading, link, emphasis or HTML, and it is
+//! cut short, so a hostile ledger cannot fill the proposal. Principals, accounts, hashes and
+//! numbers show as they are: their text forms use only letters, digits, `-` and `.`, which
+//! mean nothing to markdown there, and voters copy them to check them.
 
 use candid::Principal;
 use swapic_dex_core::governance::{
@@ -14,6 +20,7 @@ use swapic_dex_core::types::{
     Account, FeeTier, LedgerKind, Limits, PauseState, PauseSwitch, TokenInfo, TokenPauseBy,
 };
 
+use crate::consent::escape;
 use crate::state::config::limit_ranges;
 
 /// The most standards an approval text names.
@@ -92,40 +99,45 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `text`, which a ledger or a proposal supplied, as voters and the SNS read it: each hidden
-/// character (`is_hidden`) escaped as in Rust source, and each backslash and double quote
-/// escaped with a backslash, so a newline shows as `\u{a}`, a right-to-left override as
-/// `\u{202e}` and a quote as `\"`; then cut to at most `max` bytes, between two characters and
-/// never inside an escape. So the text can add no line, turn nothing around, end no quote,
-/// and grow no longer than `max`, however much escaping adds.
+/// `text`, which a ledger or a proposal supplied, as voters and the SNS read it. Each
+/// character is first escaped as in Rust source: a hidden one (`is_hidden`) as its code point,
+/// a backslash or a double quote with a backslash, so a newline reads `\u{a}`, a right-to-left
+/// override `\u{202e}` and a quote `\"`. Then every ASCII punctuation character of the result
+/// gets a backslash, as the consent texts' `escape` gives it, so markdown shows it as written.
+/// Rendered as markdown, the text reads exactly as the Rust escape. Last, the text is cut to
+/// at most `max` bytes, between two characters and never inside an escape. So it can add no
+/// line, turn nothing around, end no quote, start no markdown, and grow no longer than `max`,
+/// however much escaping adds.
 pub fn escaped(text: &str, max: usize) -> String {
     let mut shown = String::new();
-    let mut next = String::new();
+    let mut rust = String::new();
     for character in text.chars() {
-        next.clear();
+        rust.clear();
         match character {
             '\\' | '"' => {
-                next.push('\\');
-                next.push(character);
+                rust.push('\\');
+                rust.push(character);
             }
-            hidden if is_hidden(hidden) => next.extend(hidden.escape_unicode()),
-            visible => next.push(visible),
+            hidden if is_hidden(hidden) => rust.extend(hidden.escape_unicode()),
+            visible => rust.push(visible),
         }
-        if shown.len().saturating_add(next.len()) > max {
+        let piece = escape(&rust);
+        if shown.len().saturating_add(piece.len()) > max {
             break;
         }
-        shown.push_str(&next);
+        shown.push_str(&piece);
     }
     shown
 }
 
-/// The most bytes a symbol the DEX accepts takes once escaped: escaping at most doubles a
-/// character with no hidden one, so no such symbol is ever cut.
-const MAX_SHOWN_SYMBOL_BYTES: usize = 2 * MAX_SYMBOL_BYTES;
+/// The most bytes a symbol the DEX accepts takes once escaped: such a symbol holds no hidden
+/// character, and escaping makes at most four bytes of one (a backslash or a quote becomes
+/// `\\\\` or `\\\"`), so it is never cut.
+const MAX_SHOWN_SYMBOL_BYTES: usize = 4 * MAX_SYMBOL_BYTES;
 
 /// A token symbol, escaped and in double quotes, so a reader always sees where it starts and
 /// ends: a symbol such as `OK. Kind: DFINITY ledger code` cannot pass for the DEX's own words.
-fn shown_symbol(symbol: &str) -> String {
+pub fn shown_symbol(symbol: &str) -> String {
     format!("\"{}\"", escaped(symbol, MAX_SHOWN_SYMBOL_BYTES))
 }
 

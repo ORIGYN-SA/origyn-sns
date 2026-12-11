@@ -27,14 +27,28 @@ pub const PROBE_SUBACCOUNT: [u8; 32] = [0xFF; 32];
 pub const SYMBOL_KEY: &str = "icrc1:symbol";
 pub const DECIMALS_KEY: &str = "icrc1:decimals";
 
+/// How a call ended without a reply of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoReply {
+    /// The bounded wait ended first.
+    WaitEnded { reject_code: u32 },
+    /// The canister failed the call, or does not have the method.
+    CalleeFailed { reject_code: u32 },
+    /// The call did not reach the canister.
+    NotReached { reject_code: Option<u32> },
+    /// The reply did not decode.
+    Undecodable,
+}
+
 /// Why a ledger read gave no value the DEX can use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The call got no reply of its type: the bounded wait ended, the canister failed the
-    /// call or does not have the method, or the reply did not decode.
+    /// The call got no reply of its type; `message` is what the IC or the ledger said, so a
+    /// refusal shows it escaped.
     NoAnswer {
         method: &'static str,
-        reason: ErrorText,
+        why: NoReply,
+        message: ErrorText,
     },
     /// `icrc1_metadata` has no entry `key`.
     MissingMetadata { key: &'static str },
@@ -125,38 +139,27 @@ fn answer<T, E>(
     method: &'static str,
     outcome: LedgerOutcome<T, E>,
 ) -> Result<Result<T, E>, ReadError> {
-    let reason = match outcome {
+    let (why, message) = match outcome {
         LedgerOutcome::Ok(value) => return Ok(Ok(value)),
         LedgerOutcome::LedgerError(error) => return Ok(Err(error)),
         LedgerOutcome::Unknown {
             reject_code,
             message,
-        } => format!(
-            "no reply before the wait ended (reject code {reject_code}): {}",
-            message.as_str()
-        ),
+        } => (NoReply::WaitEnded { reject_code }, message),
         LedgerOutcome::CalleeFailed {
             reject_code,
             message,
-        } => format!(
-            "the canister failed the call (reject code {reject_code}): {}",
-            message.as_str()
-        ),
+        } => (NoReply::CalleeFailed { reject_code }, message),
         LedgerOutcome::Rejected {
             reject_code,
             message,
-        } => format!(
-            "the call did not reach the canister (reject code {}): {}",
-            reject_code.map_or_else(|| "none".to_owned(), |code| code.to_string()),
-            message.as_str()
-        ),
-        LedgerOutcome::DecodeFailed { message } => {
-            format!("the reply does not decode: {}", message.as_str())
-        }
+        } => (NoReply::NotReached { reject_code }, message),
+        LedgerOutcome::DecodeFailed { message } => (NoReply::Undecodable, message),
     };
     Err(ReadError::NoAnswer {
         method,
-        reason: ErrorText::new(&reason),
+        why,
+        message,
     })
 }
 
@@ -206,13 +209,37 @@ fn module_hash(bytes: Vec<u8>) -> Result<[u8; 32], ReadError> {
         .map_err(|_| ReadError::BadModuleHash { len: bytes.len() })
 }
 
+impl NoReply {
+    fn text(self) -> String {
+        match self {
+            Self::WaitEnded { reject_code } => {
+                format!("no reply before the wait ended (reject code {reject_code})")
+            }
+            Self::CalleeFailed { reject_code } => {
+                format!("the canister failed the call (reject code {reject_code})")
+            }
+            Self::NotReached { reject_code } => format!(
+                "the call did not reach the canister (reject code {})",
+                reject_code.map_or_else(|| "none".to_owned(), |code| code.to_string())
+            ),
+            Self::Undecodable => "the reply does not decode".to_owned(),
+        }
+    }
+}
+
 impl ReadError {
-    /// The refusal as voters and the SNS read it.
+    /// The refusal as voters and the SNS read it. The message the IC or the ledger gave shows
+    /// escaped, and cut to `ErrorText::MAX_BYTES`.
     pub fn text(&self) -> String {
         match self {
-            Self::NoAnswer { method, reason } => format!(
-                "{method}: {}",
-                escaped(reason.as_str(), ErrorText::MAX_BYTES)
+            Self::NoAnswer {
+                method,
+                why,
+                message,
+            } => format!(
+                "{method}: {}: {}",
+                why.text(),
+                escaped(message.as_str(), ErrorText::MAX_BYTES)
             ),
             Self::MissingMetadata { key } => format!("icrc1_metadata has no {key}"),
             Self::BadMetadata { key } => {

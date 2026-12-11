@@ -521,7 +521,7 @@ fn an_unpause_whose_fee_read_fails_leaves_the_token_paused() {
         run(governance.execute_safety(vec![pause_token(1, false)])),
         Err(
             "action 1 of 1 (SetTokenPaused): icrc1_fee: no reply before the wait ended \
-             (reject code 6): Call deadline has expired."
+             (reject code 6): Call deadline has expired\\."
                 .to_owned()
         )
     );
@@ -1554,7 +1554,7 @@ fn fix_approve_token_text_names_only_icrc_standards() {
     listing(&test, "EVIL", 8, 10, &names);
     let text = run(governance.validate_settings(approval(9, "EVIL"))).unwrap();
     assert!(
-        text.contains("Standards: ICRC-1, ICRC-2; 2 other entries not shown. Minting account: "),
+        text.contains(r"Standards: ICRC\-1, ICRC\-2; 2 other entries not shown. Minting account: "),
         "{text}"
     );
     assert_eq!(text.matches("Ledger controllers: ").count(), 1, "{text}");
@@ -1564,11 +1564,124 @@ fn fix_approve_token_text_names_only_icrc_standards() {
     let symbol = "OK. Kind: DFINITY ledger code";
     listing(&test, symbol, 8, 10, &["ICRC-1", "ICRC-2"]);
     let text = run(governance.validate_settings(approval(8, symbol))).unwrap();
+    let quoted = r#""OK\. Kind\: DFINITY ledger code""#;
     assert!(
-        text.starts_with(&format!("1. Approve \"{symbol}\" (ledger ")),
+        text.starts_with(&format!("1. Approve {quoted} (ledger ")),
         "{text}"
     );
-    let quoted = format!("\"{symbol}\"");
-    assert_eq!(text.matches(&quoted).count(), 3, "{text}");
-    assert_eq!(text.matches(symbol).count(), 3, "{text}");
+    assert_eq!(text.matches(quoted).count(), 3, "{text}");
+    assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
+    assert!(text.contains("Kind: custom ledger."), "{text}");
+}
+
+/// A symbol that markdown would read as emphasis, a link and a heading.
+const HOSTILE: &str = "**x** [y](z) # h";
+/// `HOSTILE` as voter texts show it: in quotes, every ASCII punctuation character after a
+/// backslash, so markdown shows it as written and starts nothing.
+const HOSTILE_SHOWN: &str = r#""\*\*x\*\* \[y\]\(z\) \# h""#;
+
+/// Asserts that `text` shows the hostile symbol `count` times, and only escaped.
+fn assert_inert(text: &str, count: usize) {
+    assert_eq!(text.matches(HOSTILE_SHOWN).count(), count, "{text}");
+    for mark in [HOSTILE, "**", "](", " # "] {
+        assert!(!text.contains(mark), "{mark} in {text}");
+    }
+}
+
+/// Approves ledger `byte` with the hostile symbol through a proposal, as voters would.
+fn approve_hostile(governance: &TestGovernance, test: &TestLedger, byte: u8) -> TokenId {
+    honest(test, HOSTILE, 8, 10);
+    let approval = vec![approve_token(byte, HOSTILE, 8, 10)];
+    assert_eq!(run(governance.execute_settings(approval)), Ok(()));
+    read_state(|state| state.store.token_by_ledger(&ledger(byte))).unwrap()
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_approve_token() {
+    let (governance, _, test) = setup();
+    let names = ["ICRC-1", "ICRC-2", "ICRC-3", "**y** [z](w)"];
+    listing(&test, HOSTILE, 8, 10, &names);
+    let approval = vec![approve_token(1, HOSTILE, 8, 10)];
+    let text = run(governance.validate_settings(approval)).unwrap();
+    assert_inert(&text, 3);
+    assert!(
+        text.contains(r"Standards: ICRC\-1, ICRC\-2, ICRC\-3; 1 other entry not shown."),
+        "{text}"
+    );
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_refresh_token_fee() {
+    let (governance, _, test) = setup();
+    approve_hostile(&governance, &test, 1);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(25u8)));
+    let refresh = vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
+    assert_inert(&run(governance.validate_settings(refresh)).unwrap(), 3);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_pause_token() {
+    let (governance, _, test) = setup();
+    approve_hostile(&governance, &test, 1);
+    let pause = vec![pause_token(1, true)];
+    assert_inert(&run(governance.validate_safety(pause)).unwrap(), 2);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_unpause_token() {
+    let (governance, env, test) = setup();
+    let token = approve_hostile(&governance, &test, 1);
+    self_pause(&env, token);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(30u8)));
+    let unpause = vec![pause_token(1, false)];
+    assert_inert(&run(governance.validate_safety(unpause)).unwrap(), 3);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_collect_protocol_fees() {
+    let (governance, env, test) = setup();
+    let token = approve_hostile(&governance, &test, 1);
+    give_protocol_fees(&env, token, 1_000);
+    for amount in [Some(400), None] {
+        let collection = vec![collect(1, amount, user(5))];
+        assert_inert(&run(governance.validate_treasury(collection)).unwrap(), 3);
+    }
+}
+
+/// Refusals show a ledger's symbol and its reject messages escaped too: the SNS puts a
+/// refused validation's text in front of the proposer, and a failed execution's text in the
+/// proposal.
+#[test]
+fn fix_voter_texts_escape_markdown_in_refusals() {
+    let (governance, _, test) = setup();
+    honest(&test, HOSTILE, 8, 10);
+    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger's symbol is {HOSTILE_SHOWN}, not \"TKN\""
+        ))
+    );
+    honest(&test, "TKN", 8, 10);
+    let refusal = run(governance.execute_settings(vec![approve_token(1, HOSTILE, 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger's symbol is \"TKN\", not {HOSTILE_SHOWN}"
+        ))
+    );
+
+    test.reply_metadata(LedgerOutcome::CalleeFailed {
+        reject_code: 5,
+        message: ErrorText::new(HOSTILE),
+    });
+    honest(&test, "TKN", 8, 10);
+    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(
+            r"action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call (reject code 5): \*\*x\*\* \[y\]\(z\) \# h"
+                .to_owned()
+        )
+    );
 }
