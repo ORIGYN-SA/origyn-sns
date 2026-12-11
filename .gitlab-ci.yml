@@ -75,9 +75,9 @@ include:
   - local: scripts/ci-cd/.canister_builds.yml
     inputs:
       src-folder: gldt_swap
-  - local: scripts/ci-cd/.canister_builds.yml
-    inputs:
-      src-folder: swapic_dex
+  # swapic_dex has a CI file of its own: its builds, the export gate of its wasm, the unit
+  # tests of its integration-test code, and its release path from swapic_dex-vX.Y.Z tags.
+  - local: scripts/ci-cd/.swapic_dex.yml
 
   # Canister generate declaration
   # - local: scripts/ci-cd/.generate_declaration.yml
