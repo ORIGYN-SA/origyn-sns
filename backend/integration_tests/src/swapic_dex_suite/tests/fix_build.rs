@@ -113,7 +113,7 @@ fn metrics_request(headers: Vec<(String, String)>) -> Request {
 }
 
 /// Appends `value` to `out` as LEB128.
-fn push_leb(out: &mut Vec<u8>, mut value: u64) {
+fn append_leb(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = u8::try_from(value & 0x7f).unwrap();
         value >>= 7;
@@ -164,7 +164,7 @@ fn with_unused_types(message: &[u8], count: usize, entries: &[u8]) -> Vec<u8> {
         }
     }
     let mut out = b"DIDL".to_vec();
-    push_leb(&mut out, table + u64::try_from(count).unwrap());
+    append_leb(&mut out, table + u64::try_from(count).unwrap());
     out.extend_from_slice(&message[start..at]);
     out.extend_from_slice(entries);
     out.extend_from_slice(&message[at..]);
@@ -178,7 +178,7 @@ fn unused_func_entry(total: usize) -> Vec<u8> {
     // The func opcode, the number of arguments, the arguments, no results and no modes.
     let entry = |arguments: usize| {
         let mut entry = vec![0x6a];
-        push_leb(&mut entry, u64::try_from(arguments).unwrap());
+        append_leb(&mut entry, u64::try_from(arguments).unwrap());
         entry.resize(entry.len() + arguments, 0x00);
         entry.extend([0x00, 0x00]);
         entry
@@ -195,7 +195,7 @@ fn unused_func_entry(total: usize) -> Vec<u8> {
 fn unused_records(total: usize) -> Vec<u8> {
     let base = encode_one(metrics_request(Vec::new())).unwrap();
     let mut record = vec![0x6c];
-    push_leb(&mut record, 128);
+    append_leb(&mut record, 128);
     for id in 0..128u8 {
         record.extend([id, 0x00]);
     }
