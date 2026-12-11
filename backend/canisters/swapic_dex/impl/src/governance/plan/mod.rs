@@ -35,6 +35,9 @@ use crate::wire::{
     account_from_wire, fee_tier_from_wire, ledger_kind_from_wire, u128_from_nat, FeeTierError,
 };
 
+/// The most controllers a canister has, so the most an ApproveToken proposal pins.
+pub const MAX_LEDGER_CONTROLLERS: usize = 10;
+
 /// One action of a proposal, of any of the three groups.
 #[derive(Clone, Copy, Debug)]
 pub enum Action<'a> {
@@ -58,7 +61,12 @@ pub enum Read {
     /// Nothing yet: the action takes the values its proposal states, or the fee the DEX holds.
     Unread,
     Facts(Result<LedgerFacts, ReadError>),
-    Fee(Result<u128, ReadError>),
+    /// The fee the ledger answered, and the fee the DEX held for the token when the read
+    /// began (`None` without a token).
+    Fee {
+        fee: Result<u128, ReadError>,
+        held: Option<u128>,
+    },
     /// Nothing: the executor's plan before the reads found the action done, so its ledger was
     /// not read. Still done, the action stays skipped. No longer done, it is planned when it
     /// needs no read, and refused (`ChangedDuringReads`) when it needs the read it skipped.
@@ -144,6 +152,26 @@ pub enum Problem {
     SymbolHiddenCharacter {
         character: char,
     },
+    /// The module hash the proposal pins is not 32 bytes.
+    ModuleHashLength {
+        len: usize,
+    },
+    /// The proposal pins more than `MAX_LEDGER_CONTROLLERS` controllers.
+    TooManyControllers {
+        count: usize,
+    },
+    /// The management canister reports another module hash for the ledger, or none, than
+    /// the one the proposal pins: the ledger runs other code than voters reviewed.
+    ModuleHashMismatch {
+        expected: [u8; 32],
+        found: Option<[u8; 32]>,
+    },
+    /// The management canister reports other controllers for the ledger than the proposal
+    /// pins.
+    ControllersMismatch {
+        expected: Vec<Principal>,
+        found: Vec<Principal>,
+    },
     /// The plan before the reads found the action done and skipped its ledger read; the state
     /// changed while the DEX waited for the other ledgers, and the action now needs that read.
     ChangedDuringReads,
@@ -211,6 +239,7 @@ pub fn plan<S: Store>(
     actions: &[(Action<'_>, Read)],
 ) -> Result<Vec<Planned>, Refused> {
     let mut planner = Planner {
+        store,
         overlay: Overlay::new(store),
         context,
         next_event: context.first_event,
@@ -290,27 +319,67 @@ fn collect<S: Store>(
     })
 }
 
-/// The values the proposal states, as if the ledger had answered them, for the checks
-/// before the reads.
-fn expected_facts(approval: &Approval) -> LedgerFacts {
+/// The code and the controllers an ApproveToken proposal pins, so that voters approve the
+/// ledger they reviewed: the management canister must report exactly this module hash and
+/// these controllers, in any order, when the proposal is made and again when it executes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pins {
+    module_hash: [u8; 32],
+    controllers: Vec<Principal>,
+}
+
+impl Pins {
+    fn from_wire(module_hash: &[u8], controllers: &[Principal]) -> Result<Self, Problem> {
+        let module_hash =
+            <[u8; 32]>::try_from(module_hash).map_err(|_| Problem::ModuleHashLength {
+                len: module_hash.len(),
+            })?;
+        if controllers.len() > MAX_LEDGER_CONTROLLERS {
+            return Err(Problem::TooManyControllers {
+                count: controllers.len(),
+            });
+        }
+        Ok(Self {
+            module_hash,
+            controllers: controllers.to_vec(),
+        })
+    }
+
+    /// Refuses `facts` unless the ledger has the pinned module hash and controllers. The
+    /// controllers are compared in any order, each as often as it is named.
+    fn check(&self, facts: &LedgerFacts) -> Result<(), Problem> {
+        if facts.module_hash != Some(self.module_hash) {
+            return Err(Problem::ModuleHashMismatch {
+                expected: self.module_hash,
+                found: facts.module_hash,
+            });
+        }
+        let sorted = |list: &[Principal]| {
+            let mut list = list.to_vec();
+            list.sort();
+            list
+        };
+        if sorted(&facts.controllers) != sorted(&self.controllers) {
+            return Err(Problem::ControllersMismatch {
+                expected: self.controllers.clone(),
+                found: facts.controllers.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The values the proposal states and pins, as if the ledger had answered them, for the
+/// checks before the reads.
+fn expected_facts(approval: &Approval, pins: &Pins) -> LedgerFacts {
     LedgerFacts {
         symbol: approval.symbol.clone(),
         decimals: approval.decimals,
         fee: approval.fee,
         minting_account: None,
         standards: REQUIRED_STANDARDS.map(str::to_owned).to_vec(),
-        controllers: Vec::new(),
-        module_hash: None,
-    }
-}
-
-/// The fee read for an action, or `current` before the reads.
-fn read_fee(read: &Read, current: u128) -> Result<u128, Problem> {
-    match read {
-        Read::Unread => Ok(current),
-        Read::Fee(fee) => fee.clone().map_err(Problem::Read),
-        Read::Facts(_) => Err(Problem::NotRead),
-        Read::Skip => Err(Problem::ChangedDuringReads),
+        controllers: pins.controllers.clone(),
+        module_hash: Some(pins.module_hash),
     }
 }
 
@@ -361,6 +430,8 @@ fn updated_limits(limits: Limits, update: &LimitsUpdate) -> Limits {
 }
 
 struct Planner<'a, S: Store> {
+    /// The state the plan starts from, without the changes of the actions before.
+    store: &'a S,
     overlay: Overlay<'a, S>,
     context: Context,
     next_event: EventId,
@@ -399,6 +470,33 @@ impl<S: Store> Planner<'_, S> {
         approved_token(&self.overlay, ledger).map_err(Problem::Rule)
     }
 
+    /// The fee to store for `token`: the fee read, or before the reads `current`, the fee the
+    /// DEX holds. `None` when the DEX stored another fee for the token while its ledger was
+    /// read: custody learned that fee from the ledger meanwhile, and the read may be the
+    /// older of the two. An executor then keeps the stored fee; a validator refuses.
+    fn fee_to_store(
+        &self,
+        read: &Read,
+        token: TokenId,
+        current: u128,
+    ) -> Result<Option<u128>, Problem> {
+        match read {
+            Read::Unread => Ok(Some(current)),
+            Read::Fee { fee, held } => {
+                let fee = fee.clone().map_err(Problem::Read)?;
+                if self.store.token(token).map(|row| row.fee) == *held {
+                    Ok(Some(fee))
+                } else if self.context.stage == Stage::Execution {
+                    Ok(None)
+                } else {
+                    Err(Problem::ChangedDuringReads)
+                }
+            }
+            Read::Facts(_) => Err(Problem::NotRead),
+            Read::Skip => Err(Problem::ChangedDuringReads),
+        }
+    }
+
     /// Whether the plan skips `change`: an executor's plan, and the DEX already has what
     /// `change` would write.
     fn skips(&self, change: &Change) -> bool {
@@ -430,6 +528,8 @@ impl<S: Store> Planner<'_, S> {
                 decimals,
                 fee,
                 ledger_kind,
+                ledger_module_hash,
+                ledger_controllers,
             } => {
                 if symbol.len() > MAX_SYMBOL_BYTES {
                     return Err(Problem::SymbolTooLong {
@@ -446,7 +546,8 @@ impl<S: Store> Planner<'_, S> {
                     fee: u128_from_nat(fee).ok_or(Problem::FeeTooLarge)?,
                     ledger_kind: ledger_kind_from_wire(*ledger_kind),
                 };
-                self.approve_token(approval, read)
+                let pins = Pins::from_wire(ledger_module_hash, ledger_controllers)?;
+                self.approve_token(approval, &pins, read)
             }
             SettingsAction::AddFeeTier(tier) => {
                 let tier = fee_tier_from_wire(tier).map_err(Problem::FeeTier)?;
@@ -461,7 +562,9 @@ impl<S: Store> Planner<'_, S> {
             }
             SettingsAction::RefreshTokenFee { ledger } => {
                 let (token, info) = self.token(ledger)?;
-                let fee = read_fee(read, info.fee)?;
+                let Some(fee) = self.fee_to_store(read, token, info.fee)? else {
+                    return Ok(Planned::skipped());
+                };
                 let change = Change::UpdateTokenFee {
                     token,
                     fee,
@@ -478,20 +581,28 @@ impl<S: Store> Planner<'_, S> {
         }
     }
 
-    fn approve_token(&mut self, approval: Approval, read: &Read) -> Result<Planned, Problem> {
+    /// An approval of the ledger the proposal pins: the ledger's answers must match what the
+    /// proposal states, and its module hash and controllers what it pins.
+    fn approve_token(
+        &mut self,
+        approval: Approval,
+        pins: &Pins,
+        read: &Read,
+    ) -> Result<Planned, Problem> {
         let stated = Change::ApproveToken {
             approval: approval.clone(),
-            facts: Box::new(expected_facts(&approval)),
+            facts: Box::new(expected_facts(&approval, pins)),
         };
         if self.skips(&stated) {
             return Ok(Planned::skipped());
         }
         let facts = match read {
-            Read::Unread => expected_facts(&approval),
+            Read::Unread => expected_facts(&approval, pins),
             Read::Facts(facts) => facts.clone().map_err(Problem::Read)?,
-            Read::Fee(_) => return Err(Problem::NotRead),
+            Read::Fee { .. } => return Err(Problem::NotRead),
             Read::Skip => return Err(Problem::ChangedDuringReads),
         };
+        pins.check(&facts)?;
         let text = text::approve_token(&approval, &facts);
         let facts = Box::new(facts);
         self.change(Change::ApproveToken { approval, facts }, text)
@@ -564,12 +675,15 @@ impl<S: Store> Planner<'_, S> {
         if self.skips(&change) {
             return Ok(Planned::skipped());
         }
-        let fee = read_fee(read, info.fee)?;
-        let refresh = (fee != info.fee).then_some(Change::UpdateTokenFee {
-            token,
-            fee,
-            by: TokenFeeBy::Sns,
-        });
+        let fee = self.fee_to_store(read, token, info.fee)?;
+        let refresh = fee
+            .filter(|fee| *fee != info.fee)
+            .map(|fee| Change::UpdateTokenFee {
+                token,
+                fee,
+                by: TokenFeeBy::Sns,
+            });
+        let fee = fee.unwrap_or(info.fee);
         let steps = refresh
             .into_iter()
             .chain([change])
@@ -610,6 +724,23 @@ impl Problem {
             Self::SymbolHiddenCharacter { character } => format!(
                 "the proposal's symbol holds the hidden character {}",
                 code_point(*character)
+            ),
+            Self::ModuleHashLength { len } => {
+                format!("ledger_module_hash has {len} bytes, not 32")
+            }
+            Self::TooManyControllers { count } => format!(
+                "ledger_controllers names {count} principals; a canister has at most \
+                 {MAX_LEDGER_CONTROLLERS} controllers"
+            ),
+            Self::ModuleHashMismatch { expected, found } => format!(
+                "the ledger's module hash is {}, not {}",
+                found.map_or_else(|| "none".to_owned(), |hash| text::hex(&hash)),
+                text::hex(expected)
+            ),
+            Self::ControllersMismatch { expected, found } => format!(
+                "the ledger's controllers are {}, not {}",
+                text::principals(found),
+                text::principals(expected)
             ),
             Self::ChangedDuringReads => {
                 "the token changed while the DEX waited for a ledger; propose again".to_owned()
@@ -663,9 +794,11 @@ fn rule_text(error: &ActionError) -> String {
             "the ledger's symbol holds the hidden character {}",
             code_point(*character)
         ),
-        ActionError::SymbolMismatch { expected, found } => {
-            format!("the ledger's symbol is {found:?}, not {expected:?}")
-        }
+        ActionError::SymbolMismatch { expected, found } => format!(
+            "the ledger's symbol is {}, not {}",
+            text::plain_symbol(found),
+            text::plain_symbol(expected)
+        ),
         ActionError::DecimalsMismatch { expected, found } => {
             format!("the ledger has {found} decimals, not {expected}")
         }

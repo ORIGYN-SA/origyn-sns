@@ -31,7 +31,8 @@ pub enum CommitError {
     PriceTooLarge(PoolId),
     /// The event could not be encoded.
     Encode,
-    /// The event log holds all the memory manager can address.
+    /// The event log holds all the memory manager can address, but for the room it keeps for
+    /// upgrades.
     LogFull,
 }
 
@@ -39,6 +40,9 @@ pub enum CommitError {
 pub struct State<M: Memory> {
     pub store: StableStore<M>,
     pub log: EventLog<M>,
+    /// Whether an upgrade runs (`upgrading`): its events may use the room the log keeps for
+    /// upgrades. Never stored.
+    in_upgrade: bool,
 }
 
 impl<M: Memory> State<M> {
@@ -47,12 +51,23 @@ impl<M: Memory> State<M> {
         Self {
             store: StableStore::init(manager),
             log: EventLog::init(manager),
+            in_upgrade: false,
         }
+    }
+
+    /// Runs `upgrade` as one upgrade: every event it commits may use the room the log keeps
+    /// for upgrades, so an upgrade lands on a full log with all it settles.
+    pub fn upgrading<R>(&mut self, upgrade: impl FnOnce(&mut Self) -> R) -> R {
+        self.in_upgrade = true;
+        let result = upgrade(self);
+        self.in_upgrade = false;
+        result
     }
 
     /// The one write path. Checks `changes` exactly as `apply` will write them, encodes the
     /// event (time and caller from `env`, chained to the current tip), appends it, writes the
-    /// rows, then records and certifies the new tip. On any error nothing is written.
+    /// rows, then records and certifies the new tip. Outside `upgrading`, every event must
+    /// leave the log the room it keeps for upgrades. On any error nothing is written.
     pub fn commit(
         &mut self,
         env: &impl Env,
@@ -71,7 +86,12 @@ impl<M: Memory> State<M> {
             parent_hash: self.store.tip(),
         };
         let bytes = events::encode(&event).map_err(|_| CommitError::Encode)?;
-        let id = self.log.append(&bytes).map_err(|_| CommitError::LogFull)?;
+        let appended = if self.in_upgrade {
+            self.log.append_upgraded(&bytes)
+        } else {
+            self.log.append(&bytes)
+        };
+        let id = appended.map_err(|_| CommitError::LogFull)?;
         recorder::write_all(&mut self.store, writes);
         let tip = events::hash(&bytes);
         self.store.set_tip(tip);

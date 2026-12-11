@@ -743,6 +743,8 @@ fn governance_arguments() -> Vec<Sample> {
         decimals: u8::MAX,
         fee: max_nat(),
         ledger_kind: LedgerKind::Other,
+        ledger_module_hash: vec![0xFF; 32],
+        ledger_controllers: (0..10).map(person).collect(),
     };
     let limits = SettingsAction::SetLimits(LimitsUpdate {
         max_swap_steps: Some(u32::MAX),
@@ -1034,11 +1036,16 @@ fn assert_over_quota(decoded: Result<(), ArgRefusal>, method: &str) {
     );
 }
 
+/// The largest nat, in bytes, that both our decode and the cdk's skip after an argument:
+/// measured, and the cdk's skipping quota. One byte more is refused by both.
+const LARGEST_SKIPPED_NAT: usize = 10_000;
+
 /// A huge nat is refused by its length, before candid reads it. A nat the argument does not
-/// take, within the cap, is skipped as the cdk's own decode skips it; http_request refuses it
-/// for being a nat.
+/// take, within the cap, is skipped as the cdk's own decode skips it, and taken when it fits
+/// the cdk's skipping quota; http_request refuses it for being a nat.
 #[test]
 fn finding_15_decode_quota_rejects_huge_nat() {
+    let mut boundaries = 0;
     for class in CLASSES {
         let limits = class.limits();
         for sample in valid_arguments(class) {
@@ -1067,10 +1074,28 @@ fn finding_15_decode_quota_rejects_huge_nat() {
                     "{}",
                     sample.method
                 );
-                assert_eq!((sample.decode)(&skipped), Ok(()), "{}", sample.method);
+                // The cdk charges a skipping unit per byte of a skipped nat, whatever the room.
+                let skippable = (sample.then_nat)(room.min(CDK_SKIPPING_QUOTA));
+                assert_eq!((sample.decode)(&skippable), Ok(()), "{}", sample.method);
+                assert!((sample.cdk)(&skippable), "{}", sample.method);
+                if room > LARGEST_SKIPPED_NAT {
+                    let largest = (sample.then_nat)(LARGEST_SKIPPED_NAT);
+                    assert_eq!((sample.decode)(&largest), Ok(()), "{}", sample.method);
+                    assert!((sample.cdk)(&largest), "{}", sample.method);
+                    let more = (sample.then_nat)(LARGEST_SKIPPED_NAT + 1);
+                    assert!(
+                        matches!((sample.decode)(&more), Err(ArgRefusal::NotDecoded { .. })),
+                        "{}",
+                        sample.method
+                    );
+                    assert!(!(sample.cdk)(&more), "{}", sample.method);
+                    boundaries += 1;
+                }
             }
         }
     }
+    // The Governance class has room for both sides of the boundary.
+    assert!(boundaries > 0);
 }
 
 #[test]
@@ -1292,7 +1317,7 @@ fn the_limits_as_measured() {
     assert_eq!(limits(ArgClass::QuoteMany), (4_036, 592_924, 10_000, false));
     assert_eq!(
         limits(ArgClass::Governance),
-        (4_032, 591_812, 10_000, false)
+        (16_844, 656_548, 10_000, false)
     );
     assert_eq!(limits(ArgClass::Consent), (1_972, 575_410, 10_000, false));
     assert_eq!(limits(ArgClass::Http), (65_536, 954_278, 10_000, true));

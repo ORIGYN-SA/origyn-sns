@@ -1185,6 +1185,7 @@ fn collect_cannot_be_called_by_other_addresses() {
     );
 }
 
+/// The DEX's collect_fees flow refuses this empty collect before any commit (audit f06).
 #[test]
 fn collect_no_op_if_no_tokens_are_owed() {
     let (mut dex, pool, owner) = liquidity_fixture();

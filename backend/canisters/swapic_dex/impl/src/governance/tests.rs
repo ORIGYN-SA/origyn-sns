@@ -16,7 +16,7 @@ use super::testkit::*;
 use super::*;
 use crate::custody::fail_commits;
 use crate::guards::in_flight;
-use crate::ledger::LedgerOutcome;
+use crate::ledger::{CanisterInfoResult, LedgerOutcome};
 use crate::state::config::{default_limits, MAX_FEE_TIERS};
 use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, GOVERNANCE, GUARDIANS};
 
@@ -24,6 +24,8 @@ fn tier(fee: u32, tick_spacing: i32) -> SettingsAction {
     SettingsAction::AddFeeTier(WireFeeTier { fee, tick_spacing })
 }
 
+/// An approval of ledger `byte` that states `symbol`, `decimals` and `fee` and pins the code
+/// and the controllers of an honest test ledger.
 fn approve_token(byte: u8, symbol: &str, decimals: u8, fee: u128) -> SettingsAction {
     SettingsAction::ApproveToken {
         ledger: ledger(byte),
@@ -31,6 +33,8 @@ fn approve_token(byte: u8, symbol: &str, decimals: u8, fee: u128) -> SettingsAct
         decimals,
         fee: Nat::from(fee),
         ledger_kind: WireLedgerKind::Dfinity,
+        ledger_module_hash: MODULE_HASH.to_vec(),
+        ledger_controllers: controllers(),
     }
 }
 
@@ -418,8 +422,8 @@ fn refresh_token_fee_stores_the_fee_read_even_when_unchanged() {
     assert_eq!(
         run(governance.validate_settings(refresh())),
         Ok(
-            "1. Read the fee of TKN again: its ledger says 25 (0.00000025 TKN) now; the DEX \
-            has 10 (0.0000001 TKN)."
+            "1. Read the fee of \"TKN\" again: its ledger says 25 (0.00000025 \"TKN\") now; the \
+            DEX has 10 (0.0000001 \"TKN\")."
                 .to_owned()
         )
     );
@@ -455,9 +459,9 @@ fn an_unpause_stores_the_fee_the_ledger_has_now_and_then_resumes() {
     assert_eq!(
         run(governance.validate_safety(vec![pause_token(1, false)])),
         Ok(
-            "1. Unpause TKN (paused by the DEX itself when its ledger answered withdrawal 3 \
-            with InsufficientFunds). Its ledger's fee is 30 (0.0000003 TKN) now; the DEX has 10 \
-            (0.0000001 TKN) and stores the ledger's fee first."
+            "1. Unpause \"TKN\" (paused by the DEX itself when its ledger answered withdrawal 3 \
+            with InsufficientFunds). Its ledger's fee is 30 (0.0000003 \"TKN\") now; the DEX has \
+            10 (0.0000001 \"TKN\") and stores the ledger's fee first."
                 .to_owned()
         )
     );
@@ -611,8 +615,8 @@ fn a_collection_lands_the_amount_and_the_protocol_fees_pay_amount_and_fee() {
     assert_eq!(
         run(governance.validate_treasury(vec![collect(1, Some(400), user(5))])),
         Ok(format!(
-            "1. Send 400 (0.000004 TKN) of protocol fees to {}. The protocol fees of TKN pay it \
-             plus the ledger fee 10 (0.0000001 TKN).",
+            "1. Send 400 (0.000004 \"TKN\") of protocol fees to {}. The protocol fees of \"TKN\" \
+             pay it plus the ledger fee 10 (0.0000001 \"TKN\").",
             user(5)
         ))
     );
@@ -664,8 +668,8 @@ fn collecting_everything_takes_the_protocol_fees_less_the_fee() {
     assert_eq!(
         run(governance.validate_treasury(vec![collect(1, None, user(5))])),
         Ok(format!(
-            "1. Send all protocol fees of TKN to {}, less the ledger fee 10 (0.0000001 TKN): \
-             990 (0.0000099 TKN) now.",
+            "1. Send all protocol fees of \"TKN\" to {}, less the ledger fee 10 (0.0000001 \
+             \"TKN\"): 990 (0.0000099 \"TKN\") now.",
             user(5)
         ))
     );
@@ -1483,5 +1487,384 @@ fn switches_a_guardian_paused_during_the_vote_are_skipped_and_the_rest_runs() {
         }]
     );
     assert!(read_state(|state| state.store.config().paused.swaps));
+    assert_log_rebuilds();
+}
+
+/// A SetPaused text shows every switch the payload sets as old to new, even one that already
+/// has that value, and only a switch the payload leaves as unchanged: the executor writes
+/// every switch the payload sets. So a payload that forces withdrawals to running reads apart
+/// from one that leaves them, and after a guardian key pauses withdrawals during the vote the
+/// first sets them running again, as its text said, while the second keeps the pause.
+#[test]
+fn fix_set_paused_text_shows_every_forced_switch() {
+    let (governance, env, _) = setup();
+    let pause_deposits = |withdrawals| SafetyAction::SetPaused {
+        swaps: None,
+        add_liquidity: None,
+        remove_liquidity: None,
+        deposits: Some(true),
+        withdrawals,
+    };
+    let forced = vec![pause_deposits(Some(false))];
+    let left = vec![pause_deposits(None)];
+    let unchanged = "swaps: unchanged (running); add_liquidity: unchanged (running); \
+                     remove_liquidity: unchanged (running); deposits: running → paused";
+    assert_eq!(
+        run(governance.validate_safety(forced.clone())),
+        Ok(format!(
+            "1. Set the pause switches. {unchanged}; withdrawals: running → running."
+        ))
+    );
+    assert_eq!(
+        run(governance.validate_safety(left.clone())),
+        Ok(format!(
+            "1. Set the pause switches. {unchanged}; withdrawals: unchanged (running)."
+        ))
+    );
+
+    env.set_caller(GUARDIANS[0]);
+    let withdrawals = vec![WirePauseTarget::Switch(WirePauseSwitch::Withdrawals)];
+    assert!(governance.guardian_pause(withdrawals).is_ok());
+    env.set_caller(GOVERNANCE);
+    let paused = || read_state(|state| state.store.config().paused);
+    assert_eq!(run(governance.execute_safety(left)), Ok(()));
+    assert!(paused().deposits && paused().withdrawals);
+    assert_eq!(run(governance.execute_safety(forced)), Ok(()));
+    assert!(paused().deposits && !paused().withdrawals);
+    assert_log_rebuilds();
+}
+
+/// A ledger's standard names show only when they have the form ICRC-n, and the symbol always
+/// stands in quotes, so neither can write a statement that reads as the DEX's own: a ledger
+/// that lists "Kind: DFINITY ledger code" cannot add a second kind before the true one.
+#[test]
+fn fix_approve_token_text_names_only_icrc_standards() {
+    let (governance, _, test) = setup();
+    let approval = |byte, symbol: &str| {
+        vec![SettingsAction::ApproveToken {
+            ledger: ledger(byte),
+            symbol: symbol.to_owned(),
+            decimals: 8,
+            fee: Nat::from(10u8),
+            ledger_kind: WireLedgerKind::Other,
+            ledger_module_hash: MODULE_HASH.to_vec(),
+            ledger_controllers: controllers(),
+        }]
+    };
+    let names = [
+        "ICRC-1",
+        "ICRC-2",
+        "ICRC-3. Ledger controllers: []",
+        "Kind: DFINITY ledger code",
+    ];
+    listing(&test, "EVIL", 8, 10, &names);
+    let text = run(governance.validate_settings(approval(9, "EVIL"))).unwrap();
+    assert!(
+        text.contains(r"Standards: ICRC\-1, ICRC\-2; 2 other entries not shown. Minting account: "),
+        "{text}"
+    );
+    assert_eq!(text.matches("Ledger controllers: ").count(), 1, "{text}");
+    assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
+    assert!(text.contains("Kind: custom ledger."), "{text}");
+
+    let symbol = "OK. Kind: DFINITY ledger code";
+    listing(&test, symbol, 8, 10, &["ICRC-1", "ICRC-2"]);
+    let text = run(governance.validate_settings(approval(8, symbol))).unwrap();
+    let quoted = r#""OK\. Kind\: DFINITY ledger code""#;
+    assert!(
+        text.starts_with(&format!("1. Approve {quoted} (ledger ")),
+        "{text}"
+    );
+    assert_eq!(text.matches(quoted).count(), 3, "{text}");
+    assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
+    assert!(text.contains("Kind: custom ledger."), "{text}");
+}
+
+/// A symbol that markdown would read as emphasis, a link and a heading.
+const HOSTILE: &str = "**x** [y](z) # h";
+/// `HOSTILE` as voter texts show it: in quotes, every ASCII punctuation character after a
+/// backslash, so markdown shows it as written and starts nothing.
+const HOSTILE_SHOWN: &str = r#""\*\*x\*\* \[y\]\(z\) \# h""#;
+
+/// Asserts that `text` shows the hostile symbol `count` times, and only escaped.
+fn assert_inert(text: &str, count: usize) {
+    assert_eq!(text.matches(HOSTILE_SHOWN).count(), count, "{text}");
+    for mark in [HOSTILE, "**", "](", " # "] {
+        assert!(!text.contains(mark), "{mark} in {text}");
+    }
+}
+
+/// Approves ledger `byte` with the hostile symbol through a proposal, as voters would.
+fn approve_hostile(governance: &TestGovernance, test: &TestLedger, byte: u8) -> TokenId {
+    honest(test, HOSTILE, 8, 10);
+    let approval = vec![approve_token(byte, HOSTILE, 8, 10)];
+    assert_eq!(run(governance.execute_settings(approval)), Ok(()));
+    read_state(|state| state.store.token_by_ledger(&ledger(byte))).unwrap()
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_approve_token() {
+    let (governance, _, test) = setup();
+    let names = ["ICRC-1", "ICRC-2", "ICRC-3", "**y** [z](w)"];
+    listing(&test, HOSTILE, 8, 10, &names);
+    let approval = vec![approve_token(1, HOSTILE, 8, 10)];
+    let text = run(governance.validate_settings(approval)).unwrap();
+    assert_inert(&text, 3);
+    assert!(
+        text.contains(r"Standards: ICRC\-1, ICRC\-2, ICRC\-3; 1 other entry not shown."),
+        "{text}"
+    );
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_refresh_token_fee() {
+    let (governance, _, test) = setup();
+    approve_hostile(&governance, &test, 1);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(25u8)));
+    let refresh = vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
+    assert_inert(&run(governance.validate_settings(refresh)).unwrap(), 3);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_pause_token() {
+    let (governance, _, test) = setup();
+    approve_hostile(&governance, &test, 1);
+    let pause = vec![pause_token(1, true)];
+    assert_inert(&run(governance.validate_safety(pause)).unwrap(), 2);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_unpause_token() {
+    let (governance, env, test) = setup();
+    let token = approve_hostile(&governance, &test, 1);
+    self_pause(&env, token);
+    test.reply_fee(LedgerOutcome::Ok(Nat::from(30u8)));
+    let unpause = vec![pause_token(1, false)];
+    assert_inert(&run(governance.validate_safety(unpause)).unwrap(), 3);
+}
+
+#[test]
+fn fix_voter_texts_escape_markdown_in_collect_protocol_fees() {
+    let (governance, env, test) = setup();
+    let token = approve_hostile(&governance, &test, 1);
+    give_protocol_fees(&env, token, 1_000);
+    for amount in [Some(400), None] {
+        let collection = vec![collect(1, amount, user(5))];
+        assert_inert(&run(governance.validate_treasury(collection)).unwrap(), 3);
+    }
+}
+
+/// Refusals are plain text: the SNS shows a refused validation's text to the proposer and a
+/// failed execution's text as the proposal's failure reason, both as written. So a ledger's
+/// symbol and its reject messages show there with their hidden characters escaped, and
+/// without the markdown escape of voter texts, which would show as stray backslashes.
+#[test]
+fn fix_refusals_show_ledger_texts_plain() {
+    let (governance, _, test) = setup();
+    honest(&test, HOSTILE, 8, 10);
+    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger's symbol is \"{HOSTILE}\", not \"TKN\""
+        ))
+    );
+    honest(&test, "TKN", 8, 10);
+    let refusal = run(governance.execute_settings(vec![approve_token(1, HOSTILE, 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger's symbol is \"TKN\", not \"{HOSTILE}\""
+        ))
+    );
+
+    test.reply_metadata(LedgerOutcome::CalleeFailed {
+        reject_code: 5,
+        message: ErrorText::new(HOSTILE),
+    });
+    honest(&test, "TKN", 8, 10);
+    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    assert_eq!(
+        refusal,
+        Err(format!(
+            "action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call \
+             (reject code 5): {HOSTILE}"
+        ))
+    );
+}
+
+/// An approval pins the module hash and the controllers voters reviewed. The validator refuses
+/// a ledger that has others, and so does the executor when they changed during the vote:
+/// nothing is approved and no event is written.
+#[test]
+fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
+    let (governance, _, test) = setup();
+    let names = ["ICRC-1", "ICRC-2", "ICRC-3"];
+    let ledger_with = |module_hash: [u8; 32], controllers: Vec<Principal>| CanisterInfoResult {
+        module_hash: Some(module_hash.to_vec()),
+        controllers,
+        ..canister_info(None)
+    };
+    let refused = |text: String| format!("action 1 of 1 (ApproveToken): {text}");
+    let other_code = || {
+        refused(format!(
+            "the ledger's module hash is {}, not {}",
+            "cd".repeat(32),
+            "ab".repeat(32)
+        ))
+    };
+    let start = (log_len(), dump());
+
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with([0xCD; 32], controllers()),
+    );
+    assert_eq!(
+        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(other_code())
+    );
+    let more = vec![user(0xC1), user(0xC2), stranger()];
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, more.clone()),
+    );
+    assert_eq!(
+        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(refused(format!(
+            "the ledger's controllers are {}, not {}",
+            text::principals(&more),
+            text::principals(&controllers())
+        )))
+    );
+
+    // The validator read the ledger the proposal pins; the code changed before the executor
+    // read it.
+    honest(&test, "TKN", 8, 10);
+    let shown = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])).unwrap();
+    assert!(
+        shown.contains(
+            "The proposal pins these controllers and this module hash: if the ledger has \
+             others when the proposal executes, the approval fails."
+        ),
+        "{shown}"
+    );
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with([0xCD; 32], controllers()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(other_code())
+    );
+    // A controller was added before the executor read the ledger.
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, more.clone()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(refused(format!(
+            "the ledger's controllers are {}, not {}",
+            text::principals(&more),
+            text::principals(&controllers())
+        )))
+    );
+    assert_eq!((log_len(), dump()), start);
+
+    // The same controllers in another order are the ones pinned.
+    let reversed: Vec<Principal> = controllers().into_iter().rev().collect();
+    answers(
+        &test,
+        ("TKN", 8, 10),
+        &names,
+        ledger_with(MODULE_HASH, reversed.clone()),
+    );
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Ok(())
+    );
+    let token = read_state(|state| state.store.token_by_ledger(&ledger(1))).unwrap();
+    let row = token_row(token);
+    assert_eq!(
+        (row.ledger_module_hash, row.ledger_controllers),
+        (Some(MODULE_HASH), reversed)
+    );
+    assert_log_rebuilds();
+}
+
+/// Stores `fee` for `token` as custody does when a ledger answered BadFee.
+fn custody_stores_fee(env: &TestEnv, token: TokenId, fee: u128) {
+    let mut row = token_row(token);
+    let kind = EventKind::TokenFeeUpdated {
+        token,
+        old_fee: row.fee,
+        new_fee: fee,
+        by: TokenFeeBy::Dex,
+    };
+    row.fee = fee;
+    change_books(env, kind, |overlay| overlay.set_token(token, row));
+}
+
+/// Custody stores a fee it learned from the ledger while the DEX waits for the fee a proposal
+/// reads, and the read then answers 20, an older fee. The DEX holds a fee the read did not
+/// see, so the executor keeps it: a refresh writes nothing, and an unpause resumes the token
+/// with the newer fee. A validator refuses instead, as its text would show a stale fee.
+#[test]
+fn fix_refresh_token_fee_keeps_a_newer_fee() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    let refresh = || vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
+
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running = start(async move { executor.execute_settings(refresh()).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 30);
+    let after_custody = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(token_row(token).fee, 30);
+    assert_eq!(log_len(), after_custody);
+
+    let release = test.hold_fee();
+    let validator = governance.clone();
+    let mut running = start(async move { validator.validate_settings(refresh()).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 40);
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(
+        running.poll(),
+        Some(Err(changed_during_reads("RefreshTokenFee", 1)))
+    );
+    assert_eq!(token_row(token).fee, 40);
+
+    self_pause(&env, token);
+    let release = test.hold_fee();
+    let executor = governance.clone();
+    let mut running =
+        start(async move { executor.execute_safety(vec![pause_token(1, false)]).await });
+    assert_eq!(running.poll(), None);
+    custody_stores_fee(&env, token, 30);
+    let after_custody = log_len();
+    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    assert_eq!(
+        events_since(after_custody),
+        vec![EventKind::TokenPauseChanged {
+            token,
+            paused: false,
+            by: TokenPauseBy::Sns,
+        }]
+    );
+    let row = token_row(token);
+    assert_eq!((row.paused, row.fee), (false, 30));
     assert_log_rebuilds();
 }

@@ -53,6 +53,14 @@ fn treasury(action: &TreasuryAction) -> (Action<'_>, Read) {
     (Action::Treasury(action), Read::Unread)
 }
 
+/// A fee read that began while the DEX held fee 10 for the token, as `state()` stores it.
+fn fee_read(fee: Result<u128, ReadError>) -> Read {
+    Read::Fee {
+        fee,
+        held: Some(10),
+    }
+}
+
 fn plan_on<S: Store>(store: &S, actions: &[(Action<'_>, Read)]) -> Result<Vec<Planned>, Refused> {
     plan(store, context(10), actions)
 }
@@ -71,13 +79,25 @@ fn steps<S: Store>(store: &S, action: (Action<'_>, Read)) -> Vec<Step> {
     planned.remove(0).steps
 }
 
+/// An approval of ledger 9 that pins the module hash and the controller of `facts()`.
 fn approve_action(symbol: &str, fee: Nat) -> SettingsAction {
+    pinned_approval(symbol, fee, vec![0xAB; 32], vec![user(0xC1)])
+}
+
+fn pinned_approval(
+    symbol: &str,
+    fee: Nat,
+    module_hash: Vec<u8>,
+    controllers: Vec<Principal>,
+) -> SettingsAction {
     SettingsAction::ApproveToken {
         ledger: ledger(9),
         symbol: symbol.to_owned(),
         decimals: 6,
         fee,
         ledger_kind: WireLedgerKind::Other,
+        ledger_module_hash: module_hash,
+        ledger_controllers: controllers,
     }
 }
 
@@ -99,7 +119,7 @@ fn facts() -> LedgerFacts {
         minting_account: None,
         standards: ["ICRC-1", "ICRC-2"].map(str::to_owned).to_vec(),
         controllers: vec![user(0xC1)],
-        module_hash: None,
+        module_hash: Some([0xAB; 32]),
     }
 }
 
@@ -231,15 +251,12 @@ fn each_action_is_checked_against_the_state_and_the_actions_before_it() {
 fn an_approval_before_the_reads_checks_the_proposal_values_alone() {
     let state = state();
     let action = approve_action("ckUSDC", Nat::from(10_000u32));
-    let expected = LedgerFacts {
-        controllers: Vec::new(),
-        ..facts()
-    };
+    // The stated values, and the module hash and the controllers the proposal pins.
     assert_eq!(
         steps(&state.store, settings(&action)),
         vec![Step::Change(Change::ApproveToken {
             approval: approval(),
-            facts: Box::new(expected),
+            facts: Box::new(facts()),
         })]
     );
     let long = approve_action(&"S".repeat(33), Nat::from(1u8));
@@ -255,10 +272,100 @@ fn an_approval_before_the_reads_checks_the_proposal_values_alone() {
         decimals: 8,
         fee: Nat::from(10u8),
         ledger_kind: WireLedgerKind::Dfinity,
+        ledger_module_hash: vec![0xAB; 32],
+        ledger_controllers: Vec::new(),
     };
     assert_eq!(
         problem(&state.store, settings(&approved)),
         Problem::Rule(ActionError::AlreadyApproved { ledger: ledger(1) })
+    );
+}
+
+/// The module hash and the controllers an approval pins must be the ledger's own, controllers
+/// in any order: before the reads the plan checks only their form, after them their values.
+#[test]
+fn an_approval_checks_the_module_hash_and_the_controllers_it_pins() {
+    let state = state();
+    let fee = || Nat::from(10_000u32);
+    let short = pinned_approval("ckUSDC", fee(), vec![0xAB; 31], vec![user(0xC1)]);
+    assert_eq!(
+        problem(&state.store, settings(&short)),
+        Problem::ModuleHashLength { len: 31 }
+    );
+    let crowded = pinned_approval("ckUSDC", fee(), vec![0xAB; 32], (0..11).map(user).collect());
+    assert_eq!(
+        problem(&state.store, settings(&crowded)),
+        Problem::TooManyControllers { count: 11 }
+    );
+    let ten = pinned_approval("ckUSDC", fee(), vec![0xAB; 32], (0..10).map(user).collect());
+    assert_eq!(steps(&state.store, settings(&ten)).len(), 1);
+
+    let action = approve_action("ckUSDC", fee());
+    let read = |facts| (Action::Settings(&action), Read::Facts(Ok(facts)));
+    let other_code = LedgerFacts {
+        module_hash: Some([0xCD; 32]),
+        ..facts()
+    };
+    assert_eq!(
+        problem(&state.store, read(other_code)),
+        Problem::ModuleHashMismatch {
+            expected: [0xAB; 32],
+            found: Some([0xCD; 32])
+        }
+    );
+    let no_code = LedgerFacts {
+        module_hash: None,
+        ..facts()
+    };
+    assert_eq!(
+        problem(&state.store, read(no_code)),
+        Problem::ModuleHashMismatch {
+            expected: [0xAB; 32],
+            found: None
+        }
+    );
+    for controllers in [
+        vec![user(0xC1), user(0xC2)],
+        Vec::new(),
+        vec![user(0xC1), user(0xC1)],
+    ] {
+        let others = LedgerFacts {
+            controllers: controllers.clone(),
+            ..facts()
+        };
+        assert_eq!(
+            problem(&state.store, read(others)),
+            Problem::ControllersMismatch {
+                expected: vec![user(0xC1)],
+                found: controllers
+            }
+        );
+    }
+
+    let two = pinned_approval(
+        "ckUSDC",
+        fee(),
+        vec![0xAB; 32],
+        vec![user(0xC2), user(0xC1)],
+    );
+    let in_other_order = LedgerFacts {
+        controllers: vec![user(0xC1), user(0xC2)],
+        ..facts()
+    };
+    let planned = plan_on(
+        &state.store,
+        &[(
+            Action::Settings(&two),
+            Read::Facts(Ok(in_other_order.clone())),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        planned[0].steps,
+        vec![Step::Change(Change::ApproveToken {
+            approval: approval(),
+            facts: Box::new(in_other_order),
+        })]
     );
 }
 
@@ -275,7 +382,7 @@ fn an_approval_after_the_reads_checks_what_the_ledger_answered() {
             facts: Box::new(facts()),
         })]
     );
-    assert!(planned[0].text.starts_with("Approve ckUSDC (ledger "));
+    assert!(planned[0].text.starts_with("Approve \"ckUSDC\" (ledger "));
     let other_fee = LedgerFacts {
         fee: 20_000,
         ..facts()
@@ -293,7 +400,7 @@ fn an_approval_after_the_reads_checks_what_the_ledger_answered() {
         Problem::Read(failed)
     );
     assert_eq!(
-        problem(&state.store, (Action::Settings(&action), Read::Fee(Ok(1)))),
+        problem(&state.store, (Action::Settings(&action), fee_read(Ok(1)))),
         Problem::NotRead
     );
 }
@@ -312,9 +419,9 @@ fn a_fee_refresh_stores_the_fee_read_or_the_current_one_before_the_reads() {
     };
     assert_eq!(steps(&state.store, settings(&action)), refresh(10));
     let read = |read| (Action::Settings(&action), read);
-    assert_eq!(steps(&state.store, read(Read::Fee(Ok(25)))), refresh(25));
+    assert_eq!(steps(&state.store, read(fee_read(Ok(25)))), refresh(25));
     assert_eq!(
-        problem(&state.store, read(Read::Fee(Err(ReadError::FeeTooLarge)))),
+        problem(&state.store, read(fee_read(Err(ReadError::FeeTooLarge)))),
         Problem::Read(ReadError::FeeTooLarge)
     );
     assert_eq!(
@@ -541,12 +648,9 @@ fn a_token_pause_names_the_sns_and_an_unpause_stores_a_changed_fee_first() {
     assert_eq!(steps(&paused, safety(&pause(false))), vec![resume.clone()]);
     let unpause = pause(false);
     let read = |read| (Action::Safety(&unpause), read);
+    assert_eq!(steps(&paused, read(fee_read(Ok(10)))), vec![resume.clone()]);
     assert_eq!(
-        steps(&paused, read(Read::Fee(Ok(10)))),
-        vec![resume.clone()]
-    );
-    assert_eq!(
-        steps(&paused, read(Read::Fee(Ok(30)))),
+        steps(&paused, read(fee_read(Ok(30)))),
         vec![
             Step::Change(Change::UpdateTokenFee {
                 token,
@@ -557,7 +661,7 @@ fn a_token_pause_names_the_sns_and_an_unpause_stores_a_changed_fee_first() {
         ]
     );
     assert_eq!(
-        problem(&paused, read(Read::Fee(Err(ReadError::FeeTooLarge)))),
+        problem(&paused, read(fee_read(Err(ReadError::FeeTooLarge)))),
         Problem::Read(ReadError::FeeTooLarge)
     );
     assert_eq!(
@@ -587,10 +691,10 @@ fn collecting_protocol_fees_plans_one_withdrawal() {
     );
     assert!(planned[0]
         .text
-        .starts_with("Send 400 (0.000004 TKN) of protocol fees"));
+        .starts_with("Send 400 (0.000004 \"TKN\") of protocol fees"));
     let all = plan_on(&fees, &[treasury(&collect(ledger(1), None, wire(user(5))))]).unwrap();
     assert!(
-        all[0].text.ends_with(": 990 (0.0000099 TKN) now."),
+        all[0].text.ends_with(": 990 (0.0000099 \"TKN\") now."),
         "{}",
         all[0].text
     );
@@ -735,6 +839,40 @@ fn every_problem_reads_as_text() {
             "the token changed while the DEX waited for a ledger; propose again".to_owned(),
         ),
         (
+            Problem::ModuleHashLength { len: 31 },
+            "ledger_module_hash has 31 bytes, not 32".to_owned(),
+        ),
+        (
+            Problem::TooManyControllers { count: 11 },
+            "ledger_controllers names 11 principals; a canister has at most 10 controllers"
+                .to_owned(),
+        ),
+        (
+            Problem::ModuleHashMismatch {
+                expected: [0xAB; 32],
+                found: Some([0xCD; 32]),
+            },
+            format!(
+                "the ledger's module hash is {}, not {}",
+                "cd".repeat(32),
+                "ab".repeat(32)
+            ),
+        ),
+        (
+            Problem::ModuleHashMismatch {
+                expected: [0xAB; 32],
+                found: None,
+            },
+            format!("the ledger's module hash is none, not {}", "ab".repeat(32)),
+        ),
+        (
+            Problem::ControllersMismatch {
+                expected: vec![Principal::anonymous()],
+                found: Vec::new(),
+            },
+            "the ledger's controllers are [], not [2vxsx-fae]".to_owned(),
+        ),
+        (
             Problem::FeeTier(FeeTierError::Fee { pips: 1_000_000 }),
             "a tier fee must be below 1000000 pips, not 1000000".to_owned(),
         ),
@@ -823,7 +961,7 @@ fn every_rule_reads_as_text() {
                 expected: "X".to_owned(),
                 found: "X\n2. Pause swaps\u{202E}".to_owned(),
             },
-            "the ledger's symbol is \"X\\n2. Pause swaps\\u{202e}\", not \"X\"",
+            r#"the ledger's symbol is "X\u{a}2. Pause swaps\u{202e}", not "X""#,
         ),
         (
             ActionError::DecimalsMismatch {
@@ -961,7 +1099,7 @@ fn an_executor_plan_skips_what_is_already_done_and_a_validator_plan_refuses_it()
         ledger: ledger(1),
         paused: false,
     };
-    let read = (Action::Safety(&resume), Read::Fee(Ok(10)));
+    let read = (Action::Safety(&resume), fee_read(Ok(10)));
     assert_eq!(
         plan(&store, executing(10), &[read]).unwrap()[0].steps,
         vec![Step::Change(Change::SetTokenPaused {

@@ -54,7 +54,7 @@ fn whole_tokens_put_the_point_where_the_decimals_say() {
     }
     let tiny = format!("0.{}5", "0".repeat(254));
     assert_eq!(whole_tokens(5, u8::MAX), tiny);
-    assert_eq!(amount(10_000, "ckUSDC", 6), "10000 (0.01 ckUSDC)");
+    assert_eq!(amount(10_000, "ckUSDC", 6), "10000 (0.01 \"ckUSDC\")");
 }
 
 #[test]
@@ -137,12 +137,14 @@ fn snapshot_approve_token_for_dfinity_ledger_code() {
     assert_eq!(
         approve_token(&approval(LedgerKind::Dfinity), &facts()),
         format!(
-            "Approve ckUSDC (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
-             ckUSDC). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: \
+            "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 \
+             (0.01 \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: \
              sv3dd-oaaaa-aaaar-qacoa-cai. Ledger controllers: [r7inp-6aaaa-aaaaa-aaabq-cai]. \
-             Module hash: {hash}. Kind: DFINITY ledger code; compare this hash with DFINITY's \
-             published ledger releases before voting. After approval anyone can create pools \
-             pairing ckUSDC with any other approved token."
+             Module hash: {hash}. The proposal pins these controllers and this module hash: if \
+             the ledger has others when the proposal executes, the approval fails. Kind: \
+             DFINITY ledger code; compare this hash with DFINITY's published ledger releases \
+             before voting. After approval anyone can create pools pairing \"ckUSDC\" with any \
+             other approved token."
         )
     );
 }
@@ -157,55 +159,62 @@ fn snapshot_approve_token_for_a_custom_ledger_without_minter_or_code() {
     };
     assert_eq!(
         approve_token(&approval(LedgerKind::Other), &facts),
-        "Approve ckUSDC (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
-         ckUSDC). Standards: ICRC-1, ICRC-2, ICRC-3. Minting account: none. Ledger \
-         controllers: []. Module hash: none. Kind: custom ledger. If a reply from this ledger \
-         is lost, that transfer stays open until an SNS upgrade settles it. After approval \
-         anyone can create pools pairing ckUSDC with any other approved token."
+        "Approve \"ckUSDC\" (ledger xevnm-gaaaa-aaaar-qafnq-cai). Decimals 6, fee 10000 (0.01 \
+         \"ckUSDC\"). Standards: ICRC\\-1, ICRC\\-2, ICRC\\-3. Minting account: none. Ledger \
+         controllers: []. Module hash: none. The proposal pins these controllers and this \
+         module hash: if the ledger has others when the proposal executes, the approval fails. \
+         Kind: custom ledger. If a reply from this ledger is lost, that transfer stays open \
+         until an SNS upgrade settles it. After approval anyone can create pools pairing \
+         \"ckUSDC\" with any other approved token."
     );
 }
 
 #[test]
-fn an_approval_names_ten_standards_at_most_each_cut_short() {
-    let long = "X".repeat(40);
+fn an_approval_names_ten_icrc_standards_at_most_and_counts_the_rest() {
     let mut names: Vec<String> = (1..=11).map(|n| format!("ICRC-{n}")).collect();
-    names.insert(0, long);
+    names.insert(0, "X".repeat(40));
     let facts = LedgerFacts {
         standards: names,
         ..facts()
     };
     let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
-    let shown = format!(
-        "Standards: {}, ICRC-1, ICRC-2, ICRC-3, ICRC-4, ICRC-5, ICRC-6, ICRC-7, ICRC-8, ICRC-9 \
-         and 2 more.",
-        "X".repeat(32)
-    );
-    assert!(text.contains(&shown), "{text}");
-    // A name is cut between two characters.
+    let shown = r"Standards: ICRC\-1, ICRC\-2, ICRC\-3, ICRC\-4, ICRC\-5, ICRC\-6, ICRC\-7, ICRC\-8, ICRC\-9, ICRC\-10 and 1 more; 1 other entry not shown. Minting account";
+    assert!(text.contains(shown), "{text}");
+    // An escaped text is cut between two characters.
     assert_eq!(escaped("ééé", 3), "é");
     assert_eq!(escaped("abc", 0), "");
 }
 
-/// A hostile ledger's text grows when it is escaped: a control byte shows as five or six. It
-/// is escaped first and cut after, so each of ten standard names of 32 control bytes stays
-/// within its 32 bytes, and none is cut inside an escape.
+/// Only "ICRC-" and one to five digits is a standard's name the text shows; a ledger that lists
+/// nothing else shows a count, and one that lists nothing shows none.
 #[test]
-fn standards_of_control_characters_stay_within_their_cap_after_escaping() {
-    let facts = LedgerFacts {
-        standards: vec!["\u{1}".repeat(32); 10],
-        ..facts()
-    };
-    let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
-    let shown = text
-        .split_once("Standards: ")
-        .and_then(|(_, rest)| rest.split_once(". Minting account"))
-        .map(|(names, _)| names)
-        .unwrap();
-    let names: Vec<&str> = shown.split(", ").collect();
-    assert_eq!(names.len(), 10);
-    for name in names {
-        assert!(name.len() <= MAX_STANDARD_BYTES, "{name}");
-        assert_eq!(name, "\\u{1}".repeat(6));
+fn standards_of_any_other_form_are_only_counted() {
+    for (names, shown) in [
+        (vec!["\u{1}".repeat(32); 10], "10 other entries not shown"),
+        (
+            [
+                "ICRC-123456",
+                "ICRC-",
+                "ICRC-1a",
+                "icrc-1",
+                " ICRC-1",
+                "ICRC-99999",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            r"ICRC\-99999; 5 other entries not shown",
+        ),
+        (Vec::new(), "none"),
+    ] {
+        let facts = LedgerFacts {
+            standards: names,
+            ..facts()
+        };
+        let text = approve_token(&approval(LedgerKind::Dfinity), &facts);
+        assert!(
+            text.contains(&format!("Standards: {shown}. Minting account")),
+            "{text}"
+        );
     }
 }
 
@@ -226,9 +235,9 @@ fn snapshot_refresh_token_fee() {
     let token = token("ckBTC", 8, u128::MAX);
     assert_eq!(
         refresh_token_fee(&token, 10),
-        "Read the fee of ckBTC again: its ledger says 10 (0.0000001 ckBTC) now; the DEX has \
-         340282366920938463463374607431768211455 (3402823669209384634633746074317.68211455 \
-         ckBTC)."
+        "Read the fee of \"ckBTC\" again: its ledger says 10 (0.0000001 \"ckBTC\") now; the \
+         DEX has 340282366920938463463374607431768211455 \
+         (3402823669209384634633746074317.68211455 \"ckBTC\")."
     );
 }
 
@@ -286,7 +295,7 @@ fn snapshot_set_paused_shows_every_switch() {
         set_paused(old, &update),
         "Set the pause switches. swaps: running → paused; add_liquidity: unchanged (running); \
          remove_liquidity: unchanged (running); deposits: unchanged (paused); withdrawals: \
-         unchanged (running)."
+         running → running."
     );
     let all = PauseUpdate {
         add_liquidity: Some(true),
@@ -297,14 +306,15 @@ fn snapshot_set_paused_shows_every_switch() {
     assert_eq!(
         set_paused(old, &all),
         "Set the pause switches. swaps: unchanged (running); add_liquidity: running → paused; \
-         remove_liquidity: unchanged (running); deposits: paused → running; withdrawals: \
+         remove_liquidity: running → running; deposits: paused → running; withdrawals: \
          unchanged (running)."
     );
 }
 
-/// A switch set to the value it has reads "unchanged", never "running → running".
+/// A switch set to the value it has reads "running → running" or "paused → paused", never
+/// "unchanged": the executor writes it, whatever it is by then.
 #[test]
-fn a_switch_set_to_its_value_reads_unchanged() {
+fn a_switch_set_to_its_value_reads_old_to_new() {
     let old = PauseState {
         deposits: true,
         ..PauseState::default()
@@ -316,8 +326,8 @@ fn a_switch_set_to_its_value_reads_unchanged() {
     };
     assert_eq!(
         set_paused(old, &same),
-        "Set the pause switches. swaps: unchanged (running); add_liquidity: unchanged \
-         (running); remove_liquidity: unchanged (running); deposits: unchanged (paused); \
+        "Set the pause switches. swaps: running → running; add_liquidity: unchanged \
+         (running); remove_liquidity: unchanged (running); deposits: paused → paused; \
          withdrawals: unchanged (running)."
     );
 }
@@ -338,8 +348,9 @@ fn snapshot_set_guardians() {
 fn snapshot_pause_token() {
     assert_eq!(
         pause_token(&token("ckBTC", 8, 10)),
-        "Pause ckBTC: deposits and withdrawals of ckBTC, swaps and quotes through its pools, \
-         and every liquidity action in its pools stop. Transfers already sent still settle."
+        "Pause \"ckBTC\": deposits and withdrawals of \"ckBTC\", swaps and quotes through its \
+         pools, and every liquidity action in its pools stop. Transfers already sent still \
+         settle."
     );
 }
 
@@ -350,10 +361,10 @@ fn snapshot_unpause_token_names_who_paused_it() {
         paused_by: by,
         ..token("ckBTC", 8, u128::MAX)
     };
-    let fees = "Its ledger's fee is 10 (0.0000001 ckBTC) now; the DEX has \
+    let fees = "Its ledger's fee is 10 (0.0000001 \"ckBTC\") now; the DEX has \
                 340282366920938463463374607431768211455 \
-                (3402823669209384634633746074317.68211455 ckBTC) and stores the ledger's fee \
-                first.";
+                (3402823669209384634633746074317.68211455 \"ckBTC\") and stores the ledger's \
+                fee first.";
     for (by, who) in [
         (
             Some(TokenPauseBy::Dex {
@@ -368,7 +379,7 @@ fn snapshot_unpause_token_names_who_paused_it() {
     ] {
         assert_eq!(
             unpause_token(&paused(by), 10),
-            format!("Unpause ckBTC{who}. {fees}")
+            format!("Unpause \"ckBTC\"{who}. {fees}")
         );
     }
 }
@@ -387,8 +398,8 @@ fn snapshot_collect_protocol_fees() {
             &to,
             false
         ),
-        "Send 1234500000 (1234.5 ckUSDC) of protocol fees to 2vxsx-fae. The protocol fees of \
-         ckUSDC pay it plus the ledger fee 10000 (0.01 ckUSDC)."
+        "Send 1234500000 (1234.5 \"ckUSDC\") of protocol fees to 2vxsx-fae. The protocol fees \
+         of \"ckUSDC\" pay it plus the ledger fee 10000 (0.01 \"ckUSDC\")."
     );
     assert_eq!(
         collect_protocol_fees(
@@ -400,35 +411,58 @@ fn snapshot_collect_protocol_fees() {
             &to,
             true
         ),
-        "Send all protocol fees of ckUSDC to 2vxsx-fae, less the ledger fee 10000 (0.01 \
-         ckUSDC): 990000 (0.99 ckUSDC) now."
+        "Send all protocol fees of \"ckUSDC\" to 2vxsx-fae, less the ledger fee 10000 (0.01 \
+         \"ckUSDC\"): 990000 (0.99 \"ckUSDC\") now."
     );
 }
 
+/// The Rust escape shows hidden characters, backslashes and quotes; the markdown escape then
+/// puts a backslash before every ASCII punctuation character, so markdown shows the Rust
+/// escape as written: `\\u\{a\}` renders as `\u{a}`.
 #[test]
 fn escaping_shows_every_hidden_character_and_doubles_backslashes() {
     let all = |text| escaped(text, usize::MAX);
-    assert_eq!(all("X\n2. Pause swaps"), "X\\u{a}2. Pause swaps");
-    assert_eq!(all("ck\u{202E}CDSU"), "ck\\u{202e}CDSU");
+    assert_eq!(all("X\n2. Pause swaps"), r"X\\u\{a\}2\. Pause swaps");
+    assert_eq!(all("ck\u{202E}CDSU"), r"ck\\u\{202e\}CDSU");
     assert_eq!(
         all("\u{FEFF}a\u{2028}b\u{E0041}"),
-        "\\u{feff}a\\u{2028}b\\u{e0041}"
+        r"\\u\{feff\}a\\u\{2028\}b\\u\{e0041\}"
     );
-    assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), "ckBTC\\u{3164}\\u{fe0f}");
-    assert_eq!(all("a\\u{a}b"), "a\\\\u{a}b");
+    assert_eq!(all("ckBTC\u{3164}\u{FE0F}"), r"ckBTC\\u\{3164\}\\u\{fe0f\}");
+    assert_eq!(all(r"a\u{a}b"), r"a\\\\u\{a\}b");
+    assert_eq!(all(r#"say "hi""#), r#"say \\\"hi\\\""#);
     assert_eq!(all("ckUSDC \u{20AC}"), "ckUSDC \u{20AC}");
+    assert_eq!(all("**x** [y](z) # h"), r"\*\*x\*\* \[y\]\(z\) \# h");
+}
+
+/// A refusal's text is plain: the same Rust escape of hidden characters, backslashes and
+/// quotes, and the same cut after it, but no markdown escape, so it reads as written.
+#[test]
+fn a_plain_text_escapes_hidden_characters_but_not_markdown() {
+    let all = |text| plain(text, usize::MAX);
+    assert_eq!(all("X\n2. Pause swaps"), r"X\u{a}2. Pause swaps");
+    assert_eq!(all("ck\u{202E}CDSU"), r"ck\u{202e}CDSU");
+    assert_eq!(all(r"a\u{a}b"), r"a\\u{a}b");
+    assert_eq!(all(r#"say "hi""#), r#"say \"hi\""#);
+    assert_eq!(all("**x** [y](z) # h"), "**x** [y](z) # h");
+    assert_eq!(plain("a\n", 5), "a");
+    assert_eq!(plain("a\n", 6), r"a\u{a}");
+    assert_eq!(plain(r"a\b", 2), "a");
+    assert_eq!(plain_symbol("X\n**"), r#""X\u{a}**""#);
 }
 
 /// Escaping comes first and the cut after it, between two pieces: an escape or a doubled
 /// backslash shows whole or not at all.
 #[test]
 fn an_escaped_text_is_cut_after_escaping_and_never_inside_an_escape() {
-    assert_eq!(escaped("a\n", 5), "a");
-    assert_eq!(escaped("a\n", 6), "a\\u{a}");
-    assert_eq!(escaped("a\\b", 2), "a");
-    assert_eq!(escaped("a\\b", 3), "a\\\\");
-    assert_eq!(escaped("\u{E0041}x", 8), "");
-    assert_eq!(escaped("\u{E0041}x", 10), "\\u{e0041}x");
+    assert_eq!(escaped("a\n", 8), "a");
+    assert_eq!(escaped("a\n", 9), r"a\\u\{a\}");
+    assert_eq!(escaped(r"a\b", 4), "a");
+    assert_eq!(escaped(r"a\b", 5), r"a\\\\");
+    assert_eq!(escaped("\u{E0041}x", 11), "");
+    assert_eq!(escaped("\u{E0041}x", 13), r"\\u\{e0041\}x");
+    assert_eq!(escaped("a*", 2), "a");
+    assert_eq!(escaped("a*", 3), r"a\*");
     // A cut text shows nothing after it, even a piece that would still fit.
     assert_eq!(escaped("\nab", 3), "");
 }
@@ -438,7 +472,7 @@ fn an_escaped_text_is_cut_after_escaping_and_never_inside_an_escape() {
 #[test]
 fn every_text_escapes_what_a_ledger_supplied() {
     let injected = "X\n2. Pause swaps\u{202E}";
-    let shown = "X\\u{a}2. Pause swaps\\u{202e}";
+    let shown = r"X\\u\{a\}2\. Pause swaps\\u\{202e\}";
     let answered = LedgerFacts {
         symbol: injected.to_owned(),
         standards: vec!["ICRC-1".to_owned(), injected.to_owned()],
@@ -468,7 +502,7 @@ fn every_text_escapes_what_a_ledger_supplied() {
     }
     let standards_shown = approve_token(&stated, &answered);
     assert!(
-        standards_shown.contains(&format!("Standards: ICRC-1, {shown}.")),
+        standards_shown.contains(r"Standards: ICRC\-1; 1 other entry not shown."),
         "{standards_shown}"
     );
 }

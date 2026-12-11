@@ -3,9 +3,17 @@
 //!
 //! An approval reads the ledger's metadata, fee, minting account and standards, asks the
 //! management canister for its controllers and module hash, and makes one
-//! `icrc2_transfer_from` call that can move nothing: from an account of the DEX that never
-//! approved anyone, for 0 tokens. A ledger that lists ICRC-2 answers it with its own error; a
-//! ledger that only claims ICRC-2 cannot answer it at all.
+//! `icrc2_transfer_from` call, the ICRC-2 check: 1 token from an account of the DEX that never
+//! approved anyone. A ledger that enforces allowances refuses it with its own error, which
+//! shows it has a working `icrc2_transfer_from`; a ledger that only claims ICRC-2 cannot answer
+//! it at all. A ledger that executes the check does not enforce allowances: it moves 1 unit
+//! from the check subaccount, and the approval is refused.
+//!
+//! The amount is 1, not 0: DFINITY's ledger checks the allowance against the amount plus the
+//! fee before it touches a balance. With a fee of 0 and an amount of 0 that check passes, and
+//! once anyone has sent the probe account a unit the call traps, so one unit would block the
+//! approval of every zero-fee token. With an amount of 1 the allowance check refuses it,
+//! whatever the fee: no spender was ever approved.
 
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc::generic_metadata_value::MetadataValue;
@@ -15,26 +23,41 @@ use swapic_dex_core::governance::LedgerFacts;
 use swapic_dex_core::journal::ErrorText;
 use swapic_dex_core::types::Account;
 
-use super::text::escaped;
+use super::text::plain;
 use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::wire::u128_from_nat;
 
-/// The subaccount the `icrc2_transfer_from` of an approval takes 0 tokens from. The DEX
-/// approves no spender for any of its accounts, so no ledger can move anything from it.
+/// The subaccount the `icrc2_transfer_from` of an approval asks 1 token from. The DEX
+/// approves no spender for any of its accounts, so a ledger that enforces allowances refuses
+/// the check; one that executes it anyway moves 1 unit from this subaccount.
 pub const PROBE_SUBACCOUNT: [u8; 32] = [0xFF; 32];
 
 /// The metadata keys of the symbol and the decimals.
 pub const SYMBOL_KEY: &str = "icrc1:symbol";
 pub const DECIMALS_KEY: &str = "icrc1:decimals";
 
+/// How a call ended without a reply of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoReply {
+    /// The bounded wait ended first.
+    WaitEnded { reject_code: u32 },
+    /// The canister failed the call, or does not have the method.
+    CalleeFailed { reject_code: u32 },
+    /// The call did not reach the canister.
+    NotReached { reject_code: Option<u32> },
+    /// The reply did not decode.
+    Undecodable,
+}
+
 /// Why a ledger read gave no value the DEX can use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The call got no reply of its type: the bounded wait ended, the canister failed the
-    /// call or does not have the method, or the reply did not decode.
+    /// The call got no reply of its type; `message` is what the IC or the ledger said, which a
+    /// refusal shows `plain`.
     NoAnswer {
         method: &'static str,
-        reason: ErrorText,
+        why: NoReply,
+        message: ErrorText,
     },
     /// `icrc1_metadata` has no entry `key`.
     MissingMetadata { key: &'static str },
@@ -44,6 +67,9 @@ pub enum ReadError {
     FeeTooLarge,
     /// The management canister gave a module hash that is not 32 bytes.
     BadModuleHash { len: usize },
+    /// The ledger executed the ICRC-2 check, which no allowance permits: it does not enforce
+    /// allowances.
+    CheckExecuted,
 }
 
 /// Reads ledgers for the governance actions.
@@ -79,8 +105,12 @@ impl<L: LedgerClient> Reader<'_, L> {
             .collect();
         let info = value("canister_info", info)?;
         let module_hash = info.module_hash.map(module_hash).transpose()?;
-        // Any reply of its type will do: a ledger error is what a real ICRC-2 ledger answers.
-        let _: Result<Nat, TransferFromError> = answer("icrc2_transfer_from", probe)?;
+        // A ledger error is what a ledger that enforces allowances answers. A block index
+        // means the ledger moved a unit no allowance permits.
+        let check: Result<Nat, TransferFromError> = answer("icrc2_transfer_from", probe)?;
+        if check.is_ok() {
+            return Err(ReadError::CheckExecuted);
+        }
         Ok(LedgerFacts {
             symbol,
             decimals,
@@ -98,8 +128,8 @@ impl<L: LedgerClient> Reader<'_, L> {
         fee_value(value("icrc1_fee", outcome)?)
     }
 
-    /// The `icrc2_transfer_from` of an approval: 0 tokens from the DEX's probe subaccount to
-    /// its default account, which a real ICRC-2 ledger refuses.
+    /// The `icrc2_transfer_from` of an approval: 1 token from the DEX's probe subaccount to
+    /// its default account, which a ledger that enforces allowances refuses for want of one.
     pub fn probe(&self) -> TransferFromArgs {
         TransferFromArgs {
             spender_subaccount: None,
@@ -111,7 +141,7 @@ impl<L: LedgerClient> Reader<'_, L> {
                 owner: self.dex,
                 subaccount: None,
             },
-            amount: Nat::from(0u8),
+            amount: Nat::from(1u8),
             fee: None,
             memo: None,
             created_at_time: None,
@@ -125,38 +155,27 @@ fn answer<T, E>(
     method: &'static str,
     outcome: LedgerOutcome<T, E>,
 ) -> Result<Result<T, E>, ReadError> {
-    let reason = match outcome {
+    let (why, message) = match outcome {
         LedgerOutcome::Ok(value) => return Ok(Ok(value)),
         LedgerOutcome::LedgerError(error) => return Ok(Err(error)),
         LedgerOutcome::Unknown {
             reject_code,
             message,
-        } => format!(
-            "no reply before the wait ended (reject code {reject_code}): {}",
-            message.as_str()
-        ),
+        } => (NoReply::WaitEnded { reject_code }, message),
         LedgerOutcome::CalleeFailed {
             reject_code,
             message,
-        } => format!(
-            "the canister failed the call (reject code {reject_code}): {}",
-            message.as_str()
-        ),
+        } => (NoReply::CalleeFailed { reject_code }, message),
         LedgerOutcome::Rejected {
             reject_code,
             message,
-        } => format!(
-            "the call did not reach the canister (reject code {}): {}",
-            reject_code.map_or_else(|| "none".to_owned(), |code| code.to_string()),
-            message.as_str()
-        ),
-        LedgerOutcome::DecodeFailed { message } => {
-            format!("the reply does not decode: {}", message.as_str())
-        }
+        } => (NoReply::NotReached { reject_code }, message),
+        LedgerOutcome::DecodeFailed { message } => (NoReply::Undecodable, message),
     };
     Err(ReadError::NoAnswer {
         method,
-        reason: ErrorText::new(&reason),
+        why,
+        message,
     })
 }
 
@@ -206,13 +225,37 @@ fn module_hash(bytes: Vec<u8>) -> Result<[u8; 32], ReadError> {
         .map_err(|_| ReadError::BadModuleHash { len: bytes.len() })
 }
 
+impl NoReply {
+    fn text(self) -> String {
+        match self {
+            Self::WaitEnded { reject_code } => {
+                format!("no reply before the wait ended (reject code {reject_code})")
+            }
+            Self::CalleeFailed { reject_code } => {
+                format!("the canister failed the call (reject code {reject_code})")
+            }
+            Self::NotReached { reject_code } => format!(
+                "the call did not reach the canister (reject code {})",
+                reject_code.map_or_else(|| "none".to_owned(), |code| code.to_string())
+            ),
+            Self::Undecodable => "the reply does not decode".to_owned(),
+        }
+    }
+}
+
 impl ReadError {
-    /// The refusal as voters and the SNS read it.
+    /// The refusal as the proposer and the SNS read it, in plain text. The message the IC or
+    /// the ledger gave shows `plain`, cut to `ErrorText::MAX_BYTES`.
     pub fn text(&self) -> String {
         match self {
-            Self::NoAnswer { method, reason } => format!(
-                "{method}: {}",
-                escaped(reason.as_str(), ErrorText::MAX_BYTES)
+            Self::NoAnswer {
+                method,
+                why,
+                message,
+            } => format!(
+                "{method}: {}: {}",
+                why.text(),
+                plain(message.as_str(), ErrorText::MAX_BYTES)
             ),
             Self::MissingMetadata { key } => format!("icrc1_metadata has no {key}"),
             Self::BadMetadata { key } => {
@@ -222,6 +265,9 @@ impl ReadError {
             Self::BadModuleHash { len } => {
                 format!("canister_info gave a module hash of {len} bytes, not 32")
             }
+            Self::CheckExecuted => "icrc2_transfer_from: the ledger executed the ICRC-2 check, \
+                                    which no allowance permits, so it does not enforce allowances"
+                .to_owned(),
         }
     }
 }

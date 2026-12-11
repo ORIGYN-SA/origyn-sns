@@ -1,5 +1,11 @@
 //! The event log: every event's stored bytes, in order, in a stable log. `State::commit` is
 //! the only writer; the tip hash lives in the counters and is certified after every append.
+//!
+//! Every event outside an upgrade leaves `UPGRADE_ROOM_BYTES` free in both of the log's
+//! memories, grown ahead while the memory manager has buckets left. Once it has none, those
+//! events are refused, but an upgrade still lands: its events (`Upgraded`, and those of the
+//! Stuck transfers it settles) use that room. So a log filled with cheap events never blocks
+//! the upgrade that fixes the DEX.
 
 use ic_stable_structures::memory_manager::{MemoryManager, VirtualMemory};
 use ic_stable_structures::{Memory, StableLog};
@@ -11,14 +17,28 @@ use crate::memory;
 /// bytes for `get_events`), well under the IC's 2 MiB reply limit.
 pub const PAGE_BYTE_CAP: usize = 1_500_000;
 
-/// The event log's memories hold all the memory manager can address: nothing was appended.
-/// (When stable memory itself cannot grow, the memory manager traps instead.)
+/// The bytes every event outside an upgrade leaves free in each of the log's memories: one
+/// wasm page, room for the largest upgrade, which settles `MAX_RESOLUTIONS` Stuck transfers
+/// (`custody::resolve`).
+pub const UPGRADE_ROOM_BYTES: u64 = 65_536;
+
+const WASM_PAGE_BYTES: u64 = 65_536;
+
+/// The bytes of one entry of the log's index.
+const INDEX_ENTRY_BYTES: u64 = 8;
+
+/// The event log's memories hold all the memory manager can address, but for the room kept
+/// for upgrades: nothing was appended. (When stable memory itself cannot grow, the memory
+/// manager traps instead.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogFull;
 
 /// Every event's stored bytes.
 pub struct EventLog<M: Memory> {
     log: StableLog<Vec<u8>, VirtualMemory<M>, VirtualMemory<M>>,
+    /// The log's two memories once more, to see how much they hold and to grow them ahead.
+    index: VirtualMemory<M>,
+    data: VirtualMemory<M>,
 }
 
 impl<M: Memory> EventLog<M> {
@@ -30,6 +50,8 @@ impl<M: Memory> EventLog<M> {
                 manager.get(memory::EVENTS_INDEX),
                 manager.get(memory::EVENTS_DATA),
             ),
+            index: manager.get(memory::EVENTS_INDEX),
+            data: manager.get(memory::EVENTS_DATA),
         }
     }
 
@@ -47,8 +69,23 @@ impl<M: Memory> EventLog<M> {
         self.log.get(id.0)
     }
 
-    /// Stores `bytes` as the next event. Only `State::commit` calls it.
+    /// Stores `bytes` as the next event, one committed outside an upgrade, and leaves
+    /// `UPGRADE_ROOM_BYTES` free in both memories after it. Only `State::commit` calls it.
     pub(crate) fn append(&mut self, bytes: &Vec<u8>) -> Result<EventId, LogFull> {
+        let length = u64::try_from(bytes.len()).map_err(|_| LogFull)?;
+        let data = self.log.data_size_bytes().saturating_add(length);
+        let index = self
+            .log
+            .index_size_bytes()
+            .saturating_add(INDEX_ENTRY_BYTES);
+        hold(&self.data, data.saturating_add(UPGRADE_ROOM_BYTES))?;
+        hold(&self.index, index.saturating_add(UPGRADE_ROOM_BYTES))?;
+        self.append_upgraded(bytes)
+    }
+
+    /// Stores `bytes`, an event an upgrade commits, as the next event: it may use the room
+    /// the other events leave. Only `State::commit` calls it.
+    pub(crate) fn append_upgraded(&mut self, bytes: &Vec<u8>) -> Result<EventId, LogFull> {
         self.log.append(bytes).map(EventId).map_err(|_| LogFull)
     }
 
@@ -72,6 +109,17 @@ impl<M: Memory> EventLog<M> {
         }
         page
     }
+}
+
+/// Grows `memory` until it holds `bytes`. `LogFull` when the memory manager has no bucket
+/// left for it; what it grew stays the memory's, unused.
+fn hold<M: Memory>(memory: &VirtualMemory<M>, bytes: u64) -> Result<(), LogFull> {
+    let pages = bytes.div_ceil(WASM_PAGE_BYTES);
+    let size = memory.size();
+    if pages > size && memory.grow(pages.saturating_sub(size)) < 0 {
+        return Err(LogFull);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

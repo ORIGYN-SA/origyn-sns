@@ -8,6 +8,7 @@ mod post_upgrade;
 use candid::Principal;
 use ic_stable_structures::Memory;
 use swapic_dex_core::events::EventKind;
+use swapic_dex_core::governance::{check_tier_fee, ActionError};
 use swapic_dex_core::store::{Overlay, Store};
 use swapic_dex_core::types::{Config, EventId, PauseState, TransferId};
 use utils::consts::SNS_GOVERNANCE_CANISTER_ID;
@@ -28,14 +29,22 @@ use crate::wire::{build_version_from_wire, fee_tier_from_wire, limits_from_wire,
 pub enum InstallError {
     /// An install takes `Args::Init`.
     UpgradeArgument,
+    /// The anonymous principal cannot be the governance canister, in test mode either.
+    GovernanceAnonymous,
+    /// The DEX cannot be its own governance canister, in test mode either.
+    GovernanceIsDex,
     /// Outside test mode, the governance canister must be ORIGYN's.
     GovernanceNotOrigyn {
         given: Principal,
     },
     CommitHash(CommitHashTooLong),
     FeeTier(FeeTierError),
+    /// A tier that AddFeeTier would refuse: `TierFeeOutOfRange`.
+    Tier(ActionError),
     FeeTiers(FeeTierListError),
     Guardians(GuardianListError),
+    /// The DEX cannot be its own guardian.
+    GuardianIsDex,
     Limits(LimitError),
     /// The event log already holds events.
     AlreadyInstalled,
@@ -68,7 +77,8 @@ pub struct Upgraded {
 }
 
 /// The first install: checks the argument, writes the configuration with every switch
-/// running and no tokens, and logs `Installed`.
+/// running and no tokens, and logs `Installed`. It refuses what a proposal would refuse later:
+/// a fee tier AddFeeTier refuses, and the DEX as a guardian.
 pub fn install<M: Memory>(
     state: &mut State<M>,
     env: &impl Env,
@@ -79,6 +89,13 @@ pub fn install<M: Memory>(
     };
     if !state.log.is_empty() {
         return Err(InstallError::AlreadyInstalled);
+    }
+    let dex = env.canister_id();
+    if args.sns_governance == Principal::anonymous() {
+        return Err(InstallError::GovernanceAnonymous);
+    }
+    if args.sns_governance == dex {
+        return Err(InstallError::GovernanceIsDex);
     }
     if !args.test_mode && args.sns_governance != SNS_GOVERNANCE_CANISTER_ID {
         return Err(InstallError::GovernanceNotOrigyn {
@@ -92,8 +109,14 @@ pub fn install<M: Memory>(
         .map(fee_tier_from_wire)
         .collect::<Result<Vec<_>, _>>()
         .map_err(InstallError::FeeTier)?;
+    for tier in &fee_tiers {
+        check_tier_fee(*tier).map_err(InstallError::Tier)?;
+    }
     check_fee_tiers(&fee_tiers).map_err(InstallError::FeeTiers)?;
     check_guardians(&args.guardians).map_err(InstallError::Guardians)?;
+    if args.guardians.contains(&dex) {
+        return Err(InstallError::GuardianIsDex);
+    }
     let limits = args
         .limits
         .as_ref()
@@ -120,8 +143,18 @@ pub fn install<M: Memory>(
 }
 
 /// Every later version: checks the stored layout and the transfer resolutions, records the
-/// new version and logs `Upgraded`, then settles each resolved Stuck transfer.
+/// new version and logs `Upgraded`, then settles each resolved Stuck transfer. All of it runs
+/// `upgrading`, so its events may use the room the log keeps for upgrades.
 pub fn upgrade<M: Memory>(
+    state: &mut State<M>,
+    env: &impl Env,
+    args: Args,
+) -> Result<Upgraded, UpgradeError> {
+    state.upgrading(|state| upgrade_steps(state, env, args))
+}
+
+/// The steps of `upgrade`.
+fn upgrade_steps<M: Memory>(
     state: &mut State<M>,
     env: &impl Env,
     args: Args,

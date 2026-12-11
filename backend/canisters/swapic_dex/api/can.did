@@ -637,6 +637,8 @@ type LiquidityFailure = variant {
   PoolNotInitialized : record { pool : PoolKey };
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   TokenBusy : record { token : principal };
+  // collect_fees: the position owes no fee, so the call moves nothing and is refused.
+  NothingToCollect : record { position_id : nat64 };
   TickLiquidityOverflow : record { tick : int32 };
   InvalidSubaccount;
   TokenPaused : record { token : principal };
@@ -863,9 +865,15 @@ type SettingsAction = variant {
   // Approves a ledger. Symbol, decimals and fee are the values the ledger must report. The
   // symbol has at most 32 bytes and no control or format character, no line or paragraph
   // separator, and no default ignorable code point such as U+3164 HANGUL FILLER.
+  // 
+  // `ledger_module_hash` (32 bytes) and `ledger_controllers` (at most 10, in any order) are
+  // the code and the controllers voters review: the management canister must report exactly
+  // these for the ledger when the proposal is made and again when it executes.
   ApproveToken : record {
     fee : nat;
     decimals : nat8;
+    ledger_module_hash : blob;
+    ledger_controllers : vec principal;
     ledger : principal;
     ledger_kind : LedgerKind;
     symbol : text;
@@ -1130,7 +1138,7 @@ type TreasuryAction = variant {
 };
 // The argument of every upgrade.
 type UpgradeArgs = record {
-  // The outcome of Stuck transfers, as voters checked them on the ledger. At most 100.
+  // The outcome of Stuck transfers, as voters checked them on the ledger. At most 97.
   resolve_transfers : opt vec TransferResolution;
   version : BuildVersion;
   commit_hash : text;

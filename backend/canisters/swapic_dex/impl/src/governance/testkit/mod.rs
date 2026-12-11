@@ -159,13 +159,21 @@ pub fn standards(names: &[&str]) -> Vec<StandardRecord> {
         .collect()
 }
 
-/// The management canister's answer for a ledger: two controllers and `module_hash`.
+/// The module hash of every honest test ledger.
+pub const MODULE_HASH: [u8; 32] = [0xAB; 32];
+
+/// The controllers of every honest test ledger.
+pub fn controllers() -> Vec<Principal> {
+    vec![user(0xC1), user(0xC2)]
+}
+
+/// The management canister's answer for a ledger: `controllers()` and `module_hash`.
 pub fn canister_info(module_hash: Option<Vec<u8>>) -> CanisterInfoResult {
     CanisterInfoResult {
         total_num_changes: 3,
         recent_changes: Vec::new(),
         module_hash,
-        controllers: vec![user(0xC1), user(0xC2)],
+        controllers: controllers(),
     }
 }
 
@@ -175,19 +183,34 @@ pub fn minter() -> Account {
 }
 
 /// Queues an honest ledger's answers to every read of one approval: `symbol`, `decimals` and
-/// `fee`, ICRC-1 to ICRC-3, the minter, two controllers, a module hash of `0xAB` bytes, and a
-/// refused ICRC-2 check.
+/// `fee`, ICRC-1 to ICRC-3, the minter, `controllers()`, `MODULE_HASH`, and a refused ICRC-2
+/// check.
 pub fn honest(test: &TestLedger, symbol: &str, decimals: u8, fee: u128) {
+    listing(test, symbol, decimals, fee, &["ICRC-1", "ICRC-2", "ICRC-3"]);
+}
+
+/// Queues the answers of `honest`, but with the standard names `names`.
+pub fn listing(test: &TestLedger, symbol: &str, decimals: u8, fee: u128, names: &[&str]) {
+    let info = canister_info(Some(MODULE_HASH.to_vec()));
+    answers(test, (symbol, decimals, fee), names, info);
+}
+
+/// Queues the answers of `honest`, but for `symbol`, `decimals` and `fee`, with the standard
+/// names `names` and the management canister's answer `info`.
+pub fn answers(
+    test: &TestLedger,
+    (symbol, decimals, fee): (&str, u8, u128),
+    names: &[&str],
+    info: CanisterInfoResult,
+) {
     test.reply_metadata(LedgerOutcome::Ok(metadata(symbol, u64::from(decimals))));
     test.reply_fee(LedgerOutcome::Ok(Nat::from(fee)));
     test.reply_minting_account(LedgerOutcome::Ok(Some(IcrcAccount {
         owner: minter().owner,
         subaccount: minter().wire_subaccount(),
     })));
-    test.reply_supported_standards(LedgerOutcome::Ok(standards(&[
-        "ICRC-1", "ICRC-2", "ICRC-3",
-    ])));
-    test.reply_canister_info(LedgerOutcome::Ok(canister_info(Some(vec![0xAB; 32]))));
+    test.reply_supported_standards(LedgerOutcome::Ok(standards(names)));
+    test.reply_canister_info(LedgerOutcome::Ok(info));
     test.reply_transfer_from(LedgerOutcome::LedgerError(
         TransferFromError::InsufficientAllowance {
             allowance: Nat::from(0u8),
@@ -203,8 +226,8 @@ pub fn honest_facts(symbol: &str, decimals: u8, fee: u128) -> LedgerFacts {
         fee,
         minting_account: Some(minter()),
         standards: ["ICRC-1", "ICRC-2", "ICRC-3"].map(str::to_owned).to_vec(),
-        controllers: vec![user(0xC1), user(0xC2)],
-        module_hash: Some([0xAB; 32]),
+        controllers: controllers(),
+        module_hash: Some(MODULE_HASH),
     }
 }
 

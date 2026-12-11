@@ -99,16 +99,16 @@ pub struct Received {
     pub arg: ReceivedArg,
 }
 
-/// The subaccount of the DEX that an approval's ICRC-2 check takes 0 tokens from.
+/// The subaccount of the DEX that an approval's ICRC-2 check asks 1 token from.
 pub const APPROVAL_CHECK_SUBACCOUNT: [u8; 32] = [0xFF; 32];
 
 impl Received {
-    /// Whether this is the ICRC-2 check of an approval: a `icrc2_transfer_from` of 0 tokens
+    /// Whether this is the ICRC-2 check of an approval: a `icrc2_transfer_from` of 1 token
     /// from the DEX's check subaccount to the DEX.
     pub fn is_approval_check(&self) -> bool {
         match &self.arg {
             ReceivedArg::TransferFrom(arg) => {
-                arg.amount == 0u8
+                arg.amount == 1u8
                     && arg.from.owner == self.caller
                     && arg.from.subaccount == Some(APPROVAL_CHECK_SUBACCOUNT)
             }

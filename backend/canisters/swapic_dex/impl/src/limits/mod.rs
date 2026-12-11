@@ -131,8 +131,8 @@ impl ArgClass {
             Self::Query => limits_of(2 * 172, 702),
             // Twenty four-hop routes: the most max_quote_routes may be.
             Self::QuoteMany => limits_of(2 * 2_018, 8_390),
-            // Twenty actions: CollectProtocolFees for the bytes, SetLimits for the cost.
-            Self::Governance => limits_of(2 * 2_016, 7_842),
+            // Twenty actions: ApproveToken with ten controllers, for the bytes and the cost.
+            Self::Governance => limits_of(2 * 8_422, 14_586),
             // A request whose argument is as long as a user call's limit.
             Self::Consent => limits_of(2 * 986, 3_761),
             // A browser's request of 64 KiB, most of it one cookie header.

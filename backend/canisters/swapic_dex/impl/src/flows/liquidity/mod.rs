@@ -126,6 +126,13 @@ where
         let mut overlay = Overlay::new(store);
         let collected = ops::collect_fees(&mut overlay, &checked, commit)
             .map_err(|failure| liquidity_failure(failure, store, None))?;
+        // Uniswap's collect moves nothing when no fee is owed. The DEX refuses that call
+        // before any commit, so a call that moves nothing adds no event to the log (f06).
+        if collected.fees0 == 0 && collected.fees1 == 0 {
+            return Err(LiquidityFailure::NothingToCollect {
+                position_id: collected.position.0,
+            });
+        }
         let built = Delivering::of(&collected.deliveries, overlay)?;
         Ok::<_, LiquidityFailure>((collected, built))
     })?;

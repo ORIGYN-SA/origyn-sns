@@ -696,6 +696,29 @@ fn earned_fees_stay_on_the_position_through_adds_and_collect_or_remove_pays_them
     });
 }
 
+/// Swaps `amount` through `pool` both ways, as the provider: every position in range then owes
+/// a fee in each token.
+fn earn_fees(c: &CustodyEnv, pool: &Pool, amount: u128) {
+    c.move_price(pool, pool.token0, amount);
+    c.move_price(pool, pool.token1, amount);
+}
+
+/// Collects the fees `position` of `pool` owes to `owner`'s DEX balance: the position owes
+/// some of each token, and the collect pays exactly that into the balance.
+fn collect_owed(c: &CustodyEnv, pool: &Pool, owner: Account, position: u64) {
+    let view = c.position(position).expect("the position is open");
+    let owed = [raw(&view.tokens_owed0), raw(&view.tokens_owed1)];
+    assert!(owed.iter().all(|fees| *fees > 0), "{owed:?}");
+    let before = [c.balance(owner, pool.token0), c.balance(owner, pool.token1)];
+    let collected = c.collect_fees(owner.owner, &collect_args(position, to_dex(owner)));
+    let collected = collected.expect("the collection failed");
+    assert_eq!([raw(&collected.fees0), raw(&collected.fees1)], owed);
+    assert_eq!(
+        [c.balance(owner, pool.token0), c.balance(owner, pool.token1)],
+        [before[0] + owed[0], before[1] + owed[1]]
+    );
+}
+
 #[test]
 fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
     with_custody(|c| {
@@ -707,6 +730,7 @@ fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
         for token in [c.fake, c.fake_other, c.icrc] {
             c.deposit_ok(token, owner, 1_000_000);
         }
+        earn_fees(c, &stopped, 100_000);
 
         c.pause_token(c.fake_other, true);
         let paused = LiquidityFailure::TokenPaused {
@@ -739,16 +763,27 @@ fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
         );
 
         // The other pool works.
+        earn_fees(c, &free, 100_000);
         let open = open_args(&free, (-600, 600), amounts(1_000, 1_000), from_dex(owner));
-        assert!(c.open_position(owner.owner, &open).is_ok());
+        let fresh = c
+            .open_position(owner.owner, &open)
+            .expect("the position did not open");
         let add = add_args(other, amounts(1_000, 1_000), from_dex(owner));
         assert!(c.add_liquidity(owner.owner, &add).is_ok());
-        let collect = collect_args(other, to_dex(owner));
-        assert!(c.collect_fees(owner.owner, &collect).is_ok());
+        collect_owed(c, &free, owner, other);
+        // No swap ran since the fresh position opened, so it owes nothing: past the pause
+        // check, its collect is refused as every collect with nothing owed is.
+        let id = fresh.position_id;
+        assert_eq!(
+            c.collect_fees(owner.owner, &collect_args(id, to_dex(owner))),
+            Err(LiquidityFailure::NothingToCollect { position_id: id })
+        );
         let remove = remove_args(other, None, to_dex(owner));
         assert!(c.remove_liquidity(owner.owner, &remove).is_ok());
 
+        // Unpaused, the held position pays the fees it earned before the pause.
         c.pause_token(c.fake_other, false);
+        collect_owed(c, &stopped, owner, held);
         let remove = remove_args(held, None, to_dex(owner));
         assert!(c.remove_liquidity(owner.owner, &remove).is_ok());
     });
@@ -854,8 +889,10 @@ fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sn
             assert!(opened.is_ok(), "{opened:?}");
             let added = c.add_liquidity(owner.owner, &add(from_dex(owner)));
             assert!(added.is_ok(), "{added:?}");
-            let collected = c.collect_fees(owner.owner, &collect);
-            assert!(collected.is_ok(), "{collected:?}");
+            // The swap of 1_000 leaves the position no fee after rounding, beside the
+            // provider's depth; swaps of 1_000_000_000 leave it some of each token to collect.
+            earn_fees(c, &pool, 1_000_000_000);
+            collect_owed(c, &pool, owner, held);
             let removed = c.remove_liquidity(owner.owner, &remove);
             assert!(removed.is_ok(), "{removed:?}");
         }

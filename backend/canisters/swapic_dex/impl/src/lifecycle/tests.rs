@@ -13,7 +13,7 @@ use crate::state::config::{MAX_COMMIT_HASH_BYTES, MAX_FEE_TIERS};
 use crate::state::storable::{decode_counters, StoredCountersRow};
 use crate::testing::{
     add_token, fresh_state, init_args, installed_state, ledger, state_on, user, TestEnv, TestState,
-    GOVERNANCE, GUARDIANS, START,
+    DEX, GOVERNANCE, GUARDIANS, START,
 };
 use crate::wire::limits_to_wire;
 
@@ -494,4 +494,60 @@ fn an_upgrade_refuses_resolutions_of_unknown_transfers_and_accepts_an_empty_list
         upgrade(&mut state, &env, Args::Upgrade(args)),
         Ok(nothing_to_send(1))
     );
+}
+
+/// The install takes no fee tier that AddFeeTier would refuse later: a tier must charge 1 to
+/// 100_000 pips, as a proposal's.
+#[test]
+fn fix_install_refuses_fee_tiers_add_fee_tier_refuses() {
+    let with_tiers = |fee_tiers: Vec<FeeTier>| swapic_dex_api_canister::InitArgs {
+        fee_tiers,
+        ..init_args()
+    };
+    let tier = |fee| FeeTier {
+        fee,
+        tick_spacing: 60,
+    };
+    for pips in [0, 100_001, 999_999] {
+        assert_eq!(
+            install_with(with_tiers(vec![tier(500), tier(pips)])),
+            Err(InstallError::Tier(ActionError::TierFeeOutOfRange { pips })),
+            "{pips}"
+        );
+    }
+    for pips in [1, 100_000] {
+        assert_eq!(install_with(with_tiers(vec![tier(pips)])), Ok(EventId(0)));
+    }
+}
+
+/// Only SNS governance may call the proposal methods, so the install refuses the anonymous
+/// principal, which every unsigned call carries, and the DEX itself, in test mode as well.
+#[test]
+fn fix_install_refuses_anonymous_or_dex_as_governance() {
+    for test_mode in [true, false] {
+        let governed_by = |sns_governance| swapic_dex_api_canister::InitArgs {
+            test_mode,
+            sns_governance,
+            ..init_args()
+        };
+        assert_eq!(
+            install_with(governed_by(Principal::anonymous())),
+            Err(InstallError::GovernanceAnonymous)
+        );
+        assert_eq!(
+            install_with(governed_by(DEX)),
+            Err(InstallError::GovernanceIsDex)
+        );
+    }
+}
+
+/// A guardian key the DEX holds would let the DEX pause itself; SetGuardians refuses it, and
+/// so does the install.
+#[test]
+fn fix_install_refuses_dex_as_guardian() {
+    let args = swapic_dex_api_canister::InitArgs {
+        guardians: vec![GUARDIANS[0], DEX],
+        ..init_args()
+    };
+    assert_eq!(install_with(args), Err(InstallError::GuardianIsDex));
 }
