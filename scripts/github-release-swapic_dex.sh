@@ -15,12 +15,15 @@ It reads CI_COMMIT_TAG (swapic_dex-vX.Y.Z) and CI_COMMIT_SHA, and GITHUB_TOKEN a
 (<owner>/<repo>), the protected CI/CD variables of the environment github_release.
 
 It fails closed:
-- it checks the variables, the tag, the commit, the three files and the sha256 before its
-  first call to GitHub, and stops at the first check that fails;
+- before its first call to GitHub it checks the variables, the tag, the commit, the files of
+  the production build, and the sha256 of the wasm and of the committed can.did, and stops at
+  the first check that fails;
+- it stops when GitHub has a release or a draft of the tag already;
 - a tag GitHub has already must be on the same commit, since GitHub ignores target_commitish
-  for it;
+  for it; it looks again right before the publication and right after it;
 - the release is made as a draft and published only once its three files are uploaded; when
-  the script fails before that, it deletes the draft.
+  the script fails before that, it deletes the draft. It never deletes a public release: when
+  the tag is not on the commit after the publication, it asks for a check by hand.
 EOF
 }
 
