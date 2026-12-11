@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use swapic_dex_core::journal::{
-    on_reply, timer_step, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
+    on_reply, timer_step, DepositFee, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
     TransferRecord, TransferState,
 };
 use swapic_dex_core::store::{Store, StoreScan};
@@ -118,7 +118,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             message: ErrorText::new(NO_ANSWER),
         };
         for (attempt, entry, token) in stale {
-            let probe = entry.call.record(TransferId(0), EventId(0));
+            let probe = entry.call.record_with(TransferId(0), EventId(0), entry.fee);
             let record = match on_reply(&probe, token.ledger_kind, &reply, now) {
                 Settlement::Stuck => probe.after_stuck(Some(&reply), now),
                 _ => probe.after_unknown(&reply, now),
@@ -209,7 +209,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     memo: record.memo,
                     created_at_time: record.created_at_time,
                 };
-                let arg = transfer_from_arg(&call, self.env.canister_id());
+                let fee = record.fee.map(DepositFee);
+                let arg = transfer_from_arg(&call, fee, self.env.canister_id());
                 let outcome = self
                     .ledger
                     .icrc2_transfer_from(token.ledger, arg, hold.timeout())

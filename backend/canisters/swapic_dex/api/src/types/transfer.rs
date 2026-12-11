@@ -110,7 +110,9 @@ pub struct TransferView {
     pub owner: TransferOwner,
     /// What lands.
     pub amount: Nat,
-    /// Withdrawals: the ledger fee on top of `amount`. `None` for deposits: the wallet pays it.
+    /// The fee the ledger call names. Withdrawals: the ledger fee on top of `amount`. Deposits:
+    /// on a DFINITY ledger the token's fee when the first call went out, named again by every
+    /// resend; `None` on other ledgers. The wallet pays a deposit's fee.
     pub fee: Option<Nat>,
     pub memo: Vec<u8>,
     pub created_at_time: u64,

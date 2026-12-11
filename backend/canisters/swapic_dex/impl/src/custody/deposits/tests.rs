@@ -2,10 +2,14 @@ use std::time::Duration;
 
 use ic_stable_structures::Memory;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use swapic_dex_api_canister::withdraw::WithdrawError;
 use swapic_dex_api_canister::{
     Account as WireAccount, PauseSwitch as WirePauseSwitch, WithdrawalStatus,
 };
-use swapic_dex_core::journal::{deposit_memo, ErrorText, FailCause, LedgerError, TransferKind};
+use swapic_dex_core::journal::{
+    deposit_memo, ErrorText, FailCause, LedgerError, TransferKind, DEDUP_WINDOW_NANOS,
+};
 use swapic_dex_core::types::{LedgerKind, PauseState, TokenId};
 
 use super::*;
@@ -13,7 +17,7 @@ use crate::custody::fail_commits;
 use crate::custody::heap;
 use crate::custody::testkit::*;
 use crate::guards::in_flight;
-use crate::ledger::CallTimeout;
+use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::memory::{self, WAITING_DEPOSITS};
 use crate::state::CommitError;
 use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, START};
@@ -24,6 +28,7 @@ fn wire(account: Account) -> WireAccount {
     account_to_wire(&account)
 }
 
+/// A deposit call on the DFINITY ledger `ledger(1)`, naming the token's fee, 10.
 fn transfer_from_call(
     from: Account,
     amount: u128,
@@ -43,7 +48,7 @@ fn transfer_from_call(
                 subaccount: None,
             },
             amount: Nat::from(amount),
-            fee: None,
+            fee: Some(Nat::from(10u8)),
             memo: Some(Memo::from(deposit_memo(attempt).to_vec())),
             created_at_time: Some(created_at_time),
         },
@@ -358,7 +363,7 @@ fn a_lost_answer_saves_one_journal_record_for_the_timer() {
             assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
             assert_eq!(
                 (record.amount, record.fee, record.memo),
-                (300, None, deposit_memo(0))
+                (300, Some(10), deposit_memo(0))
             );
             assert_eq!(record.state, TransferState::Unknown { since: START });
             assert_eq!((record.attempts, record.any_unknown), (1, true));
@@ -416,6 +421,95 @@ fn on_other_ledgers_a_lost_deposit_answer_is_saved_stuck() {
         assert_eq!(reply, Err(DepositError::DepositPending { transfer_id: 0 }));
         assert_eq!(events_since(start).len(), 1);
         assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+    });
+}
+
+/// The `icrc2_transfer_from` arguments the ledger received, in order.
+fn deposit_args_sent(icrc: &TestLedger) -> Vec<TransferFromArgs> {
+    icrc.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::TransferFrom { arg, .. } => Some(arg),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alice, who holds 1,000 in the DEX, deposits 300 and the answer is lost; then the ledger's
+/// fee goes from 10 to 20, which the DEX stores after a withdrawal's BadFee. Returns the
+/// deposit's record.
+fn lost_deposit_then_fee_change(
+    custody: &TestCustody,
+    env: &TestEnv,
+    icrc: &TestLedger,
+    token: TokenId,
+) -> TransferRecord {
+    fund(env, alice(), token, 1_000);
+    icrc.reply_transfer_from(lost());
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    let record = only_record();
+    assert_eq!(record.fee, Some(10), "the call named the token's fee");
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(20u8)));
+    let reply = run(custody.withdraw(withdraw_args(ledger(1), 100)));
+    assert!(matches!(reply, Err(WithdrawError::FeeChanged { .. })));
+    assert_eq!(token_row(token).fee, 20);
+    record
+}
+
+#[test]
+fn fix_deposit_resend_after_fee_change_is_never_charged_twice() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let record = lost_deposit_then_fee_change(&custody, &env, &icrc, token);
+    // The settle timer's resend names the first call's fee, 10, so it is the identical call.
+    // The ledger refuses it with BadFee instead of charging alice a second time, and BadFee
+    // after a lost answer proves nothing: the record waits.
+    icrc.reply_transfer_from(refusal(TransferFromError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    let sent = deposit_args_sent(&icrc);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[1].fee, Some(Nat::from(10u8)));
+    let waiting = only_record();
+    assert_eq!((waiting.attempts, waiting.fee), (2, Some(10)));
+    assert!(matches!(waiting.state, TransferState::Unknown { .. }));
+    assert_eq!(balance(alice(), token), 1_000);
+    // The first call had executed: once the fee is back, the resend is its Duplicate and
+    // alice is credited once.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(4u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 1_300);
+    assert_eq!(deposit_args_sent(&icrc)[2], sent[0]);
+    assert_eq!(record.id, waiting.id);
+    // A fee that never comes back: after the ledger's 24 hour window the record goes Stuck,
+    // for an SNS upgrade to settle, and is never closed without a credit.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        lost_deposit_then_fee_change(&custody, &env, &icrc, token);
+        icrc.reply_transfer_from(refusal(TransferFromError::BadFee {
+            expected_fee: Nat::from(20u8),
+        }));
+        env.advance(Duration::from_nanos(DEDUP_WINDOW_NANOS));
+        env.run_due_timers();
+        assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+        assert_eq!(balance(alice(), token), 1_000);
+    });
+    // A deposit on a ledger of another kind names no fee: such a ledger is never sent the
+    // call twice.
+    fresh(|| {
+        let (custody, _, icrc, _) = on_ledger(LedgerKind::Other);
+        icrc.reply_transfer_from(executed_at(1));
+        assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
+        assert_eq!(deposit_args_sent(&icrc)[0].fee, None);
     });
 }
 
@@ -682,6 +776,7 @@ fn twin(landed: &LandedDeposit) -> LandedDeposit {
     LandedDeposit {
         attempt: landed.attempt,
         call: landed.call,
+        fee: landed.fee,
         block_index: landed.block_index,
         duplicate: landed.duplicate,
         hold: None,
@@ -1239,6 +1334,7 @@ fn the_deposit_reply_follows_the_answer_kind() {
             memo: deposit_memo(0),
             created_at_time: START,
         },
+        fee: None,
         block_index: 77,
         duplicate: false,
         hold: None,

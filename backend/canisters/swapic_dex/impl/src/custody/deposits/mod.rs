@@ -26,12 +26,14 @@ use swapic_dex_api_canister::deposit::{
 use swapic_dex_api_canister::{CommonError, Credit, Delivery as WireDelivery, Withdrawal};
 use swapic_dex_core::events::{Delivery, DepositReceipt, EventKind, RefundReason};
 use swapic_dex_core::journal::{
-    on_reply, DepositCall, FailCause, LedgerReply, Purpose, Settlement, TransferKind,
+    on_reply, DepositCall, DepositFee, FailCause, LedgerReply, Purpose, Settlement, TransferKind,
     TransferRecord, TransferState,
 };
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
-use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo, TransferId};
+use swapic_dex_core::types::{
+    Account, EventId, LedgerKind, PauseSwitch, TokenId, TokenInfo, TransferId,
+};
 use tracing::error;
 
 use super::answer::{answer, Answer};
@@ -56,6 +58,7 @@ use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_fro
 pub struct LandedDeposit {
     attempt: u64,
     call: DepositCall,
+    fee: Option<DepositFee>,
     block_index: u128,
     duplicate: bool,
     hold: Option<Rc<HoldGuard>>,
@@ -203,7 +206,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         let Ok((kind, changes)) = credited else {
             let stuck = call
-                .record(TransferId(0), EventId(0))
+                .record_with(TransferId(0), EventId(0), landed.fee)
                 .after_stuck(Some(&reply), self.env.now());
             return match self.save_lost(landed.attempt, &call, &stuck, &reply) {
                 DepositOutcome::Pending(id) => {
@@ -275,7 +278,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 message: format!("token {:?} is not approved", request.token),
             };
         };
-        let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, now)) else {
+        let fee = deposit_fee(&token);
+        let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, fee, now))
+        else {
             return DepositOutcome::CallFailed {
                 message: "every deposit attempt number is used".to_string(),
             };
@@ -285,9 +290,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         // Every call of this attempt waits as long as the first: its hold counts that long.
         let timeout = self.timeout();
         let hold = holds.add(heap::hold(Held::Waiting(attempt), now, timeout));
-        let mut probe = call.record(TransferId(0), EventId(0));
+        let mut probe = call.record_with(TransferId(0), EventId(0), fee);
         loop {
-            let arg = transfer_from_arg(&call, self.env.canister_id());
+            let arg = transfer_from_arg(&call, fee, self.env.canister_id());
             let outcome = self
                 .ledger
                 .icrc2_transfer_from(token.ledger, arg, timeout)
@@ -303,6 +308,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     return DepositOutcome::Landed(LandedDeposit {
                         attempt,
                         call,
+                        fee,
                         block_index,
                         duplicate,
                         hold,
@@ -330,6 +336,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     let entry = WaitingDeposit {
                         call: resend,
                         sent_at: now,
+                        fee,
                     };
                     if !with_waiting(|waiting| waiting.replace(attempt, &entry)) {
                         // The settle timer took the call over: the ledger refused the only
@@ -597,16 +604,25 @@ fn not_saved(landed: &LandedDeposit, ledger: Principal) -> DepositError {
     }
 }
 
+/// The fee the calls of a new deposit of `token` name (see `DepositFee`): its fee now on a
+/// DFINITY ledger, none on other ledgers.
+fn deposit_fee(token: &TokenInfo) -> Option<DepositFee> {
+    (token.ledger_kind == LedgerKind::Dfinity).then_some(DepositFee(token.fee))
+}
+
 /// The `icrc2_transfer_from` of a deposit call: from the payer's wallet into the DEX's
-/// account, with no fee (the ledger charges the payer its current fee), the call's memo and
-/// time. Every resend is identical.
-pub(super) fn transfer_from_arg(call: &DepositCall, dex: Principal) -> TransferFromArgs {
+/// account, naming `fee`, with the call's memo and time. Every resend is identical.
+pub(super) fn transfer_from_arg(
+    call: &DepositCall,
+    fee: Option<DepositFee>,
+    dex: Principal,
+) -> TransferFromArgs {
     TransferFromArgs {
         spender_subaccount: None,
         from: icrc_account(&call.from),
         to: icrc_account(&Account::new(dex, None)),
         amount: Nat::from(call.amount),
-        fee: None,
+        fee: fee.map(|fee| Nat::from(fee.0)),
         memo: Some(Memo::from(call.memo.to_vec())),
         created_at_time: Some(call.created_at_time),
     }

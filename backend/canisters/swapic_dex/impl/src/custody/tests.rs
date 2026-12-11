@@ -196,8 +196,8 @@ fn a_commit_that_saves_waiting_calls_removes_them_in_the_same_step() {
         amount: std::num::NonZeroU128::new(5).unwrap(),
         purpose: Purpose::Deposit,
     };
-    let (first, _) = with_waiting(|waiting| waiting.add(&request, START)).unwrap();
-    let (second, _) = with_waiting(|waiting| waiting.add(&request, START)).unwrap();
+    let (first, _) = with_waiting(|waiting| waiting.add(&request, None, START)).unwrap();
+    let (second, _) = with_waiting(|waiting| waiting.add(&request, None, START)).unwrap();
     heap::opened(token);
     heap::opened(token);
     let kind = || EventKind::TransferStuck {

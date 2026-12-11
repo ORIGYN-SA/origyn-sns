@@ -133,8 +133,8 @@ pub struct TransferRecord {
     /// What lands: the ledger call's `amount` field.
     #[cbor(n(4), with = "cbor::uint128")]
     pub amount: u128,
-    /// Withdrawal: the ledger fee the DEX pays on top of `amount`. Deposit: `None`, so the
-    /// ledger charges the payer its current fee and a fee change cannot fail the deposit.
+    /// The ledger call's `fee` field. Withdrawal: the ledger fee the DEX pays on top of
+    /// `amount`. Deposit: the `DepositFee` of its call, which every resend names again.
     #[cbor(n(5), with = "cbor::opt_uint128")]
     pub fee: Option<u128>,
     #[cbor(n(6), with = "minicbor::bytes")]
@@ -253,10 +253,47 @@ pub struct DepositCall {
     pub created_at_time: u64,
 }
 
+/// The fee a deposit call names: on a DFINITY ledger, the token's fee when its first call
+/// went out, named again by every resend; `None` on other ledgers, where the ledger charges
+/// the payer its current fee. The ICP ledger hashes the fee it charges into the transaction,
+/// so a resend naming no fee after a fee change would be a new transfer and charge the payer
+/// twice; naming the first fee, it is refused with BadFee instead, and its record waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DepositFee(pub u128);
+
+impl<C> Encode<C> for DepositFee {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        cbor::uint128::encode(&self.0, e, ctx)
+    }
+}
+
+impl<'b, C> Decode<'b, C> for DepositFee {
+    fn decode(d: &mut minicbor::Decoder<'b>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
+        cbor::uint128::decode(d, ctx).map(Self)
+    }
+}
+
 impl DepositCall {
     /// The journal record of this call, written by the commit of event `event`. It keeps the
-    /// call's memo and time, so a resend is the identical call. The canister makes a call only
-    /// for an amount above zero.
+    /// call's memo, time and `fee`, so a resend is the identical call. The canister makes a
+    /// call only for an amount above zero.
+    pub fn record_with(
+        &self,
+        id: TransferId,
+        event: EventId,
+        fee: Option<DepositFee>,
+    ) -> TransferRecord {
+        TransferRecord {
+            fee: fee.map(|fee| fee.0),
+            ..self.record(id, event)
+        }
+    }
+
+    /// `record_with` for a call that names no fee.
     pub fn record(&self, id: TransferId, event: EventId) -> TransferRecord {
         let start = RecordStart {
             purpose: self.purpose,
