@@ -93,6 +93,15 @@ $[[ inputs.src-folder ]] production deploy:
     deployment_tier: production
     action: start
 
+# Publishes the GitHub release of a release tag, by hand. GitLab mirrors the
+# repository to GitHub, tags included, and the release takes the mirror's tag:
+# for a tag that GitHub does not have, it would make a lightweight one of its
+# own, which clashes with the mirror's (h25.2). So the job writes nothing until
+# GitHub has the tag on the commit this pipeline built, CI_COMMIT_SHA (an
+# annotated tag counts on its commit); while the mirror has not copied the tag,
+# it stops and asks to run it again later. It looks at the tag right before the
+# publication and again after it. It never deletes a public release: when the
+# tag is not on the commit after the publication, it asks for a check by hand.
 $[[ inputs.src-folder ]] github release:
   stage: deploy
   interruptible: false
@@ -141,19 +150,79 @@ $[[ inputs.src-folder ]] github release:
 
       RELEASE_NAME="Release $CI_COMMIT_TAG"
 
+      # Sets TAG_AT to the commit that the tag CI_COMMIT_TAG is on in GitHub, or
+      # to nothing when GitHub has no such tag. An annotated tag is followed to
+      # its commit. Returns 1, with the reason, when the lookup fails. It is called
+      # only in "if" conditions, where set -e does not apply, so it checks each
+      # step itself.
+      find_tag() {
+        TAG_AT=""
+        TAG_ANSWER=$(curl -sS --fail-with-body --connect-timeout 20 --max-time 300 \
+          -H "Authorization: token $GITHUB_TOKEN" \
+          -H "Accept: application/vnd.github.v3+json" \
+          "https://api.github.com/repos/$GITHUB_REPO/git/matching-refs/tags/$CI_COMMIT_TAG") \
+          || { echo "The tag lookup on GitHub failed${TAG_ANSWER:+: $TAG_ANSWER}"; return 1; }
+        # The answer lists every tag whose name starts with CI_COMMIT_TAG.
+        TAG_OBJECT=$(echo "$TAG_ANSWER" | jq -c --arg ref "refs/tags/$CI_COMMIT_TAG" \
+          '[.[] | select(.ref == $ref)][0].object // empty') \
+          || { echo "The answer to the tag lookup is not a list of tags: $TAG_ANSWER"; return 1; }
+        [ -n "$TAG_OBJECT" ] || return 0
+        if [ "$(echo "$TAG_OBJECT" | jq -r '.type')" = tag ]; then
+          TAG_SHA=$(echo "$TAG_OBJECT" | jq -r '.sha | strings | select(test("^[0-9a-f]{40}$"))')
+          [ -n "$TAG_SHA" ] || { echo "The tag lookup names no annotated tag: $TAG_OBJECT"; return 1; }
+          TAG_ANSWER=$(curl -sS --fail-with-body --connect-timeout 20 --max-time 300 \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/$GITHUB_REPO/git/tags/$TAG_SHA") \
+            || { echo "The annotated tag lookup on GitHub failed${TAG_ANSWER:+: $TAG_ANSWER}"; return 1; }
+          TAG_OBJECT=$(echo "$TAG_ANSWER" | jq -c '.object')
+        fi
+        TAG_AT=$(echo "$TAG_OBJECT" | jq -r 'select(.type == "commit") | .sha | strings | select(test("^[0-9a-f]{40}$"))')
+        [ -n "$TAG_AT" ] || { echo "The tag $CI_COMMIT_TAG on GitHub is not on a commit: $TAG_OBJECT"; return 1; }
+      }
+
+      # Before anything is written, which is also right before the publication:
+      # the release is published as it is made.
+      if ! find_tag; then
+        echo "Nothing was written."
+        exit 1
+      fi
+      if [ -z "$TAG_AT" ]; then
+        echo "GitHub has no tag $CI_COMMIT_TAG yet: the mirror has not copied it."
+        echo "Nothing was written. Wait for the mirror, then run the job again."
+        exit 1
+      fi
+      if [ "$TAG_AT" != "$CI_COMMIT_SHA" ]; then
+        echo "The tag $CI_COMMIT_TAG on GitHub is on the commit $TAG_AT, not on $CI_COMMIT_SHA."
+        echo "Nothing was written."
+        exit 1
+      fi
+
       # --fail-with-body: an error answer of GitHub fails the job and is shown.
       # Without it curl exits with 0 and the job went on with an empty upload URL.
+      # target_commitish names the commit of the tag; GitHub ignores it for a tag
+      # it has.
       RELEASE_RESPONSE=$(curl -sS --fail-with-body -X POST \
         -H "Authorization: token $GITHUB_TOKEN" \
         -H "Accept: application/vnd.github.v3+json" \
         "https://api.github.com/repos/$GITHUB_REPO/releases" \
         -d "{
           \"tag_name\": \"$CI_COMMIT_TAG\",
+          \"target_commitish\": \"$CI_COMMIT_SHA\",
           \"name\": \"$RELEASE_NAME\",
           \"body\": \"Release automatic from GitLab CI\",
           \"draft\": false,
           \"prerelease\": false
         }") || { echo "GitHub did not create the release:"; echo "$RELEASE_RESPONSE"; exit 1; }
+
+      # The release is public now, and the job never deletes it. GitHub published
+      # it on the commit the tag was on at that moment: unless the tag is still on
+      # this commit, the job uploads nothing and asks for a check by hand.
+      if ! find_tag || [ "$TAG_AT" != "$CI_COMMIT_SHA" ]; then
+        echo "The release $CI_COMMIT_TAG of $GITHUB_REPO is public, but its tag was not seen on the commit $CI_COMMIT_SHA${TAG_AT:+: GitHub has it on $TAG_AT}."
+        echo "Check it by hand. The job deletes no public release, and uploaded no file to this one."
+        exit 1
+      fi
 
       UPLOAD_URL=$(echo "$RELEASE_RESPONSE" | jq -r '.upload_url // empty' | sed 's/{?name,label}//')
       if [ -z "$UPLOAD_URL" ]; then
