@@ -718,8 +718,12 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
                 let prefix = format!("the argument has {bytes} bytes; this method takes at most ");
                 match reason.strip_prefix(&prefix) {
                     Some(limit) => max = limit.parse().unwrap(),
-                    // guardian_pause takes as much as an ingress message carries.
-                    None if method == "guardian_pause" && bytes == MAX_INGRESS_ARG_BYTES => {
+                    // guardian_pause and the governance methods take as much as an ingress
+                    // message carries.
+                    None if (method == "guardian_pause"
+                        || GOVERNANCE_METHODS.contains(&method))
+                        && bytes == MAX_INGRESS_ARG_BYTES =>
+                    {
                         assert!(
                             reason.starts_with(
                                 "the argument does not decode within this method's limits: "
