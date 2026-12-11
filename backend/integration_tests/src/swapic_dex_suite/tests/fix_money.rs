@@ -1,22 +1,25 @@
 //! The money items of the fix round, on PocketIC: a withdrawal whose calls wait on a ledger
 //! while an SNS proposal lowers the ledger call timeout under them (FR01, with FR02 and FR03),
-//! and a landed deposit whose resend names its first fee after the fee changed (FR04).
+//! and a landed deposit whose resend names its first fee after the fee changed (FR04): it
+//! waits while the fee differs, and on DFINITY's ICRC ledger goes Stuck after the window.
 
-use candid::Nat;
+use candid::{encode_one, CandidType, Nat};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::TransferArg;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::{LimitsUpdate, SettingsAction};
 use swapic_dex_core::events::EventKind;
+use swapic_dex_core::journal::{LedgerError, LedgerReply};
 use swapic_dex_core::types::TransferId;
 
 use crate::swapic_dex_suite::setup::custody::{
-    alice, user, with_custody, CustodyEnv, Open, FAKE_FEE, TIMEOUT_SECONDS,
+    alice, user, with_custody, CustodyEnv, Open, Token, FAKE_FEE, REAL_FEE, TIMEOUT_SECONDS,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::{
     Method, Misbehaviour, OutgoingCall, Received, ReceivedArg,
 };
 use crate::swapic_dex_suite::setup::governance::assert_executed;
+use crate::wasms::IC_ICRC2_LEDGER;
 
 const AMOUNT: u128 = 1_000;
 
@@ -234,5 +237,110 @@ fn fix_landed_deposit_resend_refused_for_its_fee_waits_and_credits_once() {
         let closed = c.solvency(token);
         assert!(!closed.open, "{closed:?}");
         assert_eq!(closed.held, closed.books, "{closed:?}");
+    });
+}
+
+/// The upgrade argument of DFINITY's ICRC ledger, cut down to its fee.
+#[derive(CandidType)]
+enum IcrcLedgerArgument {
+    Upgrade(Option<IcrcUpgradeArgs>),
+}
+
+#[derive(CandidType)]
+struct IcrcUpgradeArgs {
+    transfer_fee: Option<Nat>,
+}
+
+/// Sets the fee of the ICRC ledger of `token` to `fee`, by an upgrade, as its controller.
+fn set_icrc_fee(c: &CustodyEnv, token: Token, fee: u128) {
+    let arg = Some(IcrcLedgerArgument::Upgrade(Some(IcrcUpgradeArgs {
+        transfer_fee: Some(Nat::from(fee)),
+    })));
+    c.pic()
+        .upgrade_canister(
+            token.ledger,
+            IC_ICRC2_LEDGER.clone(),
+            encode_one(arg).unwrap(),
+            Some(c.minter),
+        )
+        .expect("the ICRC ledger did not upgrade");
+}
+
+/// How long DFINITY's ledgers keep a transaction for their duplicate check, and the drift they
+/// allow, in seconds.
+const WINDOW_SECONDS: u64 = 24 * 60 * 60 + 2 * 60;
+
+/// The owner's rule on DFINITY's ICRC ledger code. A deposit names the token's fee and every
+/// resend names it again. The deposit lands and the DEX loses the ledger's answer. The
+/// ledger's fee then changes, by an upgrade, and the SNS stores the new fee. The settle
+/// timer's resend is refused with BadFee, which the ledger checks before duplicates, so alice
+/// is never charged twice: the record waits, and the landed tokens stay counted as an open
+/// deposit. The fee never comes back: after the ledger's 24 hour window the record is Stuck,
+/// for the SNS to decide, and the DEX still holds every token its books and open records
+/// count.
+#[test]
+fn fix_landed_deposit_resend_refused_for_its_fee_is_stuck_after_the_window() {
+    with_custody(|c| {
+        let token = c.icrc;
+        let new_fee = 2 * REAL_FEE;
+        c.ready_to_deposit(token, alice(), AMOUNT);
+        let dex_wallet = c.dex_wallet(token);
+        let id = c.lost_deposit(alice(), token, AMOUNT);
+        assert_eq!(c.wallet(token, alice()), 0);
+        assert_eq!(
+            c.dex_wallet(token) - dex_wallet,
+            AMOUNT,
+            "the first call landed"
+        );
+        let named = c.transfer(id).and_then(|view| view.fee);
+        assert_eq!(named, Some(Nat::from(REAL_FEE)), "the call named the fee");
+
+        let start = c.event_count();
+        set_icrc_fee(c, token, new_fee);
+        let refresh = SettingsAction::RefreshTokenFee {
+            ledger: token.ledger,
+        };
+        assert_executed(&c.dex.propose_settings(vec![refresh]));
+        assert_eq!(c.fee_of(token), new_fee);
+        // Alice could pay the deposit a second time at the new fee: a resend the ledger took
+        // for a new transfer would land.
+        c.mint(token, alice(), AMOUNT + 2 * new_fee);
+        c.approve_dex(token, alice(), AMOUNT + new_fee);
+        let spare = c.wallet(token, alice());
+
+        // The resend names the first fee and gets BadFee: the record waits.
+        c.run_settle_timer();
+        let refused = |kind: &EventKind| {
+            matches!(
+                kind,
+                EventKind::TransferPending {
+                    transfer,
+                    reply: LedgerReply::Refused(LedgerError::BadFee { expected_fee }),
+                    ..
+                } if *transfer == TransferId(id) && *expected_fee == new_fee
+            )
+        };
+        let kinds = c.kinds_since(start);
+        assert!(kinds.iter().any(refused), "{kinds:?}");
+        assert_eq!(c.status_of(id), Open::Pending);
+        let waiting = c.solvency(token);
+        assert!(waiting.open, "{waiting:?}");
+        assert_eq!(waiting.held, waiting.books + AMOUNT, "{waiting:?}");
+        assert_eq!(waiting.depositing, AMOUNT, "{waiting:?}");
+
+        // After the window the record is Stuck, uncredited, and every token is accounted for.
+        c.advance(WINDOW_SECONDS);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Stuck);
+        let stuck = EventKind::TransferStuck {
+            transfer: TransferId(id),
+        };
+        assert!(c.kinds_since(start).contains(&stuck));
+        assert_eq!(c.balance(alice(), token), 0);
+        assert_eq!(c.wallet(token, alice()), spare, "charged once");
+        let numbers = c.solvency(token);
+        assert!(numbers.open, "{numbers:?}");
+        assert_eq!(numbers.held, numbers.books + AMOUNT, "{numbers:?}");
+        assert_eq!(numbers.depositing, AMOUNT, "{numbers:?}");
     });
 }
