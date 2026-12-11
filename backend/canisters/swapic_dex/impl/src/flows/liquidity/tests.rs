@@ -1956,6 +1956,15 @@ fn increase_liquidity_with_insufficient_fees() {
     assert_books();
 }
 
+/// A deposit of `amount` of `ledger(byte)` from the caller's wallet.
+fn deposit_of(byte: u8, amount: u128) -> api::deposit::DepositArgs {
+    api::deposit::DepositArgs {
+        token: ledger(byte),
+        amount: nat(amount),
+        subaccount: None,
+    }
+}
+
 /// `token`'s withdrawal of `amount` to the caller's wallet.
 fn withdraw_of(byte: u8, amount: u128) -> api::withdraw::WithdrawArgs {
     api::withdraw::WithdrawArgs {
@@ -1966,12 +1975,13 @@ fn withdraw_of(byte: u8, amount: u128) -> api::withdraw::WithdrawArgs {
     }
 }
 
-/// Two wallet adds whose first deposits landed wait on the ledger of their second token: the
-/// landed deposits leave token 1's room, and only token 2, whose ledger is slow, is busy. Its
-/// room of 2 is full, so a withdrawal and a third add of it are refused while token 1 still
-/// starts a withdrawal.
+/// Two wallet adds whose first deposits landed wait on the ledger of their second token. A
+/// bystander's withdrawal of token 1 always goes through: exits leave the landed deposits
+/// out. A bystander's deposit of token 1, and a third add, may get TokenBusy: entries count
+/// the landed deposits, which may come back as refunds. Token 2, whose ledger is slow, is busy
+/// for both: its room of 2 is full.
 #[test]
-fn fix_a_held_second_leg_leaves_the_landed_token_free() {
+fn fix_a_held_second_leg_leaves_the_landed_token_free_for_withdrawals() {
     let market = market();
     let [token1, token2, ..] = market.tokens;
     set_limits(&market.env, |limits: &mut Limits| {
@@ -1987,24 +1997,34 @@ fn fix_a_held_second_leg_leaves_the_landed_token_free() {
         assert!(call.poll().is_none(), "the second deposit waits");
         adds.push((call, held));
     }
-    assert_eq!((used_room(token1), used_room(token2)), (0, 2));
+    assert_eq!(
+        [token1, token2]
+            .map(|token| (used_room(token), crate::custody::used_room_for_exits(token))),
+        [(2, 0), (2, 2)]
+    );
     let carol = Account::new(user(3), None);
     fund(&market.env, carol, token1, 10_000);
     fund(&market.env, carol, token2, 10_000);
     market.env.set_caller(carol.owner);
     market.icrc.reply_transfer(executed_at(21));
     assert!(run(market.custody.withdraw(withdraw_of(1, 1_000))).is_ok());
-    let busy = api::CommonError::TokenBusy { token: ledger(2) };
+    let busy = |byte| api::CommonError::TokenBusy {
+        token: ledger(byte),
+    };
     assert_eq!(
         run(market.custody.withdraw(withdraw_of(2, 1_000))),
-        Err(api::withdraw::WithdrawError::Rejected(busy))
+        Err(api::withdraw::WithdrawError::Rejected(busy(2)))
+    );
+    assert_eq!(
+        run(market.custody.deposit(deposit_of(1, 1_000))),
+        Err(api::deposit::DepositError::Rejected(busy(1)))
     );
     market.env.set_caller(alice().owner);
     let third = open_args((1, 2), 1_000, 1_000, wallet());
     assert_eq!(
         run(open_position(&market.custody, &third)),
         Err(AddLiquidityError::Rejected(LiquidityFailure::TokenBusy {
-            token: ledger(2)
+            token: ledger(1)
         }))
     );
     for ((mut call, held), block) in adds.into_iter().zip([13u128, 14]) {
@@ -2012,5 +2032,78 @@ fn fix_a_held_second_leg_leaves_the_landed_token_free() {
         assert!(call.poll().unwrap().is_ok());
     }
     assert_eq!((used_room(token1), used_room(token2)), (0, 0));
+    assert_books();
+}
+
+/// The reviewer's case: landed deposits of token 1 wait on token 2's slow ledger, then token
+/// 2's deposits fail and the landed ones go back as refunds, which open without admission.
+/// Entries counted the landed deposits all along, so the refunds stay within the entry part
+/// of token 1's room, 3 of 4, and a withdrawal of token 1 is admitted throughout.
+#[test]
+fn fix_landed_deposits_that_turn_into_refunds_keep_withdrawals_admitted() {
+    let market = market();
+    let [token1, ..] = market.tokens;
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_open_transfers_per_token = 4;
+    });
+    let mut adds = Vec::new();
+    for block in [11u128, 12, 13] {
+        market.icrc.reply_transfer_from(executed_at(block));
+        let held = market.icrc.hold_transfer_from();
+        let args = open_args((1, 2), 1_000, 1_000, wallet());
+        let custody = market.custody.clone();
+        let mut call = start(async move { open_position(&custody, &args).await });
+        assert!(call.poll().is_none(), "the second deposit waits");
+        adds.push((call, held));
+    }
+    let carol = Account::new(user(3), None);
+    fund(&market.env, carol, token1, 10_000);
+    let rooms = || {
+        (
+            used_room(token1),
+            crate::custody::used_room_for_exits(token1),
+        )
+    };
+    // A bystander's deposit of token 1 is refused, its withdrawal goes through.
+    let bystander = |block| {
+        market.env.set_caller(carol.owner);
+        assert_eq!(
+            run(market.custody.deposit(deposit_of(1, 1_000))),
+            Err(api::deposit::DepositError::Rejected(
+                api::CommonError::TokenBusy { token: ledger(1) }
+            ))
+        );
+        market.icrc.reply_transfer(executed_at(block));
+        assert!(run(market.custody.withdraw(withdraw_of(1, 1_000))).is_ok());
+        market.env.set_caller(alice().owner);
+    };
+    assert_eq!(rooms(), (3, 0));
+    bystander(21);
+    // Token 2's ledger refuses each second deposit: each landed deposit goes back.
+    let refunds: Vec<_> = (0..3).map(|_| market.icrc.hold_transfer()).collect();
+    let refused = TransferFromError::InsufficientAllowance { allowance: nat(0) };
+    let mut calls = Vec::new();
+    for (mut call, held) in adds {
+        held.send(refusal(refused.clone())).unwrap();
+        assert!(call.poll().is_none(), "the refund waits");
+        calls.push(call);
+    }
+    assert_eq!(
+        rooms(),
+        (3, 3),
+        "the refunds took the landed deposits' places"
+    );
+    bystander(22);
+    for (release, block) in refunds.into_iter().zip([31u128, 32, 33]) {
+        release.send(executed_at(block)).unwrap();
+    }
+    for mut call in calls {
+        let reply = call.poll().unwrap();
+        assert!(
+            matches!(reply, Err(AddLiquidityError::DepositFailed { ref refunds, .. }) if refunds.len() == 1),
+            "{reply:?}"
+        );
+    }
+    assert_eq!(rooms(), (0, 0));
     assert_books();
 }

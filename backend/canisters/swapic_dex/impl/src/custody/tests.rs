@@ -187,7 +187,8 @@ fn admit_sns_checks_only_the_open_transfers_and_counts_the_call() {
 
 /// A call that deposits a token may fill only the entry part of its room, 3 of 4 here; a call
 /// that only withdraws it may fill all of it. Open transfers and reserved room count, whoever
-/// holds them; a landed deposit that waits for its other leg does not.
+/// holds them. A landed deposit that waits for its other leg counts for entries, as it may
+/// come back as a refund or a leftover; only exits leave it out.
 #[test]
 fn admit_keeps_the_exit_share_of_each_token_room() {
     let (custody, env, _) = setup();
@@ -209,8 +210,6 @@ fn admit_keeps_the_exit_share_of_each_token_room() {
         busy
     );
     assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
-    let landed = heap::landed(token);
-    assert!(custody.admit(user(1), &[deposit_of(token, 1)]).is_ok());
     // A call that deposits the token counts all it opens of it against the entry part.
     assert_eq!(
         custody
@@ -218,7 +217,29 @@ fn admit_keeps_the_exit_share_of_each_token_room() {
             .unwrap_err(),
         busy
     );
-    drop((reserved, landed));
+    // The whole room is used. A landed deposit frees a place for exits only.
+    let output = heap::reserve(Counted::withdrawal(token));
+    assert_eq!(
+        custody
+            .admit(user(1), &[withdrawal_of(token, 1)])
+            .unwrap_err(),
+        busy
+    );
+    let landed = heap::landed(token);
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
+    drop((reserved, output));
+    assert!(custody.admit(user(1), &[deposit_of(token, 1)]).is_ok());
+    assert_eq!(
+        custody
+            .admit(user(1), &[deposit_of(token, 1), deposit_of(token, 1)])
+            .unwrap_err(),
+        busy,
+        "entries count the landed deposit"
+    );
+    assert!(custody
+        .admit(user(1), &[withdrawal_of(token, 1); 3])
+        .is_ok());
+    drop(landed);
     assert!(custody
         .admit(user(1), &[withdrawal_of(token, 1), withdrawal_of(token, 1)])
         .is_ok());

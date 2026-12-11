@@ -283,15 +283,24 @@ pub fn open_count(token: TokenId) -> u32 {
     HEAP.with_borrow(|heap| count_of(&heap.open, &token))
 }
 
-/// What the room of `token` holds now: its open transfers and the room running calls hold for
-/// it, less the landed deposits that wait only for another leg of their call. One map read
+/// What the room of `token` holds for a call that deposits it: its open transfers and the room
+/// running calls hold for it. A landed deposit still counts here: its call ends by crediting
+/// it, or by sending it back as a refund or a leftover, which opens without admission. Were
+/// entries to take its place, those exits would take the token past its room. One map read
 /// each, whatever is open.
 pub fn used_room(token: TokenId) -> u32 {
     HEAP.with_borrow(|heap| {
-        count_of(&heap.open, &token)
-            .saturating_add(count_of(&heap.reserved, &token))
-            .saturating_sub(count_of(&heap.landed, &token))
+        count_of(&heap.open, &token).saturating_add(count_of(&heap.reserved, &token))
     })
+}
+
+/// What the room of `token` holds for a call that only withdraws it: `used_room` less the
+/// landed deposits that wait only for another leg of their call. A ledger that holds that leg
+/// cannot make the token busy for exits: its landed deposits fill at most the entry part of
+/// the room, as entries count them.
+pub fn used_room_for_exits(token: TokenId) -> u32 {
+    let landed = HEAP.with_borrow(|heap| count_of(&heap.landed, &token));
+    used_room(token).saturating_sub(landed)
 }
 
 /// The open deposits `payer` has in `token`, with the ones running calls hold room for. One map
@@ -376,14 +385,16 @@ impl Drop for Reservation {
 }
 
 /// A landed deposit that waits only for its call's commit or refund. Its own ledger call
-/// answered, so its token's room does not count it: another ledger's delay on the call's
-/// other leg must not make this token busy. Dropping it, at the call's commit or refund or
-/// when a trap drops the call's future, counts it again while its waiting entry stays.
+/// answered, so exits of its token do not count it (`used_room_for_exits`): another ledger's
+/// delay on the call's other leg must not keep a withdrawal of this token from starting.
+/// Entries still count it, as it may come back as a refund or a leftover. Dropping it, at the
+/// call's commit or refund or when a trap drops the call's future, counts it for exits again
+/// while its waiting entry stays.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct LandedGuard(TokenId);
 
-/// Keeps one landed deposit of `token` out of its room until the guard drops.
+/// Keeps one landed deposit of `token` out of the room exits see until the guard drops.
 pub fn landed(token: TokenId) -> LandedGuard {
     HEAP.with_borrow_mut(|heap| count_up(&mut heap.landed, token));
     LandedGuard(token)

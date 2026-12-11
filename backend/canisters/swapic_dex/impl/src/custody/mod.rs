@@ -239,20 +239,27 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 }
 
 /// Refuses `TokenBusy` for the first token of `openings` without room: what its room holds
-/// (`heap::used_room`) plus every transfer `openings` opens of it would pass the room. A call
-/// that deposits the token may use only the entry part of `max_open_transfers_per_token`; a
-/// call that only withdraws it may use all of it.
+/// plus every transfer `openings` opens of it would pass the room. A call that deposits the
+/// token may use only the entry part of `max_open_transfers_per_token`, and counts the landed
+/// deposits that wait for another leg (`heap::used_room`); a call that only withdraws it may
+/// use all of it, and does not count them (`heap::used_room_for_exits`).
 fn check_room(openings: &[Opening], limits: &Limits) -> Result<(), CommonError> {
     let busy = openings.iter().find(|opening| {
         let token = opening.token();
         let same = || openings.iter().filter(move |other| other.token() == token);
         let count = u32::try_from(same().count()).unwrap_or(u32::MAX);
-        let room = if same().any(Opening::is_deposit) {
-            entry_room(limits.max_open_transfers_per_token)
+        let (room, used) = if same().any(Opening::is_deposit) {
+            (
+                entry_room(limits.max_open_transfers_per_token),
+                heap::used_room(token),
+            )
         } else {
-            limits.max_open_transfers_per_token
+            (
+                limits.max_open_transfers_per_token,
+                heap::used_room_for_exits(token),
+            )
         };
-        heap::used_room(token).saturating_add(count) > room
+        used.saturating_add(count) > room
     });
     match busy {
         Some(opening) => Err(CommonError::TokenBusy {
@@ -356,11 +363,18 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
-/// What `token`'s room holds now, as admission reads it: its open transfers and reserved
-/// room, less its landed deposits that wait for another leg.
+/// What `token`'s room holds for a call that deposits it: its open transfers and reserved
+/// room, its landed deposits included.
 #[cfg(test)]
 pub fn used_room(token: TokenId) -> u32 {
     heap::used_room(token)
+}
+
+/// What `token`'s room holds for a call that only withdraws it: as for a deposit, less its
+/// landed deposits that wait for another leg.
+#[cfg(test)]
+pub fn used_room_for_exits(token: TokenId) -> u32 {
+    heap::used_room_for_exits(token)
 }
 
 /// What the records `changes` writes new count against, and what those it deletes counted

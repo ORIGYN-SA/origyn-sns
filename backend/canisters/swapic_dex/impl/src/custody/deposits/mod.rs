@@ -594,8 +594,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let (landed, taken): (Vec<LandedDeposit>, Vec<LandedDeposit>) = landed
             .into_iter()
             .partition(|deposit| with_waiting(|waiting| waiting.contains(deposit.attempt)));
-        // Consumed here, so their landed guards drop before any await: the timer's records
-        // count them now.
+        // Consumed here, so their landed guards drop before any await: withdrawals count the
+        // timer's records again.
         let taken = taken
             .into_iter()
             .map(|deposit| TakenDeposit {

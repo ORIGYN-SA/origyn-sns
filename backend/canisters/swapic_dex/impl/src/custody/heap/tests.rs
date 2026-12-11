@@ -121,23 +121,25 @@ fn open_counts_follow_opens_and_closes() {
 }
 
 /// A reservation counts in its token's room, and a deposit's in its payer's open deposits too,
-/// until it drops; a landed deposit leaves its token's room until its guard drops.
+/// until it drops; a landed deposit leaves only the room withdrawals see, until its guard
+/// drops: entries still count it.
 #[test]
 fn reservations_and_landed_deposits_move_the_room_until_they_drop() {
     let token = TokenId(4);
     let payer = candid::Principal::anonymous();
+    let rooms = || (used_room(token), used_room_for_exits(token));
     opened(Counted::deposit(token, payer));
-    assert_eq!((used_room(token), open_deposits(payer, token)), (1, 1));
+    assert_eq!((rooms(), open_deposits(payer, token)), ((1, 1), 1));
     let output = reserve(Counted::withdrawal(token));
     let deposit = reserve(Counted::deposit(token, payer));
-    assert_eq!((used_room(token), open_deposits(payer, token)), (3, 2));
+    assert_eq!((rooms(), open_deposits(payer, token)), ((3, 3), 2));
     assert_eq!(open_count(token), 1, "reservations are not open transfers");
     let landed = landed(token);
-    assert_eq!(used_room(token), 2);
+    assert_eq!(rooms(), (3, 2));
     drop((output, deposit));
-    assert_eq!((used_room(token), open_deposits(payer, token)), (0, 1));
+    assert_eq!((rooms(), open_deposits(payer, token)), ((1, 0), 1));
     drop(landed);
-    assert_eq!(used_room(token), 1);
+    assert_eq!(rooms(), (1, 1));
     // A recount after an upgrade replaces the open counts and leaves reservations alone.
     let kept = reserve(Counted::withdrawal(token));
     set_counts(Counts::default());
