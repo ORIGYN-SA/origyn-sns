@@ -80,6 +80,7 @@ swapic_dex inttest unit tests:
 # with -reinstall gets no build, so it can get no deploy.
 swapic_dex production build:
   extends: .rust template
+  # Builds keep the template's retries: a build has no side effects. The deploy keeps retry: 0.
   stage: build
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
