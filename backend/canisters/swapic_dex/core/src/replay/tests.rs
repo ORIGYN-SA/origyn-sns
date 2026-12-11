@@ -7,15 +7,25 @@ use crate::events::tests::sample_kinds;
 use crate::events::{
     encode, hash, DepositReceipt, DesiredAmounts, EventKind, Source, GENESIS_PARENT,
 };
+use crate::events::{PauseBy, TokenFeeBy};
+use crate::governance::{self, ActionError, Approval, Change, LedgerFacts, REQUIRED_STANDARDS};
 use crate::invariants;
-use crate::journal::{deposit_memo, DepositCall, ErrorText, LedgerReply, Purpose};
+use crate::journal::{
+    deposit_memo, DepositCall, DepositFee, ErrorText, FailCause, LedgerError, LedgerReply, Owner,
+    Purpose, RecipientError, RetryReason, TransferRecord, WithdrawalAmounts,
+};
 use crate::ops::{
     self, Commit, CreatePoolArgs, Destination, LiquidityAmounts, OpenPositionArgs, SwapArgs,
+    Unexpected, WithdrawStart, WithdrawStartFailure,
 };
 use crate::route::{self, PathKey, RouteRequest};
 use crate::store::testing::{self, account, ledger, tick_info, token_info, Op, Spoil, Tampered};
-use crate::store::{Overlay, Snapshot, Store, StoreMut};
-use crate::types::{Config, FeeTier, IdCounters, Limits, PauseSwitch, PoolState, TokenInfo};
+use crate::store::{Overlay, OverlayError, Snapshot, Store, StoreMut};
+use crate::types::{
+    BuildVersion, Config, FeeTier, IdCounters, IdKind, Limits, PauseState, PauseSwitch, PoolState,
+    TokenInfo, TokenPauseBy,
+};
+use candid::Principal;
 
 /// Commits `ops` one by one as the canister does: apply, then append an event that holds
 /// the changes and the hash of the event before. Returns the live state and the log.
@@ -538,23 +548,7 @@ fn engine_run() -> Log {
         (EventKind::Installed { config }, ())
     });
     for index in 1..=2 {
-        log.record(|ov, _| {
-            let info = token_info(ledger(index));
-            let token = ov.alloc_token_id().unwrap();
-            ov.set_token(token, info.clone());
-            let kind = EventKind::TokenApproved {
-                token,
-                ledger: info.ledger,
-                symbol: info.symbol,
-                decimals: info.decimals,
-                fee: info.fee,
-                minting_account: None,
-                ledger_kind: info.ledger_kind,
-                ledger_controllers: Vec::new(),
-                ledger_module_hash: None,
-            };
-            (kind, ())
-        });
+        govern(&mut log, &approval(&token_info(ledger(index))));
     }
     let owner = account(1);
     for (token, attempt) in [(TokenId(0), 1), (TokenId(1), 2)] {
@@ -597,6 +591,13 @@ fn engine_run() -> Log {
         let added = ops::open_position(ov, &args, commit).unwrap();
         (EventKind::LiquidityAdded(Box::new(added)), ())
     });
+    record_swap(&mut log, 10_000);
+    log
+}
+
+/// Account 1 swaps `amount` of token 0 for token 1, from and to its DEX balance.
+fn record_swap(log: &mut Log, amount: u128) {
+    let owner = account(1);
     log.record(|ov, commit| {
         let request = RouteRequest::ExactInput {
             token_in: ledger(1),
@@ -610,7 +611,7 @@ fn engine_run() -> Log {
             from: owner,
             source: Source::DexBalance,
             to: Destination::DexBalance(owner),
-            amount: 10_000,
+            amount,
             limit: 0,
             deadline: None,
             deposit: None,
@@ -618,7 +619,38 @@ fn engine_run() -> Log {
         let swapped = ops::swap(ov, &route, &args, commit).unwrap();
         (EventKind::Swapped(Box::new(swapped)), ())
     });
-    log
+}
+
+/// The SNS approval of the ledger `info` describes, the ledger answering what the proposal
+/// states.
+fn approval(info: &TokenInfo) -> Change {
+    let facts = LedgerFacts {
+        symbol: info.symbol.clone(),
+        decimals: info.decimals,
+        fee: info.fee,
+        minting_account: info.minting_account,
+        standards: REQUIRED_STANDARDS.map(String::from).to_vec(),
+        controllers: info.ledger_controllers.clone(),
+        module_hash: info.ledger_module_hash,
+    };
+    Change::ApproveToken {
+        approval: Approval {
+            ledger: info.ledger,
+            symbol: info.symbol.clone(),
+            decimals: info.decimals,
+            fee: info.fee,
+            ledger_kind: info.ledger_kind,
+        },
+        facts: Box::new(facts),
+    }
+}
+
+/// Records `change` as the canister applies it.
+fn govern(log: &mut Log, change: &Change) {
+    log.record(|ov, commit| {
+        let kind = governance::apply_change(ov, change, commit.event).unwrap();
+        (kind, ())
+    });
 }
 
 /// `engine_log`, then a swap's deposit of 5,000 of token 0 whose answer was lost, saved as its
@@ -711,6 +743,7 @@ fn a_rerun_of_an_engine_log_matches_it() {
         events: events.len(),
         // Two deposits, the pool, the position and the swap.
         rerun: 5,
+        checked: 0,
         divergences: Vec::new(),
     };
     assert_eq!(report, expected);
@@ -777,7 +810,7 @@ fn a_changed_row_gives_exactly_that_divergence() {
     let events = engine_log();
     let last = last_event(&events);
     let owner = account(1);
-    let report = rerun_with(&events, &mut |id, rerun| {
+    let report = rerun_with(&events, None, &mut |id, rerun| {
         if id != last {
             return;
         }
@@ -813,7 +846,7 @@ fn a_changed_row_gives_exactly_that_divergence() {
 fn a_changed_payload_gives_exactly_that_divergence() {
     let events = engine_log();
     let last = last_event(&events);
-    let report = rerun_with(&events, &mut |id, rerun| {
+    let report = rerun_with(&events, None, &mut |id, rerun| {
         if let (true, EventKind::Swapped(swapped)) = (id == last, &mut rerun.kind) {
             swapped.amount_out += 1;
         }
@@ -838,7 +871,7 @@ fn a_changed_payload_gives_exactly_that_divergence() {
 fn changes_that_do_not_apply_are_a_refused_divergence() {
     let events = engine_log();
     let last = last_event(&events);
-    let report = rerun_with(&events, &mut |id, rerun| {
+    let report = rerun_with(&events, None, &mut |id, rerun| {
         if id == last {
             rerun.changes.counters = Some(IdCounters::default());
         }
@@ -860,7 +893,7 @@ fn changes_that_do_not_apply_are_a_refused_divergence() {
 fn changes_that_end_in_the_same_state_are_no_divergence() {
     let events = engine_log();
     let last = last_event(&events);
-    let report = rerun_with(&events, &mut |id, rerun| {
+    let report = rerun_with(&events, None, &mut |id, rerun| {
         if id == last {
             rerun.changes.balances.reverse();
             let first = rerun.changes.balances[0];
@@ -884,4 +917,728 @@ fn recorded_changes_that_do_not_apply_stop_the_rerun() {
             error: ApplyError::CounterDecreased(_)
         })
     ));
+}
+
+/// The DEX canister whose log the re-runs below check.
+fn dex() -> Principal {
+    Principal::from_slice(&[0xDE; 10])
+}
+
+/// The version an upgrade of these logs installs.
+const NEXT: BuildVersion = BuildVersion {
+    major: 0,
+    minor: 2,
+    patch: 0,
+};
+
+/// The kinds the re-run runs by their rule, never through the engine (a settled withdrawal
+/// is a `TransferSettled` too).
+const RULE_KINDS: [u8; 19] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+];
+
+fn lost() -> LedgerReply {
+    LedgerReply::Unknown {
+        message: ErrorText::new("lost"),
+    }
+}
+
+fn refusal() -> FailCause {
+    FailCause::Reply(LedgerReply::Refused(LedgerError::InsufficientFunds {
+        balance: 0,
+    }))
+}
+
+/// Account 1 withdraws `amount` of token 0 to account 2, as `withdraw` commits it.
+fn record_withdraw(log: &mut Log, amount: u128) -> TransferRecord {
+    let start = WithdrawStart {
+        token: TokenId(0),
+        from: account(1),
+        to: account(2),
+        amount,
+    };
+    log.record(|ov, commit| {
+        let started = ops::start_withdrawal(ov, &start, &dex(), commit).unwrap();
+        (started.kind(), started.record)
+    })
+}
+
+/// A `WithdrawStarted` of `start` with a fee of 10 whose rows write only its record: nothing
+/// is debited and nothing is checked.
+fn record_free_withdrawal(log: &mut Log, start: &WithdrawStart) {
+    log.record(|ov, commit| {
+        let amounts = WithdrawalAmounts {
+            amount: start.amount,
+            fee: 10,
+        };
+        let owner = (start.token, start.to, Owner::Account(start.from));
+        let record =
+            ops::add_withdrawal_record(ov, owner, amounts, Purpose::Withdraw, commit).unwrap();
+        let kind = EventKind::WithdrawStarted {
+            transfer: record.id,
+            token: start.token,
+            from: start.from,
+            to: start.to,
+            amount: start.amount,
+            fee: 10,
+        };
+        (kind, ())
+    });
+}
+
+/// Writes `record` back as `answer` changes it at the event's time, in the event `answer`
+/// names, as custody keeps a record after an answer.
+fn record_answer(
+    log: &mut Log,
+    record: &TransferRecord,
+    answer: impl FnOnce(&TransferRecord, u64) -> (TransferRecord, EventKind),
+) -> TransferRecord {
+    log.record(|ov, commit| {
+        let (after, kind) = answer(record, commit.now);
+        ov.set_transfer(after.id, Some(after.clone()));
+        (kind, after)
+    })
+}
+
+/// An answer to a record at a time: the record after it, and the event that writes it.
+type Answer = fn(&TransferRecord, u64) -> (TransferRecord, EventKind);
+
+/// `record` after a lost answer, and the `TransferPending` event custody writes for it.
+fn pending(record: &TransferRecord, now: u64) -> (TransferRecord, EventKind) {
+    let after = record.after_unknown(&lost(), now);
+    let kind = EventKind::TransferPending {
+        transfer: after.id,
+        attempt: after.attempts,
+        reply: lost(),
+    };
+    (after, kind)
+}
+
+/// `record` made Stuck by a lost answer, as custody keeps it.
+fn record_stuck(log: &mut Log, record: &TransferRecord) -> TransferRecord {
+    record_answer(log, record, |record, now| {
+        let kind = EventKind::TransferStuck {
+            transfer: record.id,
+        };
+        (record.after_stuck(Some(&lost()), now), kind)
+    })
+}
+
+/// Deletes `record` in an event of `kind` and gives `back` to its owner, as custody closes a
+/// record.
+fn record_closed(log: &mut Log, record: &TransferRecord, back: u128, kind: EventKind) {
+    log.record(|ov, _| {
+        ov.set_transfer(record.id, None);
+        if back > 0 {
+            match record.owner {
+                Owner::Account(account) => ov.add_balance(&account, record.token, back).unwrap(),
+                Owner::Protocol => ov.add_protocol_fees(record.token, back).unwrap(),
+            }
+        }
+        (kind, ())
+    });
+}
+
+/// The SNS collects protocol fees of token 0 for account 2 as the canister does: `amount`, or
+/// all of them less the ledger fee.
+fn record_collection(log: &mut Log, amount: Option<u128>) -> TransferRecord {
+    let to = account(2);
+    log.record(|ov, commit| {
+        let amounts = governance::take_protocol_fees(ov, TokenId(0), amount, &to, &dex()).unwrap();
+        let owner = (TokenId(0), to, Owner::Protocol);
+        let record =
+            ops::add_withdrawal_record(ov, owner, amounts, Purpose::ProtocolFees, commit).unwrap();
+        let kind = EventKind::ProtocolFeesCollected {
+            token: TokenId(0),
+            amount: amounts.amount,
+            to,
+            transfer: record.id,
+            fee: amounts.fee,
+        };
+        (kind, record)
+    })
+}
+
+/// Account 1's deposit call of `amount` of token 1 as attempt `attempt`, sent at `now`.
+fn deposit_call(attempt: u64, amount: u128, now: u64) -> DepositCall {
+    DepositCall {
+        token: TokenId(1),
+        from: account(1),
+        amount,
+        purpose: Purpose::Deposit,
+        memo: deposit_memo(attempt),
+        created_at_time: now,
+    }
+}
+
+/// The `DepositStarted` event that saves the record `id` of `call` after a lost answer.
+fn deposit_started(call: &DepositCall, id: TransferId) -> EventKind {
+    EventKind::DepositStarted {
+        transfer: id,
+        token: call.token,
+        from: call.from,
+        amount: call.amount,
+        purpose: call.purpose,
+        memo: call.memo,
+        created_at_time: call.created_at_time,
+        reply: lost(),
+    }
+}
+
+/// A deposit whose answer was lost, saved Unknown, or Stuck when `stuck`, as custody's
+/// `save_deposit` writes it.
+fn record_lost_deposit(log: &mut Log, attempt: u64, amount: u128, stuck: bool) -> TransferRecord {
+    log.record(|ov, commit| {
+        let call = deposit_call(attempt, amount, commit.now);
+        let id = ov.alloc_transfer_id().unwrap();
+        let fresh = call.record_with(id, commit.event, Some(DepositFee(10)));
+        let saved = if stuck {
+            fresh.after_stuck(Some(&lost()), commit.now)
+        } else {
+            fresh.after_unknown(&lost(), commit.now)
+        };
+        ov.set_transfer(id, Some(saved.clone()));
+        (deposit_started(&call, id), saved)
+    })
+}
+
+/// The `TransferResolved` event of an upgrade to `NEXT` that settles `record`, executed in
+/// `block_index` or not executed.
+fn resolution(record: &TransferRecord, block_index: Option<u128>) -> EventKind {
+    EventKind::TransferResolved {
+        transfer: record.id,
+        executed: block_index.is_some(),
+        block_index,
+        version: NEXT,
+    }
+}
+
+/// `engine_log`, then events of every kind the re-run runs by its rule, written as the
+/// canister writes them: an upgrade, protocol fees collected twice (the first refused and
+/// given back to the fees), a token fee update, a withdrawal answered Unknown, rebuilt and
+/// refused, two Stuck withdrawals and two lost deposits settled by an upgrade, and then the
+/// settings.
+fn every_kind_log() -> Vec<Event> {
+    let mut log = engine_run();
+    log.record(|ov, _| {
+        let commit_hash = "next".to_owned();
+        let config = Config {
+            version: NEXT,
+            commit_hash: commit_hash.clone(),
+            ..ov.config()
+        };
+        ov.set_config(config);
+        let kind = EventKind::Upgraded {
+            version: NEXT,
+            commit_hash,
+        };
+        (kind, ())
+    });
+    govern(&mut log, &Change::SetProtocolFee { divisor: 4 });
+    record_swap(&mut log, 100_000);
+    record_collections(&mut log);
+    let fee = Change::UpdateTokenFee {
+        token: TokenId(0),
+        fee: 12,
+        by: TokenFeeBy::Dex,
+    };
+    govern(&mut log, &fee);
+    record_refused_withdrawal(&mut log);
+    record_resolutions(&mut log);
+    let tier = FeeTier {
+        fee: testing::fee(500),
+        tick_spacing: testing::spacing(10),
+    };
+    govern(&mut log, &Change::AddFeeTier(tier));
+    let limits = Limits {
+        max_swap_steps: 500,
+        ..log.live.config().limits
+    };
+    govern(&mut log, &Change::SetLimits(limits));
+    let guardians = vec![Principal::from_slice(&[7; 10])];
+    govern(&mut log, &Change::SetGuardians(guardians));
+    let token = Change::SetTokenPaused {
+        token: TokenId(1),
+        paused: true,
+        by: TokenPauseBy::Sns,
+    };
+    govern(&mut log, &token);
+    let paused = PauseState {
+        swaps: true,
+        ..PauseState::default()
+    };
+    govern(
+        &mut log,
+        &Change::SetPaused {
+            paused,
+            by: PauseBy::Sns,
+        },
+    );
+    log.events
+}
+
+/// Two collections of protocol fees: 20 that the ledger refuses, so its 30 go back to the
+/// fees, then all of them, settled.
+fn record_collections(log: &mut Log) {
+    let refused = record_collection(log, Some(20));
+    let failed = EventKind::TransferFailed {
+        transfer: refused.id,
+        cause: refusal(),
+    };
+    record_closed(log, &refused, 30, failed);
+    let collected = record_collection(log, None);
+    let settled = EventKind::TransferSettled {
+        transfer: collected.id,
+        block_index: 20,
+        duplicate: false,
+    };
+    record_closed(log, &collected, 0, settled);
+}
+
+/// A withdrawal of 1,000 (fee 12) whose answer is lost, then refused as too old and rebuilt,
+/// then refused for sure: its 1,012 go back to account 1.
+fn record_refused_withdrawal(log: &mut Log) {
+    let withdrawal = record_withdraw(log, 1_000);
+    let lost = record_answer(log, &withdrawal, pending);
+    let too_old = LedgerReply::Refused(LedgerError::TooOld);
+    let rebuilt = record_answer(log, &lost, |record, now| {
+        let kind = EventKind::TransferRetried {
+            transfer: record.id,
+            reason: RetryReason::TooOld,
+            created_at_time: now,
+        };
+        (record.rebuilt(&too_old, now), kind)
+    });
+    let failed = EventKind::TransferFailed {
+        transfer: rebuilt.id,
+        cause: refusal(),
+    };
+    record_closed(log, &rebuilt, 1_012, failed);
+}
+
+/// Two Stuck withdrawals and two Stuck deposits, which an upgrade settles: one of each
+/// executed and one not.
+fn record_resolutions(log: &mut Log) {
+    let paid = record_withdraw(log, 2_000);
+    let paid = record_stuck(log, &paid);
+    let unpaid = record_withdraw(log, 3_000);
+    let unpaid = record_stuck(log, &unpaid);
+    let landed = record_lost_deposit(log, 4, 5_000, true);
+    // Custody marks a deposit it saved Stuck with an event that writes no row.
+    let marker = EventKind::TransferStuck {
+        transfer: landed.id,
+    };
+    log.record(|_, _| (marker, ()));
+    let missed = record_lost_deposit(log, 5, 6_000, false);
+    let missed = record_stuck(log, &missed);
+    record_closed(log, &paid, 0, resolution(&paid, Some(30)));
+    record_closed(log, &unpaid, 3_012, resolution(&unpaid, None));
+    // An executed deposit's resolution writes no row; the core rule settles it next.
+    log.record(|_, _| (resolution(&landed, Some(31)), ()));
+    log.record(|ov, commit| {
+        let settled = ops::settle_deposit(ov, landed.id, 31, false, commit).unwrap();
+        (settled.kind(), ())
+    });
+    record_closed(log, &missed, 0, resolution(&missed, None));
+}
+
+/// Every event of a log the canister's rules wrote runs again with no divergence: the engine
+/// events through the engine and every other kind by its rule. The engine re-run runs only
+/// its own kinds.
+#[test]
+fn a_rerun_of_every_kind_matches_the_log() {
+    let events = every_kind_log();
+    let kinds: BTreeSet<u8> = events.iter().map(|event| event.kind.number()).collect();
+    for number in RULE_KINDS {
+        assert!(kinds.contains(&number), "no event of kind {number}");
+    }
+    let report = rerun_all(&events, &dex()).unwrap();
+    assert_eq!(report.divergences, Vec::new());
+    assert_eq!(report.events, events.len());
+    // Two deposits, the pool, the position, two swaps and the settled deposit.
+    assert_eq!((report.rerun, report.checked), (7, events.len() - 7));
+    let engine = rerun(&events).unwrap();
+    assert_eq!(engine.divergences, Vec::new());
+    assert_eq!((engine.rerun, engine.checked), (7, 0));
+}
+
+/// `rerun_all` of `events`, whose only divergence is a refusal at the last event: that
+/// refusal.
+fn refused_last(events: &[Event]) -> RerunFailure {
+    let report = rerun_all(events, &dex()).unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence: {report:?}");
+    };
+    assert_eq!(divergence.event, last_event(events));
+    assert_eq!(
+        (&divergence.payload, divergence.state.is_empty()),
+        (&None, true)
+    );
+    divergence.refused.clone().unwrap()
+}
+
+/// FR08: the re-run starts each recorded withdrawal again through `ops::start_withdrawal`,
+/// the code `withdraw` commits with. Withdrawals written by it re-run with no divergence, and
+/// a recorded fee other than the token row's is a payload divergence.
+#[test]
+fn fix_rerun_repeats_withdraw_started() {
+    let mut log = engine_run();
+    record_withdraw(&mut log, 1_000);
+    record_withdraw(&mut log, 2_000);
+    let events = log.events;
+    let report = rerun_all(&events, &dex()).unwrap();
+    assert_eq!(report.divergences, Vec::new());
+    // The install, the two approvals and the two withdrawals ran by their rule.
+    assert_eq!((report.rerun, report.checked), (5, 5));
+    let mut forged = events;
+    let last = last_event(&forged);
+    let Some(event) = forged.last_mut() else {
+        panic!("the second withdrawal");
+    };
+    let recorded = event.kind.clone();
+    if let EventKind::WithdrawStarted { fee, .. } = &mut event.kind {
+        *fee = 9;
+    }
+    let report = rerun_all(&forged, &dex()).unwrap();
+    let [divergence] = &report.divergences[..] else {
+        panic!("one divergence");
+    };
+    assert_eq!((divergence.event, &divergence.refused), (last, &None));
+    let forged_kind = forged.last().map(|event| event.kind.clone());
+    assert_eq!(divergence.payload, forged_kind.zip(Some(recorded)));
+    assert!(divergence.state.is_empty());
+}
+
+/// What `withdraw` refuses, the re-run refuses: a withdrawal of more than the balance, to the
+/// DEX itself, or while withdrawals are paused. Each one here writes its record and debits
+/// nothing.
+#[test]
+fn fix_rerun_repeats_withdraw_started_and_refuses_what_withdraw_refuses() {
+    let start = WithdrawStart {
+        token: TokenId(0),
+        from: account(1),
+        to: account(2),
+        amount: 10_000_000,
+    };
+    let to_dex = WithdrawStart {
+        to: Account::new(dex(), None),
+        amount: 1_000,
+        ..start
+    };
+    let withdrawals = Change::SetPaused {
+        paused: PauseState {
+            withdrawals: true,
+            ..PauseState::default()
+        },
+        by: PauseBy::Sns,
+    };
+    let balance = rebuild(engine_log())
+        .unwrap()
+        .balance(&account(1), TokenId(0));
+    let short = WithdrawStartFailure::InsufficientDexBalance {
+        balance,
+        required: 10_000_010,
+    };
+    let cases = [
+        (start, None, short),
+        (
+            to_dex,
+            None,
+            WithdrawStartFailure::RecipientNotAllowed(RecipientError::Dex),
+        ),
+        (
+            WithdrawStart {
+                amount: 1_000,
+                ..start
+            },
+            Some(withdrawals),
+            WithdrawStartFailure::Paused(PauseSwitch::Withdrawals),
+        ),
+    ];
+    for (start, change, failure) in cases {
+        let mut log = engine_run();
+        if let Some(change) = &change {
+            govern(&mut log, change);
+        }
+        record_free_withdrawal(&mut log, &start);
+        assert_eq!(refused_last(&log.events), RerunFailure::Withdraw(failure));
+    }
+}
+
+/// FR08: a `WithdrawStarted` whose payload names account 1 while its rows debit account 2
+/// diverges: the re-run debits account 1, and each balance shows the difference.
+#[test]
+fn fix_rerun_refuses_withdraw_rows_of_another_account() {
+    let mut log = engine_run();
+    let victim = account(2);
+    let deposit = DepositReceipt {
+        token: TokenId(0),
+        from: victim,
+        amount: 50_000,
+        memo: deposit_memo(3),
+        block_index: 8,
+    };
+    log.record(|ov, _| (ops::deposit(ov, &deposit).unwrap(), ()));
+    let thief = account(1);
+    let held = log.live.balance(&thief, TokenId(0));
+    let start = WithdrawStart {
+        token: TokenId(0),
+        from: thief,
+        to: thief,
+        amount: 49_990,
+    };
+    // The thief's own withdrawal, with the debit moved to the victim's balance.
+    log.record(|ov, commit| {
+        let started = ops::start_withdrawal(ov, &start, &dex(), commit).unwrap();
+        ov.add_balance(&thief, TokenId(0), 50_000).unwrap();
+        ov.sub_balance(&victim, TokenId(0), 50_000).unwrap();
+        (started.kind(), ())
+    });
+    let events = log.events;
+    let report = rerun_all(&events, &dex()).unwrap();
+    let balances = vec![
+        BalanceDiff {
+            account: thief,
+            token: TokenId(0),
+            left: held,
+            right: held - 50_000,
+        },
+        BalanceDiff {
+            account: victim,
+            token: TokenId(0),
+            left: 0,
+            right: 50_000,
+        },
+    ];
+    let expected = Divergence {
+        event: last_event(&events),
+        refused: None,
+        payload: None,
+        state: StateDiff {
+            balances,
+            ..StateDiff::default()
+        },
+    };
+    assert_eq!(report.divergences, vec![expected]);
+}
+
+/// A settings event the governance rules refuse diverges: one that changes nothing, a second
+/// install, a second approval of a ledger, and a collection of fees the DEX does not hold.
+#[test]
+fn settings_the_rules_refuse_diverge() {
+    let limits = engine_run().live.config().limits;
+    let collected = EventKind::ProtocolFeesCollected {
+        token: TokenId(0),
+        amount: 5,
+        to: account(2),
+        transfer: TransferId(0),
+        fee: 10,
+    };
+    let cases = [
+        (
+            EventKind::LimitsSet { limits },
+            RerunFailure::Change(ActionError::ChangesNothing),
+        ),
+        (
+            EventKind::Installed {
+                config: Config::default(),
+            },
+            RerunFailure::InstalledAgain,
+        ),
+        (
+            engine_log()[1].kind.clone(),
+            RerunFailure::Change(ActionError::AlreadyApproved { ledger: ledger(1) }),
+        ),
+    ];
+    for (kind, failure) in cases {
+        let mut log = engine_run();
+        log.record(|_, _| (kind, ()));
+        assert_eq!(refused_last(&log.events), failure);
+    }
+    let mut log = engine_run();
+    log.record(|_, _| (collected, ()));
+    assert!(matches!(
+        refused_last(&log.events),
+        RerunFailure::Change(ActionError::Overlay(_))
+    ));
+}
+
+/// A rule whose rows cannot be written is a refused divergence, as the canister's commit of
+/// them would fail: here a collection of protocol fees after a forged swap used every
+/// transfer id. The forged swap diverges in the counters alone.
+#[test]
+fn a_rule_whose_rows_cannot_be_written_is_refused() {
+    let mut log = engine_run();
+    govern(&mut log, &Change::SetProtocolFee { divisor: 4 });
+    record_swap(&mut log, 100_000);
+    record_collection(&mut log, None);
+    let mut events = log.events;
+    let collection = events.len() - 1;
+    let Some(counters) = events[collection].changes.counters else {
+        panic!("a collection takes a transfer id");
+    };
+    let exhausted = IdCounters {
+        next_transfer_id: TransferId(u64::MAX),
+        ..counters
+    };
+    // The swap records every transfer id as used; the collection then writes no record.
+    events[collection - 1].changes.counters = Some(exhausted);
+    events[collection].changes.counters = Some(exhausted);
+    events[collection].changes.transfers.clear();
+    let report = rerun_all(&events, &dex()).unwrap();
+    let last = last_event(&events);
+    let swap = Divergence {
+        event: EventId(last.0 - 1),
+        refused: None,
+        payload: None,
+        state: StateDiff {
+            counters: true,
+            ..StateDiff::default()
+        },
+    };
+    let exhausted = Unexpected::Overlay(OverlayError::IdsExhausted(IdKind::Transfer));
+    let refused = Divergence {
+        event: last,
+        refused: Some(RerunFailure::from(exhausted)),
+        payload: None,
+        state: StateDiff::default(),
+    };
+    assert_eq!(report.divergences, vec![swap, refused]);
+}
+
+/// Every transfer event but `DepositStarted` names a record the state before it holds.
+#[test]
+fn transfer_events_need_their_record() {
+    let missing = TransferId(9);
+    let kinds = [
+        EventKind::TransferSettled {
+            transfer: missing,
+            block_index: 1,
+            duplicate: false,
+        },
+        EventKind::TransferFailed {
+            transfer: missing,
+            cause: refusal(),
+        },
+        EventKind::TransferPending {
+            transfer: missing,
+            attempt: 1,
+            reply: lost(),
+        },
+        EventKind::TransferRetried {
+            transfer: missing,
+            reason: RetryReason::TooOld,
+            created_at_time: 1,
+        },
+        EventKind::TransferStuck { transfer: missing },
+        EventKind::TransferResolved {
+            transfer: missing,
+            executed: false,
+            block_index: None,
+            version: NEXT,
+        },
+    ];
+    for kind in kinds {
+        let mut log = engine_run();
+        log.record(|_, _| (kind, ()));
+        assert_eq!(
+            refused_last(&log.events),
+            RerunFailure::MissingTransfer(missing)
+        );
+    }
+}
+
+/// An upgrade resolves only a Stuck record, with a block exactly when it executed.
+#[test]
+fn a_resolution_needs_a_stuck_record_and_a_block_exactly_when_executed() {
+    let mut log = engine_run();
+    let open = record_withdraw(&mut log, 1_000);
+    log.record(|_, _| (resolution(&open, None), ()));
+    assert_eq!(refused_last(&log.events), RerunFailure::NotStuck(open.id));
+    for (executed, block_index) in [(true, None), (false, Some(3))] {
+        let mut log = engine_run();
+        let record = record_withdraw(&mut log, 1_000);
+        let stuck = record_stuck(&mut log, &record);
+        let kind = EventKind::TransferResolved {
+            transfer: stuck.id,
+            executed,
+            block_index,
+            version: NEXT,
+        };
+        log.record(|_, _| (kind, ()));
+        assert_eq!(refused_last(&log.events), RerunFailure::Record(stuck.id));
+    }
+}
+
+/// A journal event that writes more than an answer, or what its payload does not allow,
+/// diverges: a saved deposit unlike its call, under another number or not written, and an
+/// answer that changes the amount, names another attempt, a time other than the rebuilt
+/// one's, or leaves a record it calls Stuck running.
+#[test]
+fn journal_events_that_change_more_than_the_answer_diverge() {
+    // (the saved amount, numbers taken, whether the record is written)
+    let deposits = [(6_000, 1, true), (5_000, 2, true), (5_000, 1, false)];
+    for (amount, numbers, write) in deposits {
+        let mut log = engine_run();
+        let id = log.record(|ov, commit| {
+            let call = deposit_call(4, 5_000, commit.now);
+            let mut id = ov.alloc_transfer_id().unwrap();
+            for _ in 1..numbers {
+                id = ov.alloc_transfer_id().unwrap();
+            }
+            let saved = TransferRecord {
+                amount,
+                ..call.record(id, commit.event)
+            };
+            if write {
+                ov.set_transfer(id, Some(saved));
+            }
+            (deposit_started(&call, id), id)
+        });
+        assert_eq!(refused_last(&log.events), RerunFailure::Record(id));
+    }
+    let answers: [Answer; 4] = [
+        |record, now| {
+            let (after, kind) = pending(record, now);
+            (TransferRecord { amount: 1, ..after }, kind)
+        },
+        |record, now| {
+            let (after, _) = pending(record, now);
+            let kind = EventKind::TransferPending {
+                transfer: after.id,
+                attempt: after.attempts + 1,
+                reply: lost(),
+            };
+            (after, kind)
+        },
+        |record, now| {
+            let kind = EventKind::TransferRetried {
+                transfer: record.id,
+                reason: RetryReason::TooOld,
+                created_at_time: now + 1,
+            };
+            (
+                record.rebuilt(&LedgerReply::Refused(LedgerError::TooOld), now),
+                kind,
+            )
+        },
+        |record, now| {
+            let kind = EventKind::TransferStuck {
+                transfer: record.id,
+            };
+            (record.after_unknown(&lost(), now), kind)
+        },
+    ];
+    for answer in answers {
+        let mut log = engine_run();
+        let record = record_withdraw(&mut log, 1_000);
+        record_answer(&mut log, &record, answer);
+        assert_eq!(refused_last(&log.events), RerunFailure::Record(record.id));
+    }
+    // An answer event that writes no row of its record.
+    let mut log = engine_run();
+    let record = record_withdraw(&mut log, 1_000);
+    let (_, kind) = pending(&record, 0);
+    log.record(|_, _| (kind, ()));
+    assert_eq!(refused_last(&log.events), RerunFailure::Record(record.id));
 }

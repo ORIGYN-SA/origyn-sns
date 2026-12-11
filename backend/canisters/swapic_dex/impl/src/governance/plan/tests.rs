@@ -394,9 +394,20 @@ fn set_one_limit(index: usize, value: u32) -> LimitsUpdate {
 fn every_limit_stays_inside_its_range() {
     let state = state();
     let ranges = limit_ranges(&default_limits());
-    for (index, (range, _)) in ranges.into_iter().enumerate() {
+    for (index, (range, default)) in ranges.into_iter().enumerate() {
         for value in [range.min, range.max] {
             let action = SettingsAction::SetLimits(set_one_limit(index, value));
+            // An end the default already sits on (the ledger call timeout's 50 s ceiling)
+            // changes nothing.
+            if value == default {
+                assert_eq!(
+                    problem(&state.store, settings(&action)),
+                    Problem::Rule(ActionError::ChangesNothing),
+                    "{}",
+                    range.name
+                );
+                continue;
+            }
             let planned = steps(&state.store, settings(&action));
             let [Step::Change(Change::SetLimits(limits))] = planned.as_slice() else {
                 panic!("one SetLimits step expected: {planned:?}");

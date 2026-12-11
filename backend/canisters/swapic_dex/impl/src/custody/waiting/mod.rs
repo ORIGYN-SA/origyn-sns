@@ -19,7 +19,7 @@ use ic_stable_structures::memory_manager::{MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::Bound;
 use ic_stable_structures::{Memory, StableBTreeMap, StableCell, Storable};
 use minicbor::{Decode, Encode};
-use swapic_dex_core::journal::{deposit_memo, DepositCall, Purpose};
+use swapic_dex_core::journal::{deposit_memo, DepositCall, DepositFee, Purpose};
 use swapic_dex_core::types::{Account, TokenId};
 
 use crate::memory;
@@ -32,6 +32,10 @@ pub struct WaitingDeposit {
     /// When the call was last sent.
     #[n(1)]
     pub sent_at: u64,
+    /// The fee every call of the deposit names. Missing in entries written before it was
+    /// kept, which name no fee.
+    #[n(2)]
+    pub fee: Option<DepositFee>,
 }
 
 /// What a new deposit call sends: `amount` from the wallet account `from`, for `purpose`.
@@ -89,9 +93,15 @@ impl<M: Memory> WaitingList<M> {
         }
     }
 
-    /// Saves a new call for `request`, sent `now`, under the next attempt number, which also
-    /// makes its memo. `None` once every number is used: that takes 2^64 calls.
-    pub fn add(&mut self, request: &DepositRequest, now: u64) -> Option<(u64, DepositCall)> {
+    /// Saves a new call for `request`, naming `fee` and sent `now`, under the next attempt
+    /// number, which also makes its memo. `None` once every number is used: that takes 2^64
+    /// calls.
+    pub fn add(
+        &mut self,
+        request: &DepositRequest,
+        fee: Option<DepositFee>,
+        now: u64,
+    ) -> Option<(u64, DepositCall)> {
         let attempt = *self.next_attempt.get();
         self.next_attempt.set(attempt.checked_add(1)?);
         let call = DepositCall {
@@ -102,7 +112,12 @@ impl<M: Memory> WaitingList<M> {
             memo: deposit_memo(attempt),
             created_at_time: now,
         };
-        self.put(attempt, &WaitingDeposit { call, sent_at: now });
+        let entry = WaitingDeposit {
+            call,
+            sent_at: now,
+            fee,
+        };
+        self.put(attempt, &entry);
         Some((attempt, call))
     }
 

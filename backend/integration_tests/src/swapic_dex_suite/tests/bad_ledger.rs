@@ -618,8 +618,10 @@ fn row_10_absurd_fees_from_icrc1_fee_never_trap_and_stay_in_their_token() {
         CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
 
         // u128::MAX is stored. Then `amount + fee` cannot fit, so every withdrawal of the
-        // token is refused before any call, and no BadFee can come to heal it. Its deposits
-        // carry no fee and go on; every other token keeps its fee.
+        // token is refused before any call, and no withdrawal's BadFee can heal it. A deposit
+        // names that fee: the ledger refuses it with BadFee and nothing moves, the DEX stores
+        // the fee the refusal names, and the next deposit lands. Every other token keeps its
+        // fee.
         fake.set_answer(Query::Fee, Some(Nat::from(u128::MAX)));
         bad_fee();
         assert_eq!(
@@ -634,8 +636,20 @@ fn row_10_absurd_fees_from_icrc1_fee_never_trap_and_stay_in_their_token() {
             Err(WithdrawError::Rejected(CommonError::AmountTooLarge))
         );
         assert_eq!(fake.received().len(), calls);
-        c.deposit_ok(token, bob(), 1_000);
-        assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
+        c.ready_to_deposit(token, bob(), 1_000);
+        let wallet = c.wallet(token, bob());
+        let refused = DepositError::DepositFailed(TransferFromError::BadFee {
+            expected_fee: Nat::from(FAKE_FEE),
+        });
+        assert_eq!(c.deposit(bob(), token, 1_000), Err(refused));
+        assert_eq!(c.wallet(token, bob()), wallet);
+        assert_eq!(c.balance(bob(), token), 0);
+        assert_eq!(c.fee_of(token), FAKE_FEE);
+        let reply = c.deposit(bob(), token, 1_000);
+        assert!(reply.is_ok(), "the deposit failed: {reply:?}");
+        assert_eq!(c.balance(bob(), token), 1_000);
+        CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+        assert_eq!(c.balance(alice(), token), 100_000 - 2 * (1_000 + FAKE_FEE));
         assert_eq!(c.fee_of(c.fake_other), FAKE_FEE);
         assert_eq!(c.fee_of(c.icrc), REAL_FEE);
         c.assert_bystander_unharmed();

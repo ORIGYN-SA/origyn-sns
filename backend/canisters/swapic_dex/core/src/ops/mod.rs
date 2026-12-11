@@ -24,6 +24,7 @@ mod deposits;
 mod liquidity;
 mod pools;
 mod swap;
+mod withdraw;
 
 pub use deposits::{
     deposit, refund_deposits, settle_deposit, DepositFailure, DepositRefund, SettledDeposit,
@@ -36,6 +37,9 @@ pub use pools::{
     create_pool, pool_for_key, CreatePoolArgs, CreatePoolFailure, PoolCreated, PoolKeyFailure,
 };
 pub use swap::{quote, swap, swap_route, Quote, RouteRun, SwapArgs, SwapFailure};
+pub use withdraw::{
+    add_withdrawal_record, start_withdrawal, WithdrawStart, WithdrawStartFailure, WithdrawalStarted,
+};
 
 #[cfg(test)]
 mod tests;

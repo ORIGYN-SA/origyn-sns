@@ -33,7 +33,7 @@ use crate::swapic_dex_suite::setup::ledgers::{self, LedgerCode};
 use crate::swapic_dex_suite::setup::{init_args, DexEnv};
 
 /// The ledger call timeout and the settle interval the custody tests install: the defaults.
-pub const TIMEOUT_SECONDS: u64 = 120;
+pub const TIMEOUT_SECONDS: u64 = 50;
 pub const SETTLE_SECONDS: u64 = 60;
 
 /// The fee of the fake ledgers, and of the real ones.

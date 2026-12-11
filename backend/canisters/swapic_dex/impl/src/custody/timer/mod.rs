@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use swapic_dex_core::journal::{
-    on_reply, timer_step, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
+    on_reply, timer_step, DepositFee, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
     TransferRecord, TransferState,
 };
 use swapic_dex_core::store::{Store, StoreScan};
@@ -95,6 +95,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// Saves waiting deposits whose callbacks never saved an answer (a trap after the call,
     /// or an answer later than the hold) as journal records with a lost answer, at most
     /// `settle_batch` per run. A call that still runs learns which record its deposit became.
+    /// A held entry counts as lost only once its hold no longer counts, judged by the wait
+    /// its call was sent with; an entry no call holds belongs to a call that ended, so no
+    /// answer of it can still come.
     fn save_stale_deposits(&self) {
         let now = self.env.now();
         let stale_after = self.stale_after();
@@ -103,7 +106,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             .into_iter()
             .filter(|(attempt, entry)| {
                 now.saturating_sub(entry.sent_at) > stale_after
-                    && !heap::is_held(Held::Waiting(*attempt), now, stale_after)
+                    && !heap::is_held(Held::Waiting(*attempt), now)
             })
             .filter_map(|(attempt, entry)| {
                 let token = read_state(|state| state.store.token(entry.call.token))?;
@@ -115,7 +118,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             message: ErrorText::new(NO_ANSWER),
         };
         for (attempt, entry, token) in stale {
-            let probe = entry.call.record(TransferId(0), EventId(0));
+            let probe = entry.call.record_with(TransferId(0), EventId(0), entry.fee);
             let record = match on_reply(&probe, token.ledger_kind, &reply, now) {
                 Settlement::Stuck => probe.after_stuck(Some(&reply), now),
                 _ => probe.after_unknown(&reply, now),
@@ -165,7 +168,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let id = match &due {
             Due::MarkStuck(record) | Due::Resend(record) => record.id,
         };
-        let Some(hold) = heap::hold(Held::Transfer(id), now, self.stale_after()) else {
+        let Some(hold) = heap::hold(Held::Transfer(id), now, self.timeout()) else {
             return;
         };
         let refund = match due {
@@ -206,10 +209,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     memo: record.memo,
                     created_at_time: record.created_at_time,
                 };
-                let arg = transfer_from_arg(&call, self.env.canister_id());
+                let fee = record.fee.map(DepositFee);
+                let arg = transfer_from_arg(&call, fee, self.env.canister_id());
                 let outcome = self
                     .ledger
-                    .icrc2_transfer_from(token.ledger, arg, self.timeout())
+                    .icrc2_transfer_from(token.ledger, arg, hold.timeout())
                     .await;
                 let reply = answer(outcome, token.ledger_kind).reply();
                 match self.settle(&record, &reply, hold).await {

@@ -13,7 +13,7 @@ use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, Limits, PositionId, TokenInfo};
 
 use super::*;
-use crate::custody::fail_commits;
+use crate::custody::{fail_commits, with_waiting};
 use crate::flows::testkit::wallet;
 use crate::flows::testkit::*;
 use crate::testing::{ledger, token_info, user};
@@ -240,6 +240,151 @@ fn a_deposit_whose_ledger_cannot_be_called_sends_the_landed_one_back() {
     assert_eq!(token, ledger(2));
     assert_eq!(refunds, [withdrawal(alice(), 0, 1, 990, 10, 6)]);
     assert_books();
+}
+
+/// An add from `payer`'s wallet whose first deposit lands at block 5 and whose second
+/// deposit's answer is lost and cannot be saved, a failure of the DEX itself. Those tokens
+/// may land, so the reply is never Rejected ("nothing moved"): the landed deposit goes back
+/// first, then the reply is DepositPending with no record for the unsaved answer and a logged
+/// InternalError.
+fn unsaved_answer_after_one_landed(
+    market: &Market,
+    payer: Account,
+    add: impl FnOnce() -> AddLiquidityResponse,
+) {
+    market.icrc.reply_transfer_from(executed_at(5));
+    market.icrc.reply_transfer_from(lost());
+    market.icrc.reply_transfer(executed_at(6));
+    fail_commits(0, 1);
+    let start = log_len();
+    let (reply, lines) = error_lines(add);
+    let internal = LiquidityFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    let returned = withdrawal(payer, 0, 1, 990, 10, 6);
+    let pending = AddLiquidityError::DepositPending {
+        transfer_ids: Vec::new(),
+        refunds: vec![returned.clone()],
+        error: Some(Box::new(internal)),
+    };
+    assert_eq!(reply, Err(pending));
+    // The unsaved answer's line names the cause; the reply's line says where the landed
+    // deposit went.
+    let [cause, line] = &lines[..] else {
+        panic!("two error lines: {lines:?}");
+    };
+    assert!(
+        cause.contains("was lost and could not be saved (Commit(LogFull))"),
+        "{cause}"
+    );
+    assert!(line.starts_with("internal error: "), "{line}");
+    assert!(line.contains(&format!("{returned:?}")), "{line}");
+    assert!(
+        line.contains(&format!(
+            "the answer of the deposit of {} was lost and could not be saved",
+            ledger(2)
+        )),
+        "{line}"
+    );
+    assert_eq!(
+        refund_reasons(start),
+        [RefundReason::OtherDepositFailed {
+            token: market.tokens[1],
+            transfer: None
+        }]
+    );
+    assert!(added_events(start).is_empty());
+    // The unsaved call waits for the settle timer, which sends it back once it landed.
+    assert_eq!(waiting(), 1);
+    market
+        .icrc
+        .reply_transfer_from(refusal(TransferFromError::Duplicate {
+            duplicate_of: nat(7),
+        }));
+    market.icrc.reply_transfer(executed_at(8));
+    market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!((waiting(), records()), (0, Vec::new()));
+    assert_books();
+}
+
+#[test]
+fn a_deposit_whose_lost_answer_the_dex_cannot_save_returns_the_landed_one_and_is_pending() {
+    let market = market();
+    let args = open_args((1, 2), 1_000, 1_000, wallet());
+    unsaved_answer_after_one_landed(&market, alice(), || open_now(&market, &args));
+}
+
+#[test]
+fn an_add_to_a_position_whose_lost_answer_the_dex_cannot_save_is_pending() {
+    let market = market();
+    let id = provide(&market.custody, &market.env, (1, 2), 1_000_000).position_id;
+    market.env.set_caller(bob().owner);
+    let args = AddLiquidityArgs {
+        from: wallet(),
+        ..add_to(id, amounts(1_000, 1_000))
+    };
+    unsaved_answer_after_one_landed(&market, bob(), || {
+        run(add_liquidity(&market.custody, &args))
+    });
+}
+
+/// A failure of the DEX before any ledger call moved nothing: Rejected with a logged
+/// InternalError, which names the first deposit that failed.
+#[test]
+fn an_add_whose_deposits_the_dex_cannot_send_is_an_internal_error() {
+    let market = market();
+    with_waiting(|waiting| waiting.set_next_attempt(u64::MAX));
+    let start = log_len();
+    let args = open_args((1, 2), 1_000, 1_000, wallet());
+    let (reply, lines) = error_lines(|| open_now(&market, &args));
+    let internal = LiquidityFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    assert_eq!(reply, Err(AddLiquidityError::Rejected(internal)));
+    let line = format!(
+        "internal error: the deposit of {} failed: every deposit attempt number is used; the \
+         add never ran, the landed deposits went back as [], and the settle timer settles the \
+         records []",
+        ledger(1)
+    );
+    assert_eq!(lines, [line]);
+    assert!(market.icrc.calls().is_empty());
+    assert_eq!(log_len(), start);
+}
+
+/// One answer is lost and saved, and the other deposit fails in the DEX itself before its
+/// call. The lost answer ranks first, as those tokens may still arrive, and the reply keeps
+/// the whole truth: DepositPending with the record and the logged InternalError.
+#[test]
+fn a_lost_answer_ranks_before_an_internal_failure_and_the_reply_keeps_both() {
+    let market = market();
+    with_waiting(|waiting| waiting.set_next_attempt(u64::MAX - 1));
+    market.icrc.reply_transfer_from(lost());
+    let start = log_len();
+    let args = open_args((1, 2), 1_000, 1_000, wallet());
+    let (reply, lines) = error_lines(|| open_now(&market, &args));
+    let internal = LiquidityFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    let [record] = &records()[..] else {
+        panic!("one record: {:?}", records());
+    };
+    let pending = AddLiquidityError::DepositPending {
+        transfer_ids: vec![record.id.0],
+        refunds: Vec::new(),
+        error: Some(Box::new(internal)),
+    };
+    assert_eq!(reply, Err(pending));
+    let line = format!(
+        "internal error: the deposit of {} failed: every deposit attempt number is used; the \
+         add never ran, the landed deposits went back as [], and the settle timer settles the \
+         records []",
+        ledger(2)
+    );
+    assert_eq!(lines, [line]);
+    assert!(added_events(start).is_empty());
+    assert_eq!(market.icrc.calls().len(), 1);
 }
 
 #[test]
@@ -705,6 +850,39 @@ fn hardening_2_an_amount_at_or_below_its_fee_stays_while_the_other_token_is_with
 }
 
 #[test]
+fn fix_reply_balance_after_is_the_committed_balance_of_a_removal() {
+    // The removal withdraws token 1 and credits token 2, whose fee is above its amount.
+    // Another call credits the owner while the withdrawal waits for its ledger: the credit
+    // shows the balance the removal's commit left.
+    let (custody, env, icrc) = setup();
+    approve(&env, 1);
+    let token2 = approve_info(
+        &env,
+        TokenInfo {
+            fee: 2 * DEPTH,
+            ..token_info(ledger(2))
+        },
+    );
+    create_pool(&custody, 1, 2);
+    provide(&custody, &env, (1, 2), DEPTH);
+    env.set_caller(bob().owner);
+    let held = icrc.hold_transfer();
+    let args = remove_all(to_wallet());
+    let mut call = {
+        let custody = custody.clone();
+        start(async move { remove_liquidity(&custody, &args).await })
+    };
+    let committed = balance(bob(), token2);
+    fund(&env, bob(), token2, 5);
+    held.send(executed_at(3)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    let credited = credit(bob(), 2, amount(&ok.amount1), committed);
+    assert_eq!(ok.deliveries[1], credited);
+    assert_eq!(balance(bob(), token2), committed + 5);
+    assert_books();
+}
+
+#[test]
 fn a_removal_or_collection_whose_commit_fails_moves_nothing() {
     let market = market();
     market.env.set_caller(bob().owner);
@@ -813,6 +991,7 @@ fn the_first_failed_deposit_names_the_reply() {
         Some(Unpaid::Pending {
             token: token2,
             transfers: vec![TransferId(4)],
+            internal: Vec::new(),
         }),
         "a lost answer comes first"
     );
@@ -822,7 +1001,60 @@ fn the_first_failed_deposit_names_the_reply() {
         Some(Unpaid::Pending {
             token: token1,
             transfers: vec![TransferId(3), TransferId(4)],
+            internal: Vec::new(),
         })
+    );
+    // A lost answer the DEX could not save has no record yet: a saved one names the reply
+    // first, and the unsaved one is a failure of the DEX itself, for the log.
+    let unsaved = |token| (token, DepositOutcome::LostNotSaved);
+    let lost_line = format!(
+        "the answer of the deposit of {} was lost and could not be saved",
+        ledger(1)
+    );
+    let sorted = sort(&checked, [unsaved(token1), pending(token2, 4)]);
+    assert_eq!(
+        sorted.failed,
+        Some(Unpaid::Pending {
+            token: token2,
+            transfers: vec![TransferId(4)],
+            internal: vec![lost_line.clone()],
+        })
+    );
+    let sorted = sort(&checked, [unsaved(token1), refused(token2)]);
+    assert_eq!(
+        sorted.failed,
+        Some(Unpaid::Pending {
+            token: token1,
+            transfers: Vec::new(),
+            internal: vec![lost_line],
+        })
+    );
+    let internal = |token| {
+        (
+            token,
+            DepositOutcome::Internal {
+                message: "no row".to_string(),
+            },
+        )
+    };
+    let sorted = sort(&checked, [pending(token1, 3), internal(token2)]);
+    assert_eq!(
+        sorted.failed,
+        Some(Unpaid::Pending {
+            token: token1,
+            transfers: vec![TransferId(3)],
+            internal: vec![format!("the deposit of {} failed: no row", ledger(2))],
+        }),
+        "a lost answer comes first and keeps the failure of the DEX itself"
+    );
+    let sorted = sort(&checked, [refused(token1), internal(token2)]);
+    assert_eq!(
+        sorted.failed,
+        Some(Unpaid::Internal {
+            token: (token2, ledger(2)),
+            message: "no row".to_string(),
+        }),
+        "a failure of the DEX itself comes before a refusal"
     );
     let sorted = sort(&checked, [failed(TokenId(9))]);
     assert_eq!(
@@ -861,6 +1093,7 @@ fn a_deposit_the_timer_took_while_another_failed_is_pending() {
     let pending = Unpaid::Pending {
         token: TokenId(1),
         transfers: vec![TransferId(2)],
+        internal: Vec::new(),
     };
     let taken = GivenBack::Pending {
         transfer_ids: vec![8],
@@ -897,19 +1130,52 @@ fn a_refund_that_was_not_saved_keeps_the_records_of_lost_answers() {
     let pending = Unpaid::Pending {
         token: TokenId(1),
         transfers: vec![TransferId(2), TransferId(3)],
+        internal: Vec::new(),
     };
-    assert_eq!(
+    let (reply, lines) = error_lines(|| {
         failed_reply(
             pending,
             blocks.clone(),
-            GivenBack::NotSaved("lost".to_string())
+            GivenBack::NotSaved("lost".to_string()),
+        )
+    });
+    let not_saved = AddLiquidityError::DepositNotSaved {
+        landed: blocks.clone(),
+        message: "lost".to_string(),
+        pending_transfer_ids: vec![2, 3],
+    };
+    assert_eq!(reply, not_saved);
+    assert!(lines.is_empty());
+    // A failure of the DEX itself has no room in that reply: its log line has it.
+    for (failed, logged) in [
+        (
+            Unpaid::Pending {
+                token: TokenId(1),
+                transfers: vec![TransferId(2), TransferId(3)],
+                internal: vec!["a lost answer".to_string()],
+            },
+            "a lost answer; the add never ran".to_string(),
         ),
-        AddLiquidityError::DepositNotSaved {
-            landed: blocks,
-            message: "lost".to_string(),
-            pending_transfer_ids: vec![2, 3],
-        }
-    );
+        (
+            Unpaid::Internal {
+                token: (TokenId(1), ledger(1)),
+                message: "no row".to_string(),
+            },
+            format!(
+                "the deposit of {} failed: no row; the add never ran",
+                ledger(1)
+            ),
+        ),
+    ] {
+        let (_, lines) = error_lines(|| {
+            failed_reply(
+                failed,
+                blocks.clone(),
+                GivenBack::NotSaved("lost".to_string()),
+            )
+        });
+        assert_eq!(lines, [logged]);
+    }
 }
 
 // Uniswap v4-periphery's position manager tests (PositionManager.t.sol, IncreaseLiquidity.t.sol,

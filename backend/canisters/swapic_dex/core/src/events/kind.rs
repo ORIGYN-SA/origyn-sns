@@ -197,7 +197,8 @@ pub enum EventKind {
         #[n(3)]
         version: BuildVersion,
     },
-    /// The token's fee as the DEX holds it, read from its ledger again.
+    /// The token's fee as the DEX holds it now: read from its ledger again, or the fee the
+    /// ledger named when it refused a deposit with BadFee.
     #[n(22)]
     TokenFeeUpdated {
         #[n(0)]
@@ -309,10 +310,12 @@ pub enum PauseBy {
     Guardian,
 }
 
-/// Who stored a token's fee read again from its ledger.
+/// Who stored a token's new fee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum TokenFeeBy {
-    /// The DEX, after a withdrawal of the token was refused with BadFee.
+    /// The DEX: after a withdrawal of the token was refused with BadFee it reads the fee from
+    /// the ledger again; after a deposit was refused with BadFee it stores the fee the ledger
+    /// named.
     #[n(0)]
     Dex,
     /// An SNS proposal: RefreshTokenFee, or the unpause of the token.

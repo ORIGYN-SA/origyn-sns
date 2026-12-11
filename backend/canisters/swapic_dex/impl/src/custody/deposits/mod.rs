@@ -1,9 +1,9 @@
 //! Deposits: the `deposit` method and the wallet deposits of other calls.
 //!
 //! Nothing is saved before a deposit's answer: the call waits in the waiting list. A refused
-//! deposit then leaves no trace. A landed deposit is credited by one commit, the caller's own
-//! when the deposit pays for an operation. A lost answer becomes a journal record for the
-//! settle timer.
+//! deposit then leaves no trace, but for the new fee a BadFee names. A landed deposit is
+//! credited by one commit, the caller's own when the deposit pays for an operation. A lost
+//! answer becomes a journal record for the settle timer.
 //!
 //! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
 //! new ledger call of any of its deposits and until it saves them, so the settle timer takes
@@ -26,8 +26,8 @@ use swapic_dex_api_canister::deposit::{
 use swapic_dex_api_canister::{CommonError, Credit, Delivery as WireDelivery, Withdrawal};
 use swapic_dex_core::events::{Delivery, DepositReceipt, EventKind, RefundReason};
 use swapic_dex_core::journal::{
-    on_reply, DepositCall, FailCause, LedgerReply, Purpose, Settlement, TransferKind,
-    TransferRecord, TransferState,
+    on_reply, DepositCall, DepositFee, FailCause, LedgerError, LedgerReply, Purpose, Settlement,
+    TransferKind, TransferRecord, TransferState,
 };
 use swapic_dex_core::ops::{self, Commit, DepositFailure, DepositRefund};
 use swapic_dex_core::store::{Changes, Overlay, Store};
@@ -44,7 +44,9 @@ use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
 use crate::state::read_state;
-use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat};
+use crate::wire::{
+    account_to_wire, internal_error, nat_from_u128, pause_switch_to_wire, u128_from_nat,
+};
 
 /// A deposit the ledger executed, not saved yet: the commit of the call it pays for credits
 /// it (the core operation credits the `receipt` it is given), or `refund_deposits` sends it
@@ -56,6 +58,7 @@ use crate::wire::{account_to_wire, nat_from_u128, pause_switch_to_wire, u128_fro
 pub struct LandedDeposit {
     attempt: u64,
     call: DepositCall,
+    fee: Option<DepositFee>,
     block_index: u128,
     duplicate: bool,
     hold: Option<Rc<HoldGuard>>,
@@ -137,12 +140,19 @@ pub enum DepositOutcome {
     Landed(LandedDeposit),
     /// The ledger refused it, with its own error. Nothing was saved.
     Refused(TransferFromError),
-    /// The ledger could not be called, or did not run the call. Nothing was saved, except a
-    /// deposit whose answer could not be saved: the settle timer finds its call later.
+    /// The ledger could not be called, or did not run the call. Nothing was saved.
     CallFailed { message: String },
+    /// A failure of the DEX itself before any ledger call: the token has no row, or every
+    /// attempt number is used. Nothing moved. The reply is an `InternalError`, and `message`
+    /// goes to the canister log.
+    Internal { message: String },
     /// The answer was lost, or came after the settle timer took the call over: the journal
     /// record settles it, or has settled it already.
     Pending(TransferId),
+    /// The answer was lost and the DEX could not save its record, with the cause already in
+    /// the canister log. Its tokens may land: the call still waits in the waiting list, where
+    /// the settle timer finds it and settles it later.
+    LostNotSaved,
 }
 
 impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
@@ -157,7 +167,15 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             DepositOutcome::CallFailed { message } => {
                 Err(DepositError::LedgerCallFailed { message })
             }
+            DepositOutcome::Internal { message } => Err(DepositError::Rejected(internal_error(
+                &format_args!("{message}"),
+            ))),
             DepositOutcome::Pending(id) => Err(DepositError::DepositPending { transfer_id: id.0 }),
+            DepositOutcome::LostNotSaved => Err(DepositError::DepositNotSaved {
+                token: ledger,
+                block_index: None,
+                message: LOST_NOT_SAVED_MESSAGE.to_string(),
+            }),
         }
     }
 
@@ -203,14 +221,17 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         };
         let Ok((kind, changes)) = credited else {
             let stuck = call
-                .record(TransferId(0), EventId(0))
+                .record_with(TransferId(0), EventId(0), landed.fee)
                 .after_stuck(Some(&reply), self.env.now());
-            return match self.save_lost(landed.attempt, &call, &stuck, &reply) {
-                DepositOutcome::Pending(id) => {
-                    Err(DepositError::DepositPending { transfer_id: id.0 })
-                }
-                _ => Err(not_saved(&landed, ledger)),
+            let saved = match self.save_deposit(landed.attempt, &call, &stuck, &reply) {
+                Ok(saved) => Some(saved.id),
+                Err(SaveError::NotWaiting(_)) => taken_record(landed.attempt, &call),
+                Err(_) => None,
             };
+            return Err(saved.map_or_else(
+                || not_saved(&landed, ledger),
+                |id| DepositError::DepositPending { transfer_id: id.0 },
+            ));
         };
         let event = match self.commit_saving(kind, changes, &[landed.attempt]) {
             Ok(event) => event,
@@ -271,24 +292,33 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     async fn deposit_one(&self, request: DepositRequest, holds: &DepositHolds) -> DepositOutcome {
         let now = self.env.now();
         let Some(token) = read_state(|state| state.store.token(request.token)) else {
-            return DepositOutcome::CallFailed {
-                message: format!("token {:?} is not approved", request.token),
+            return DepositOutcome::Internal {
+                message: format!("the deposit's token {:?} has no row", request.token),
             };
         };
-        let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, now)) else {
-            return DepositOutcome::CallFailed {
+        // Every call of the deposit names the token's fee as it is now, on every ledger kind,
+        // and every resend names it again. A named fee is never charged twice and never more
+        // than the user saw. After a fee change, a lost answer's resend gets BadFee, which the
+        // ledger checks before duplicates: the record waits, then goes Stuck for the SNS to
+        // decide.
+        let fee = Some(DepositFee(token.fee));
+        let Some((attempt, mut call)) = with_waiting(|waiting| waiting.add(&request, fee, now))
+        else {
+            return DepositOutcome::Internal {
                 message: "every deposit attempt number is used".to_string(),
             };
         };
         heap::opened(call.token);
         self.ensure_timer();
-        let hold = holds.add(heap::hold(Held::Waiting(attempt), now, self.stale_after()));
-        let mut probe = call.record(TransferId(0), EventId(0));
+        // Every call of this attempt waits as long as the first: its hold counts that long.
+        let timeout = self.timeout();
+        let hold = holds.add(heap::hold(Held::Waiting(attempt), now, timeout));
+        let mut probe = call.record_with(TransferId(0), EventId(0), fee);
         loop {
-            let arg = transfer_from_arg(&call, self.env.canister_id());
+            let arg = transfer_from_arg(&call, fee, self.env.canister_id());
             let outcome = self
                 .ledger
-                .icrc2_transfer_from(token.ledger, arg, self.timeout())
+                .icrc2_transfer_from(token.ledger, arg, timeout)
                 .await;
             let answered = answer(outcome, token.ledger_kind);
             let reply = answered.reply();
@@ -301,12 +331,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     return DepositOutcome::Landed(LandedDeposit {
                         attempt,
                         call,
+                        fee,
                         block_index,
                         duplicate,
                         hold,
                     })
                 }
                 Settlement::Failed { .. } | Settlement::RefreshFee => {
+                    self.learn_fee(&token, &call, &reply);
                     if self.forget(attempt) || self.close_unsent(attempt, &reply) {
                         return refused(answered);
                     }
@@ -321,12 +353,25 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     return self.save_lost(attempt, &call, &stuck, &reply);
                 }
                 Settlement::Retry { .. } => {
-                    probe = probe.rebuilt(&reply, now);
-                    call.created_at_time = now;
-                    let entry = WaitingDeposit { call, sent_at: now };
+                    let resend = DepositCall {
+                        created_at_time: now,
+                        ..call
+                    };
+                    let entry = WaitingDeposit {
+                        call: resend,
+                        sent_at: now,
+                        fee,
+                    };
                     if !with_waiting(|waiting| waiting.replace(attempt, &entry)) {
+                        // The settle timer took the call over: the ledger refused the only
+                        // call sent, as in the Failed arm.
+                        if self.close_unsent(attempt, &reply) {
+                            return refused(answered);
+                        }
                         return taken_over(attempt, &call);
                     }
+                    probe = probe.rebuilt(&reply, now);
+                    call = resend;
                     holds.renew(now);
                 }
             }
@@ -335,7 +380,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Saves the deposit `call`, waiting as `attempt`, as the journal record `record` (its
     /// state after `reply`), in one commit that also drops the waiting entry. A record saved
-    /// Stuck gets its TransferStuck event too. A failed commit leaves the entry to the timer.
+    /// Stuck gets its TransferStuck event too. A failed commit leaves the entry to the timer,
+    /// with an error line in the canister log.
     fn save_lost(
         &self,
         attempt: u64,
@@ -346,12 +392,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         match self.save_deposit(attempt, call, record, reply) {
             Ok(saved) => DepositOutcome::Pending(saved.id),
             Err(SaveError::NotWaiting(_)) => taken_over(attempt, call),
-            Err(failure) => DepositOutcome::CallFailed {
-                message: format!(
-                    "the deposit's answer was lost and could not be saved ({failure:?}); \
-                     the DEX settles it later"
-                ),
-            },
+            Err(failure) => {
+                error!(
+                    "the answer of deposit attempt {attempt} of {:?} was lost and could not be \
+                     saved ({failure:?}); the settle timer finds the call later",
+                    call.token
+                );
+                DepositOutcome::LostNotSaved
+            }
         }
     }
 
@@ -395,6 +443,21 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             let _ = self.commit(stuck, Changes::default());
         }
         Ok(saved)
+    }
+
+    /// After `reply` refused the deposit `call` of `token`: BadFee makes the fee it names the
+    /// token's fee, so the payer's next deposit names it, on every ledger kind. As after a fee
+    /// read, any fee that fits 128 bits is stored: the ledger can report any fee through
+    /// `icrc1_fee` too. A waiting call keeps naming its own first fee. A deposit from the
+    /// token's minting account is a mint, whose fee is not the token's: its BadFee stores
+    /// nothing.
+    fn learn_fee(&self, token: &TokenInfo, call: &DepositCall, reply: &LedgerReply) {
+        let LedgerReply::Refused(LedgerError::BadFee { expected_fee }) = reply else {
+            return;
+        };
+        if token.minting_account != Some(call.from) {
+            self.update_fee(call.token, *expected_fee);
+        }
     }
 
     /// Drops the waiting entry of a deposit whose answer saved nothing. `false` when the
@@ -458,46 +521,67 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             event: self.next_event(),
         };
         let receipts: Vec<DepositReceipt> = landed.iter().map(LandedDeposit::receipt).collect();
-        let (refund, changes, sends) = read_state(|state| {
+        let (refund, changes, sends, credits) = read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
             let refund = ops::refund_deposits(&mut overlay, purpose, reason, &receipts, commit)
                 .map_err(SaveError::Deposit)?;
             let sends = refund_sends(&overlay, &refund)?;
-            Ok::<_, SaveError>((refund, overlay.into_changes(), sends))
+            let credits = refund_credits(&overlay, &refund)?;
+            Ok::<_, SaveError>((refund, overlay.into_changes(), sends, credits))
         })?;
         self.commit_operation(refund.kind(), changes, landed)
             .map_err(|unsaved| unsaved.error)?;
         let mut sent = self.send_withdrawals(sends).await.into_iter();
+        let mut credits = credits.into_iter();
         let deliveries = refund
             .refunds
             .iter()
-            .filter_map(|delivery| self.delivery_view(delivery, &mut sent))
+            .filter_map(|delivery| delivery_view(delivery, &mut credits, &mut sent))
             .collect();
         Ok(Refunds { deliveries, taken })
     }
+}
 
-    /// The public view of a delivery of `refund_deposits`; wallet deliveries take their views
-    /// from `sent`, in order.
-    fn delivery_view(
-        &self,
-        delivery: &Delivery,
-        sent: &mut impl Iterator<Item = Withdrawal>,
-    ) -> Option<WireDelivery> {
-        match delivery {
-            Delivery::Wallet { .. } => sent.next().map(WireDelivery::Wallet),
+/// The public view of a delivery of `refund_deposits`, in order: credits take theirs from
+/// `credits`, wallet deliveries from `sent`.
+fn delivery_view(
+    delivery: &Delivery,
+    credits: &mut impl Iterator<Item = Credit>,
+    sent: &mut impl Iterator<Item = Withdrawal>,
+) -> Option<WireDelivery> {
+    match delivery {
+        Delivery::Wallet { .. } => sent.next().map(WireDelivery::Wallet),
+        Delivery::DexBalance { .. } => credits.next().map(WireDelivery::DexBalance),
+    }
+}
+
+/// The views of the credits of `refund`, in order, as `overlay` holds them before its
+/// commit: each shows the balance the commit leaves, whatever later calls change while the
+/// refund withdrawals are sent.
+fn refund_credits<S: Store>(
+    overlay: &Overlay<S>,
+    refund: &DepositRefund,
+) -> Result<Vec<Credit>, SaveError> {
+    refund
+        .refunds
+        .iter()
+        .filter_map(|delivery| match *delivery {
             Delivery::DexBalance {
                 account,
                 token,
                 amount,
-            } => read_state(|state| {
-                let ledger = state.store.token(*token)?.ledger;
-                let balance = state.store.balance(account, *token);
-                Some(WireDelivery::DexBalance(credit_view(
-                    account, ledger, *amount, balance,
-                )))
-            }),
-        }
-    }
+            } => Some((account, token, amount)),
+            Delivery::Wallet { .. } => None,
+        })
+        .map(|(account, token, amount)| {
+            let ledger = overlay
+                .token(token)
+                .ok_or(SaveError::UnknownToken(token))?
+                .ledger;
+            let balance = overlay.balance(&account, token);
+            Ok(credit_view(&account, ledger, amount, balance))
+        })
+        .collect()
 }
 
 /// The refund withdrawals of `refund`, in order, with their token rows, as `overlay` holds
@@ -558,6 +642,10 @@ fn deposit_record(call: &DepositCall) -> Option<TransferId> {
     })
 }
 
+/// The reply message of a deposit whose answer was lost and could not be saved.
+pub const LOST_NOT_SAVED_MESSAGE: &str = "the ledger's answer was lost and could not be saved \
+                                          yet; the settle timer settles the deposit later";
+
 /// The answer of a deposit that executed nothing.
 fn refused(answered: Answer<TransferFromError>) -> DepositOutcome {
     match answered {
@@ -578,21 +666,24 @@ fn not_saved(landed: &LandedDeposit, ledger: Principal) -> DepositError {
     error!("{message} (token {ledger})");
     DepositError::DepositNotSaved {
         token: ledger,
-        block_index: nat_from_u128(landed.block_index),
+        block_index: Some(nat_from_u128(landed.block_index)),
         message,
     }
 }
 
 /// The `icrc2_transfer_from` of a deposit call: from the payer's wallet into the DEX's
-/// account, with no fee (the ledger charges the payer its current fee), the call's memo and
-/// time. Every resend is identical.
-pub(super) fn transfer_from_arg(call: &DepositCall, dex: Principal) -> TransferFromArgs {
+/// account, naming `fee`, with the call's memo and time. Every resend is identical.
+pub(super) fn transfer_from_arg(
+    call: &DepositCall,
+    fee: Option<DepositFee>,
+    dex: Principal,
+) -> TransferFromArgs {
     TransferFromArgs {
         spender_subaccount: None,
         from: icrc_account(&call.from),
         to: icrc_account(&Account::new(dex, None)),
         amount: Nat::from(call.amount),
-        fee: None,
+        fee: fee.map(|fee| Nat::from(fee.0)),
         memo: Some(Memo::from(call.memo.to_vec())),
         created_at_time: Some(call.created_at_time),
     }

@@ -25,6 +25,7 @@ use swapic_dex_core::journal::Purpose;
 use swapic_dex_core::ops::{self, Commit};
 use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::{EventId, TokenId, TransferId};
+use tracing::error;
 
 use super::checks::{
     check_add_liquidity, check_collect_fees, check_open_position, check_remove_liquidity,
@@ -403,13 +404,23 @@ struct Deposits {
 }
 
 /// The deposit of an add that did not land, as the reply tells it. With two failures a lost
-/// answer comes first (those tokens may still arrive), then a refusal, then a failed call.
+/// answer comes first (those tokens may still arrive), then a failure of the DEX itself (it is
+/// always logged), then a refusal, then a failed call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Unpaid {
-    /// Answers lost: the journal records that settle them, the first one's token first.
+    /// Answers lost: the journal records that settle them, the first one's token first, and
+    /// what the DEX itself failed at meanwhile, for the canister log: a lost answer it could
+    /// not save (the settle timer finds its call later; it has no record yet), or the other
+    /// deposit's internal failure. Saved records come first.
     Pending {
         token: TokenId,
         transfers: Vec<TransferId>,
+        internal: Vec<String>,
+    },
+    /// A failure of the DEX itself before any ledger call (`DepositOutcome::Internal`).
+    Internal {
+        token: (TokenId, Principal),
+        message: String,
     },
     Refused {
         token: (TokenId, Principal),
@@ -419,6 +430,22 @@ enum Unpaid {
         token: (TokenId, Principal),
         message: String,
     },
+}
+
+impl Unpaid {
+    /// What the DEX itself failed at, for the canister log; `None` when only ledgers failed.
+    fn internal(&self) -> Option<String> {
+        match self {
+            Unpaid::Pending { internal, .. } => (!internal.is_empty()).then(|| internal.join("; ")),
+            Unpaid::Internal { token, message } => Some(failed_deposit(token.1, message)),
+            Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => None,
+        }
+    }
+}
+
+/// The log text of a deposit into `ledger` that failed in the DEX itself.
+fn failed_deposit(ledger: Principal, message: &str) -> String {
+    format!("the deposit of {ledger} failed: {message}")
 }
 
 /// Sorts the outcomes of an add's deposits, each with its token.
@@ -434,12 +461,15 @@ fn sort(
         )
     };
     let mut landed = Vec::new();
-    let mut lost: Vec<(TokenId, TransferId)> = Vec::new();
+    // Lost answers in order, each with its record, `None` when it could not be saved.
+    let mut lost: Vec<(TokenId, Option<TransferId>)> = Vec::new();
+    let mut internal = Vec::new();
     let mut others = Vec::new();
     for (token, outcome) in outcomes {
         match outcome {
             DepositOutcome::Landed(deposit) => landed.push(deposit),
-            DepositOutcome::Pending(transfer) => lost.push((token, transfer)),
+            DepositOutcome::Pending(transfer) => lost.push((token, Some(transfer))),
+            DepositOutcome::LostNotSaved => lost.push((token, None)),
             DepositOutcome::Refused(error) => others.push(Unpaid::Refused {
                 token: named(token),
                 error,
@@ -448,16 +478,33 @@ fn sort(
                 token: named(token),
                 message,
             }),
+            DepositOutcome::Internal { message } => internal.push(Unpaid::Internal {
+                token: named(token),
+                message,
+            }),
         }
     }
     others.sort_by_key(|failed| matches!(failed, Unpaid::CallFailed { .. }));
-    let pending = lost.first().map(|(token, _)| Unpaid::Pending {
-        token: *token,
-        transfers: lost.iter().map(|(_, transfer)| *transfer).collect(),
+    // A saved record first, so that the first token and the first record are one deposit's.
+    lost.sort_by_key(|(_, transfer)| transfer.is_none());
+    let pending = lost.first().map(|(token, _)| {
+        let unsaved = lost.iter().filter(|(_, transfer)| transfer.is_none());
+        Unpaid::Pending {
+            token: *token,
+            transfers: lost.iter().filter_map(|(_, transfer)| *transfer).collect(),
+            internal: unsaved
+                .map(|(token, _)| {
+                    let ledger = named(*token).1;
+                    format!("the answer of the deposit of {ledger} was lost and could not be saved")
+                })
+                .chain(internal.iter().filter_map(Unpaid::internal))
+                .collect(),
+        }
     });
+    let failed = pending.or_else(|| internal.into_iter().next());
     Deposits {
         landed,
-        failed: pending.or_else(|| others.into_iter().next()),
+        failed: failed.or_else(|| others.into_iter().next()),
     }
 }
 
@@ -474,16 +521,18 @@ where
     L: LedgerClient + Clone + 'static,
 {
     let reason = match &failed {
-        Unpaid::Pending { token, transfers } => RefundReason::OtherDepositFailed {
+        Unpaid::Pending {
+            token, transfers, ..
+        } => RefundReason::OtherDepositFailed {
             token: *token,
             transfer: transfers.first().copied(),
         },
-        Unpaid::Refused { token, .. } | Unpaid::CallFailed { token, .. } => {
-            RefundReason::OtherDepositFailed {
-                token: token.0,
-                transfer: None,
-            }
-        }
+        Unpaid::Refused { token, .. }
+        | Unpaid::CallFailed { token, .. }
+        | Unpaid::Internal { token, .. } => RefundReason::OtherDepositFailed {
+            token: token.0,
+            transfer: None,
+        },
     };
     let given = give_back(custody, Purpose::AddLiquidity, reason, landed, &blocks).await;
     failed_reply(failed, blocks, given)
@@ -491,12 +540,15 @@ where
 
 /// The reply of an add whose deposit `failed`, once the landed ones were given back: the add
 /// never ran. A deposit the settle timer took over is pending too, and every reply names the
-/// records of the answers that were lost.
+/// records of the answers that were lost. A failure of the DEX itself is a logged
+/// `InternalError`, whose log line names where the landed deposits went: the reply's error
+/// when an answer was lost too (`DepositPending`), else the reply itself.
 fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> AddLiquidityError {
     let lost: Vec<u64> = match &failed {
         Unpaid::Pending { transfers, .. } => transfers.iter().map(|id| id.0).collect(),
-        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } => Vec::new(),
+        Unpaid::Refused { .. } | Unpaid::CallFailed { .. } | Unpaid::Internal { .. } => Vec::new(),
     };
+    let internal = failed.internal();
     let (refunds, taken) = match given {
         GivenBack::Refunded(refunds) => (refunds, Vec::new()),
         GivenBack::Pending {
@@ -504,19 +556,32 @@ fn failed_reply(failed: Unpaid, blocks: Vec<DepositBlock>, given: GivenBack) -> 
             refunds,
         } => (refunds, transfer_ids),
         GivenBack::NotSaved(message) => {
+            // The reply has no room for a failure of the DEX itself: the log has it.
+            if let Some(internal) = internal {
+                error!("{internal}; the add never ran");
+            }
             return AddLiquidityError::DepositNotSaved {
                 landed: blocks,
                 message,
                 pending_transfer_ids: lost,
-            }
+            };
         }
+    };
+    let logged = |internal: String| -> LiquidityFailure {
+        internal_error(&format_args!(
+            "{internal}; the add never ran, the landed deposits went back as {refunds:?}, and \
+             the settle timer settles the records {taken:?}"
+        ))
     };
     match failed {
         Unpaid::Pending { .. } => AddLiquidityError::DepositPending {
+            error: internal.map(|internal| Box::new(logged(internal))),
             transfer_ids: lost.into_iter().chain(taken).collect(),
             refunds,
-            error: None,
         },
+        Unpaid::Internal { token, message } => {
+            AddLiquidityError::Rejected(logged(failed_deposit(token.1, &message)))
+        }
         _ if !taken.is_empty() => AddLiquidityError::DepositPending {
             transfer_ids: taken,
             refunds,

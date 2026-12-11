@@ -27,18 +27,20 @@ pub struct DepositOk {
 pub enum DepositError {
     /// Nothing moved.
     Rejected(CommonError),
-    /// The ledger refused, with its own error; nothing moved.
+    /// The ledger refused, with its own error; nothing moved. After BadFee the DEX holds the
+    /// fee the ledger named, so a new deposit names it.
     DepositFailed(TransferFromError),
     /// The ledger could not be called (stopped, missing, out of cycles); nothing moved.
     LedgerCallFailed { message: String },
     /// The ledger's answer was lost. If the deposit went through, your DEX balance is
     /// credited when it settles.
     DepositPending { transfer_id: u64 },
-    /// Your deposit landed at `block_index`, but the DEX could not save it; the settle timer
-    /// credits it when it settles it.
+    /// Your deposit landed at `block_index`, or may land when `block_index` is null (the
+    /// ledger's answer was lost), but the DEX could not save it; the settle timer credits it
+    /// when it settles it.
     DepositNotSaved {
         token: Principal,
-        block_index: Nat,
+        block_index: Option<Nat>,
         message: String,
     },
 }

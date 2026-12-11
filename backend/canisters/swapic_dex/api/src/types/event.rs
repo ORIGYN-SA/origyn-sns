@@ -64,10 +64,12 @@ pub enum PauseBy {
     Guardian,
 }
 
-/// Who stored a token's fee read again from its ledger.
+/// Who stored a token's new fee.
 #[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenFeeBy {
-    /// The DEX, after a withdrawal of the token was refused with BadFee.
+    /// The DEX: after a withdrawal of the token was refused with BadFee it reads the fee from
+    /// the ledger again; after a deposit was refused with BadFee it stores the fee the ledger
+    /// named.
     Dex,
     /// An SNS proposal: RefreshTokenFee, or the unpause of the token.
     Sns,

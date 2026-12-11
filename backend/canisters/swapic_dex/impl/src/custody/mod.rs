@@ -41,7 +41,9 @@ use crate::state::{self, read_state, CommitError};
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
 pub use deposits::{check_deposit, CheckedDeposit};
-pub use deposits::{DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved};
+pub use deposits::{
+    DepositOutcome, LandedDeposit, Refunds, TakenDeposit, Unsaved, LOST_NOT_SAVED_MESSAGE,
+};
 pub use resolve::{check_resolutions, resolve_transfers, ResolveError, Resolved, MAX_RESOLUTIONS};
 pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
 pub use withdrawals::{
@@ -95,18 +97,21 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         read_state(|state| state.store.config().limits)
     }
 
+    /// The bounded wait of a ledger call sent now. A call keeps the wait it was sent with in
+    /// its hold. A deposit's waiting entry keeps only when its call went out, so the settle
+    /// timer judges an entry no call holds by the wait in force now (`stale_after`). That
+    /// stays safe while the smallest `lost_after` outlasts the longest wait a call can have
+    /// been sent with, which a test pins.
     fn timeout(&self) -> CallTimeout {
         CallTimeout {
             seconds: self.limits().ledger_call_timeout_seconds,
         }
     }
 
-    /// How old an answer that never arrived must be before it counts as lost, in nanoseconds:
-    /// the call timeout plus 60 seconds. A hold on a record lasts as long.
+    /// `lost_after` for a call sent now. It judges only what no running call holds: a call
+    /// already sent is judged by its own timeout.
     fn stale_after(&self) -> u64 {
-        u64::from(self.limits().ledger_call_timeout_seconds)
-            .saturating_mul(NANOS_PER_SECOND)
-            .saturating_add(AFTER_TIMEOUT_NANOS)
+        lost_after(self.timeout())
     }
 
     /// The caps of a call that reaches a ledger, checked after every other check and before
@@ -196,6 +201,14 @@ fn check_room(tokens: &[(TokenId, Principal)], limits: &Limits) -> Result<(), Co
         Some((_, ledger)) => Err(CommonError::TokenBusy { token: *ledger }),
         None => Ok(()),
     }
+}
+
+/// How long after a call with the bounded wait `timeout` went out its answer counts as lost,
+/// in nanoseconds: the wait plus 60 seconds. A hold lasts as long after its last call.
+fn lost_after(timeout: CallTimeout) -> u64 {
+    u64::from(timeout.seconds)
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(AFTER_TIMEOUT_NANOS)
 }
 
 /// The first attempt number that `attempts` names twice, if any.

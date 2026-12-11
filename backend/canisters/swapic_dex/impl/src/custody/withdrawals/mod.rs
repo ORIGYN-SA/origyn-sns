@@ -12,12 +12,13 @@ use swapic_dex_api_canister::withdraw::{
     Args as WithdrawArgs, Response as WithdrawResponse, WithdrawError, WithdrawOk,
 };
 use swapic_dex_api_canister::{CommonError, Withdrawal, WithdrawalStatus};
-use swapic_dex_core::events::EventKind;
 use swapic_dex_core::journal::{
     check_recipient, FailCause, JournalError, Owner, Purpose, RecordStart, TransferKind,
     TransferRecord, WithdrawalAmounts,
 };
-use swapic_dex_core::ops::DepositFailure;
+use swapic_dex_core::ops::{
+    self, Commit, DepositFailure, WithdrawStart, WithdrawStartFailure, WithdrawalStarted,
+};
 use swapic_dex_core::store::{Overlay, OverlayError, Store};
 use swapic_dex_core::types::{Account, EventId, PauseSwitch, TokenId, TokenInfo};
 
@@ -30,7 +31,8 @@ use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::LedgerClient;
 use crate::state::{read_state, CommitError};
 use crate::wire::{
-    account_from_wire, account_to_wire, nat_from_u128, pause_switch_to_wire, u128_from_nat,
+    account_from_wire, account_to_wire, internal_error, nat_from_u128, pause_switch_to_wire,
+    u128_from_nat,
 };
 
 /// A withdrawal an operation commits: `to` receives `amounts.amount`, and if it fails for
@@ -61,6 +63,8 @@ pub enum SaveError {
     RepeatedDeposit(u64),
     /// The core refused to credit or send back a landed deposit.
     Deposit(DepositFailure),
+    /// The core refused to start a withdrawal the checks let through.
+    Withdraw(WithdrawStartFailure),
 }
 
 /// Writes the record of `withdrawal` into `overlay`, for the commit of event `event` at
@@ -93,19 +97,26 @@ pub fn add_withdrawal<S: Store>(
 
 /// What a checked `withdraw` call is about to commit.
 struct Plan {
-    withdrawal: NewWithdrawal,
-    from: Account,
-    required: u128,
+    start: WithdrawStart,
     ledger: Principal,
 }
 
 /// A `withdraw` call after its commit.
 struct Started {
     record: TransferRecord,
-    from: Account,
     token: TokenInfo,
+    /// The payer's DEX balance as the commit left it: the reply shows it, whatever other
+    /// calls change while the withdrawal is sent.
+    balance_after: u128,
     event: EventId,
     _guard: InFlightGuard,
+}
+
+/// What a `withdraw` commit wrote: the started withdrawal, and the payer's DEX balance after
+/// the debit.
+struct Committed {
+    started: WithdrawalStarted,
+    balance_after: u128,
 }
 
 impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> {
@@ -116,13 +127,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let status = self
             .send_withdrawal(started.record.clone(), &started.token)
             .await;
-        let balance_after =
-            read_state(|state| state.store.balance(&started.from, started.record.token));
         let withdrawal = withdrawal_view(&started.record, started.token.ledger, status.clone());
         match status {
             WithdrawalStatus::Completed { .. } | WithdrawalStatus::Pending => Ok(WithdrawOk {
                 withdrawal,
-                balance_after: nat_from_u128(balance_after),
+                balance_after: nat_from_u128(started.balance_after),
                 event_id: started.event.0,
             }),
             WithdrawalStatus::FeeChanged { old_fee, new_fee } => {
@@ -142,54 +151,47 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         reject_anonymous(caller).map_err(WithdrawError::Rejected)?;
         let dex = self.env.canister_id();
         let plan = read_state(|state| plan_withdraw(&state.store, caller, dex, args))?;
-        let token = (plan.withdrawal.token, plan.ledger);
+        let token = (plan.start.token, plan.ledger);
         let guard = self
             .admit(caller, &[token])
             .map_err(WithdrawError::Rejected)?;
         let event = self.next_event();
-        let (record, token) = self.commit_withdraw(&plan, event).map_err(|failure| {
-            WithdrawError::LedgerCallFailed {
-                message: format!("the withdrawal could not be saved, nothing moved: {failure:?}"),
-            }
+        let committed = self.commit_withdraw(&plan, event).map_err(|failure| {
+            WithdrawError::Rejected(internal_error(&format_args!(
+                "the withdrawal could not be saved, nothing moved: {failure:?}"
+            )))
         })?;
         Ok(Started {
-            record,
-            from: plan.from,
-            token,
+            record: committed.started.record,
+            token: committed.started.token,
+            balance_after: committed.balance_after,
             event,
             _guard: guard,
         })
     }
 
-    fn commit_withdraw(
-        &self,
-        plan: &Plan,
-        event: EventId,
-    ) -> Result<(TransferRecord, TokenInfo), SaveError> {
-        let now = self.env.now();
-        let withdrawal = &plan.withdrawal;
-        let (changes, record, token) = read_state(|state| {
-            let store = &state.store;
-            let token = store
-                .token(withdrawal.token)
-                .ok_or(SaveError::UnknownToken(withdrawal.token))?;
-            let mut overlay = Overlay::new(store);
-            overlay
-                .sub_balance(&plan.from, withdrawal.token, plan.required)
-                .map_err(SaveError::Overlay)?;
-            let record = add_withdrawal(&mut overlay, withdrawal, event, now)?;
-            Ok::<_, SaveError>((overlay.into_changes(), record, token))
-        })?;
-        let kind = EventKind::WithdrawStarted {
-            transfer: record.id,
-            token: withdrawal.token,
-            from: plan.from,
-            to: withdrawal.to,
-            amount: withdrawal.amounts.amount,
-            fee: withdrawal.amounts.fee,
+    /// Commits the planned withdrawal as event `event`, written by the core rule the re-run
+    /// repeats (`ops::start_withdrawal`).
+    fn commit_withdraw(&self, plan: &Plan, event: EventId) -> Result<Committed, SaveError> {
+        let commit = Commit {
+            now: self.env.now(),
+            event,
         };
+        let dex = self.env.canister_id();
+        let start = &plan.start;
+        let (changes, committed) = read_state(|state| {
+            let mut overlay = Overlay::new(&state.store);
+            let started = ops::start_withdrawal(&mut overlay, start, &dex, commit)
+                .map_err(SaveError::Withdraw)?;
+            let committed = Committed {
+                started,
+                balance_after: overlay.balance(&start.from, start.token),
+            };
+            Ok::<_, SaveError>((overlay.into_changes(), committed))
+        })?;
+        let kind = committed.started.kind();
         self.commit(kind, changes).map_err(SaveError::Commit)?;
-        Ok((record, token))
+        Ok(committed)
     }
 
     /// Sends committed withdrawal records, each with its token, all at once, and settles each
@@ -212,11 +214,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         record: TransferRecord,
         token: &TokenInfo,
     ) -> WithdrawalStatus {
-        let hold = heap::hold(
-            Held::Transfer(record.id),
-            self.env.now(),
-            self.stale_after(),
-        );
+        let hold = heap::hold(Held::Transfer(record.id), self.env.now(), self.timeout());
         let (Some(hold), TransferKind::Withdrawal { to }) = (hold, record.kind) else {
             return WithdrawalStatus::Pending;
         };
@@ -236,7 +234,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             let arg = transfer_arg(&record, &to);
             let outcome = self
                 .ledger
-                .icrc1_transfer(token.ledger, arg, self.timeout())
+                .icrc1_transfer(token.ledger, arg, hold.timeout())
                 .await;
             let answered = answer(outcome, token.ledger_kind);
             match self.settle(&record, &answered.reply(), hold).await {
@@ -274,15 +272,12 @@ fn plan_withdraw(
         });
     }
     Ok(Plan {
-        withdrawal: NewWithdrawal {
+        start: WithdrawStart {
             token: checked.token,
+            from: checked.from,
             to: checked.to,
-            owner: Owner::Account(checked.from),
-            amounts: checked.amounts,
-            purpose: Purpose::Withdraw,
+            amount: checked.amounts.amount,
         },
-        from: checked.from,
-        required: checked.required,
         ledger: checked.info.ledger,
     })
 }

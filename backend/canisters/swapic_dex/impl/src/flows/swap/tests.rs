@@ -15,7 +15,7 @@ use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, IdCounters, Limits, PoolState};
 
 use super::*;
-use crate::custody::fail_commits;
+use crate::custody::{fail_commits, with_waiting};
 use crate::flows::checks::check_swap;
 use crate::flows::testkit::*;
 use crate::testing::{ledger, user, LedgerCall, DEX, START};
@@ -315,6 +315,29 @@ fn an_exact_output_from_a_wallet_sends_the_unused_input_back() {
 }
 
 #[test]
+fn fix_reply_balance_after_is_the_committed_balance_of_a_swap() {
+    // The unused input stays in the DEX balance and the output goes to the wallet. Another
+    // call credits the payer while the output waits for its ledger: the credit shows the
+    // balance the swap's commit left.
+    let market = market();
+    let paid = amount(&quote_out(&[1, 2], 510).amount_in);
+    market.icrc.reply_transfer_from(executed_at(3));
+    let held = market.icrc.hold_transfer();
+    let args = exact_output(&[1, 2], 500, paid + 10, wallet(), to_wallet());
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    assert_eq!(balance(alice(), market.tokens[0]), 10);
+    fund(&market.env, alice(), market.tokens[0], 7);
+    held.send(executed_at(4)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    assert_eq!(ok.refund, Some(credit(alice(), 1, 10, 10)));
+    assert_eq!(balance(alice(), market.tokens[0]), 17);
+    assert_books();
+}
+
+#[test]
 fn an_unused_input_at_or_below_the_fee_stays_in_the_dex_balance() {
     let market = market();
     // To a wallet the route produces the amount out and the fee.
@@ -512,7 +535,7 @@ fn a_swap_whose_commit_and_refund_both_fail_replies_deposit_not_saved() {
     else {
         panic!("the reply tells the truth: {reply:?}");
     };
-    assert_eq!((token, block_index), (ledger(1), nat(7)));
+    assert_eq!((token, block_index), (ledger(1), Some(nat(7))));
     assert_eq!(message, crate::flows::NOT_SAVED_MESSAGE);
     assert_eq!(log_len(), start, "nothing was saved");
     assert_eq!(waiting(), 1, "the deposit still waits for the settle timer");
@@ -684,7 +707,7 @@ fn the_refund_reply_tells_what_became_of_the_deposit() {
         (
             SwapError::DepositNotSaved {
                 token: ledger(1),
-                block_index: nat(7),
+                block_index: Some(nat(7)),
                 message: "not saved".to_string(),
             },
             Vec::new()
@@ -724,9 +747,70 @@ fn a_committed_refund_the_reply_cannot_show_is_an_internal_error_never_deposit_n
     }
 }
 
+/// The swap deposit's answer is lost and the DEX cannot save it: the tokens may land, so the
+/// reply is DepositNotSaved with no block, never Rejected ("nothing moved"). The call waits
+/// for the settle timer, which sends the deposit back once it learns it landed.
+#[test]
+fn a_swap_deposit_whose_lost_answer_the_dex_cannot_save_may_land() {
+    let market = market();
+    market.icrc.reply_transfer_from(lost());
+    fail_commits(0, 1);
+    let start = log_len();
+    let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    let (reply, lines) = error_lines(|| run(swap(&market.custody, &args)));
+    let not_saved = SwapError::DepositNotSaved {
+        token: ledger(1),
+        block_index: None,
+        message: crate::custody::LOST_NOT_SAVED_MESSAGE.to_string(),
+    };
+    assert_eq!(reply, Err(not_saved));
+    let [line] = &lines[..] else {
+        panic!("one error line: {lines:?}");
+    };
+    assert!(
+        line.contains("was lost and could not be saved (Commit(LogFull))"),
+        "{line}"
+    );
+    assert_eq!((waiting(), records()), (1, Vec::new()));
+    assert_eq!(log_len(), start);
+    // It had landed: the settle timer saves the call and sends the deposit back once.
+    market
+        .icrc
+        .reply_transfer_from(refusal(TransferFromError::Duplicate {
+            duplicate_of: nat(7),
+        }));
+    market.icrc.reply_transfer(executed_at(8));
+    market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!((waiting(), records()), (0, Vec::new()));
+    assert_eq!(refunds_since(start).len(), 1);
+    assert_eq!(swaps_since(start), 0);
+    assert_books();
+}
+
+/// A failure of the DEX before any ledger call moved nothing: Rejected with a logged
+/// InternalError.
+#[test]
+fn a_swap_deposit_the_dex_cannot_send_is_an_internal_error() {
+    let market = market();
+    with_waiting(|waiting| waiting.set_next_attempt(u64::MAX));
+    let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    let (reply, lines) = error_lines(|| run(swap(&market.custody, &args)));
+    let internal = SwapFailure::InternalError {
+        message: "internal error".to_string(),
+    };
+    assert_eq!(reply, Err(SwapError::Rejected(internal)));
+    assert_eq!(
+        lines,
+        ["internal error: every deposit attempt number is used"]
+    );
+    assert!(market.icrc.calls().is_empty());
+    assert_eq!(waiting(), 0);
+}
+
 #[test]
 fn a_deposit_that_was_never_sent_is_an_internal_error() {
-    let reply = deposit_reply(None).map(|_| ());
+    let reply = deposit_reply(None, ledger(1)).map(|_| ());
     assert!(
         matches!(
             reply,

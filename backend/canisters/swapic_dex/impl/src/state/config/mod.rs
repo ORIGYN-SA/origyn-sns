@@ -29,6 +29,7 @@ pub const DEFAULT_PAGE_LIMIT: u32 = 100;
 /// the measured worst cases (integration test `cost.rs`): the worst four-hop swap from a
 /// wallet to a wallet costs about 317 K instructions a step, so 5,000 steps keep it near
 /// 1.6 B; a quote costs about 88 K a step, so quote_many's 10,000 shared steps stay near 0.9 B.
+/// The ledger call timeout is its ceiling, 50 s (see `limit_ranges`).
 pub fn default_limits() -> Limits {
     Limits {
         max_swap_steps: 5_000,
@@ -39,7 +40,7 @@ pub fn default_limits() -> Limits {
         max_in_flight_per_caller: 32,
         max_in_flight_total: 2_000,
         max_open_transfers_per_token: 1_000,
-        ledger_call_timeout_seconds: 120,
+        ledger_call_timeout_seconds: 50,
         settle_interval_seconds: 60,
         settle_batch: 20,
     }
@@ -85,8 +86,16 @@ pub fn limit_ranges(limits: &Limits) -> [(LimitRange, u32); 11] {
             range("max_open_transfers_per_token", 1, 10_000),
             limits.max_open_transfers_per_token,
         ),
+        // Before an upgrade SNS root stops the DEX and waits at most 300 s for its calls to
+        // end; a call context still waiting on a ledger then blocks the upgrade. One call
+        // context awaits at most 5 ledger calls in a row: a wallet swap or a wallet add
+        // deposits, sends that deposit once more after TooOld or CreatedInFuture, withdraws,
+        // sends the rebuilt withdrawal once more after TooOld or CreatedInFuture, and reads
+        // the fee after BadFee. So 5 times this maximum, 250 s, stays well inside the window.
+        // The maximum was 120 s before, but no swapic_dex was ever installed with it, so no
+        // stored config can hold a value above 50 and none needs a migration.
         (
-            range("ledger_call_timeout_seconds", 10, 300),
+            range("ledger_call_timeout_seconds", 10, 50),
             limits.ledger_call_timeout_seconds,
         ),
         (

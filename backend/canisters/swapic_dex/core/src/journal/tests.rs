@@ -172,6 +172,63 @@ fn a_deposit_call_survives_its_encoding() {
 }
 
 #[test]
+fn a_deposit_call_that_names_a_fee_keeps_it_in_its_record() {
+    let named = deposit_call().record_with(TransferId(41), EventId(8), Some(DepositFee(10)));
+    assert_eq!(named.fee, Some(10));
+    let plain = deposit_call().record(TransferId(41), EventId(8));
+    assert_eq!(
+        named,
+        TransferRecord {
+            fee: Some(10),
+            ..plain.clone()
+        }
+    );
+    assert_eq!(
+        deposit_call().record_with(TransferId(41), EventId(8), None),
+        plain
+    );
+    // The fee closes nothing differently: an executed deposit credits its amount.
+    let credit = named.closing_credit(true).unwrap().unwrap();
+    assert_eq!(credit.amount, 1_000);
+    assert_eq!(named.in_transit(), None);
+}
+
+#[test]
+fn a_deposit_fee_survives_its_encoding_and_a_missing_one_reads_as_none() {
+    for fee in [0, 10, u128::from(u64::MAX) + 1, u128::MAX] {
+        assert_eq!(round_trip(&DepositFee(fee)), DepositFee(fee));
+    }
+    // An entry written before the fee was kept: a struct whose field 1 is missing.
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct Old {
+        #[n(0)]
+        amount: u64,
+    }
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct New {
+        #[n(0)]
+        amount: u64,
+        #[n(1)]
+        fee: Option<DepositFee>,
+    }
+    let bytes = minicbor::to_vec(Old { amount: 5 }).unwrap();
+    let read: New = minicbor::decode(&bytes).unwrap();
+    assert_eq!(
+        read,
+        New {
+            amount: 5,
+            fee: None
+        }
+    );
+    let wide = New {
+        amount: 5,
+        fee: Some(DepositFee(u128::MAX)),
+    };
+    assert_eq!(round_trip(&wide), wide);
+    assert!(minicbor::decode::<DepositFee>(&minicbor::to_vec("ten").unwrap()).is_err());
+}
+
+#[test]
 fn deposit_records_hold_the_amount_without_a_fee() {
     let record = deposit();
     assert_eq!(record.kind, TransferKind::Deposit { from: alice() });

@@ -2,28 +2,35 @@ use std::time::Duration;
 
 use ic_stable_structures::Memory;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
+use icrc_ledger_types::icrc1::transfer::TransferError;
+use swapic_dex_api_canister::withdraw::WithdrawError;
 use swapic_dex_api_canister::{
     Account as WireAccount, PauseSwitch as WirePauseSwitch, WithdrawalStatus,
 };
-use swapic_dex_core::journal::{deposit_memo, ErrorText, FailCause, LedgerError, TransferKind};
+use swapic_dex_core::events::TokenFeeBy;
+use swapic_dex_core::journal::{
+    deposit_memo, ErrorText, FailCause, LedgerError, TransferKind, DEDUP_WINDOW_NANOS,
+};
 use swapic_dex_core::types::{LedgerKind, PauseState, TokenId};
 
 use super::*;
 use crate::custody::fail_commits;
 use crate::custody::heap;
 use crate::custody::testkit::*;
+use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
-use crate::ledger::CallTimeout;
+use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::memory::{self, WAITING_DEPOSITS};
 use crate::state::CommitError;
-use crate::testing::{ledger, user, LedgerCall, TestEnv, TestLedger, DEX, START};
+use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
 
-const TIMEOUT: CallTimeout = CallTimeout { seconds: 120 };
+const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
 fn wire(account: Account) -> WireAccount {
     account_to_wire(&account)
 }
 
+/// A deposit call on the DFINITY ledger `ledger(1)`, naming the token's fee, 10.
 fn transfer_from_call(
     from: Account,
     amount: u128,
@@ -43,7 +50,7 @@ fn transfer_from_call(
                 subaccount: None,
             },
             amount: Nat::from(amount),
-            fee: None,
+            fee: Some(Nat::from(10u8)),
             memo: Some(Memo::from(deposit_memo(attempt).to_vec())),
             created_at_time: Some(created_at_time),
         },
@@ -292,7 +299,7 @@ fn a_refused_deposit_leaves_no_trace() {
 
 #[test]
 fn a_thousand_refused_deposits_grow_nothing() {
-    let (custody, _, icrc, _) = on_ledger(LedgerKind::Dfinity);
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     let refusals = [
         TransferFromError::InsufficientAllowance {
             allowance: Nat::from(0u8),
@@ -308,8 +315,10 @@ fn a_thousand_refused_deposits_grow_nothing() {
             message: "x".repeat(5_000),
         },
     ];
-    icrc.reply_transfer_from(refusal(refusals[0].clone()));
+    // The first BadFee stores the fee it names; the refusals after it store nothing more.
+    icrc.reply_transfer_from(refusal(refusals[2].clone()));
     assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_err());
+    assert_eq!(token_row(token).fee, 3);
     let before = (dump(), log_len(), waiting_pages());
     for round in 0..1_000 {
         let error = refusals[round % refusals.len()].clone();
@@ -358,7 +367,7 @@ fn a_lost_answer_saves_one_journal_record_for_the_timer() {
             assert_eq!(record.kind, TransferKind::Deposit { from: alice() });
             assert_eq!(
                 (record.amount, record.fee, record.memo),
-                (300, None, deposit_memo(0))
+                (300, Some(10), deposit_memo(0))
             );
             assert_eq!(record.state, TransferState::Unknown { since: START });
             assert_eq!((record.attempts, record.any_unknown), (1, true));
@@ -394,7 +403,9 @@ fn on_other_ledgers_a_lost_deposit_answer_is_saved_stuck() {
             let start = log_len();
             let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
             assert_eq!(reply, Err(DepositError::DepositPending { transfer_id: 0 }));
-            assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+            let record = only_record();
+            assert!(matches!(record.state, TransferState::Stuck { .. }));
+            assert_eq!(record.fee, Some(10), "the call named the token's fee");
             let events = events_since(start);
             assert_eq!(events.len(), 2);
             assert_eq!(
@@ -419,21 +430,236 @@ fn on_other_ledgers_a_lost_deposit_answer_is_saved_stuck() {
     });
 }
 
+/// The `icrc2_transfer_from` arguments the ledger received, in order.
+fn deposit_args_sent(icrc: &TestLedger) -> Vec<TransferFromArgs> {
+    icrc.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::TransferFrom { arg, .. } => Some(arg),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alice, who holds 1,000 in the DEX, deposits 300 and the answer is lost; then the ledger's
+/// fee goes from 10 to 20, which the DEX stores after a withdrawal's BadFee. Returns the
+/// deposit's record.
+fn lost_deposit_then_fee_change(
+    custody: &TestCustody,
+    env: &TestEnv,
+    icrc: &TestLedger,
+    token: TokenId,
+) -> TransferRecord {
+    fund(env, alice(), token, 1_000);
+    icrc.reply_transfer_from(lost());
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    let record = only_record();
+    assert_eq!(record.fee, Some(10), "the call named the token's fee");
+    icrc.reply_transfer(refusal(TransferError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(20u8)));
+    let reply = run(custody.withdraw(withdraw_args(ledger(1), 100)));
+    assert!(matches!(reply, Err(WithdrawError::FeeChanged { .. })));
+    assert_eq!(token_row(token).fee, 20);
+    record
+}
+
 #[test]
-fn a_lost_answer_that_cannot_be_saved_waits_in_the_list() {
-    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+fn fix_deposit_resend_after_fee_change_is_never_charged_twice() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let record = lost_deposit_then_fee_change(&custody, &env, &icrc, token);
+    // The settle timer's resend names the first call's fee, 10, so it is the identical call.
+    // The ledger refuses it with BadFee instead of charging alice a second time, and BadFee
+    // after a lost answer proves nothing: the record waits.
+    icrc.reply_transfer_from(refusal(TransferFromError::BadFee {
+        expected_fee: Nat::from(20u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    let sent = deposit_args_sent(&icrc);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[1].fee, Some(Nat::from(10u8)));
+    let waiting = only_record();
+    assert_eq!((waiting.attempts, waiting.fee), (2, Some(10)));
+    assert!(matches!(waiting.state, TransferState::Unknown { .. }));
+    assert_eq!(balance(alice(), token), 1_000);
+    // The first call had executed: once the fee is back, the resend is its Duplicate and
+    // alice is credited once.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(4u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 1_300);
+    assert_eq!(deposit_args_sent(&icrc)[2], sent[0]);
+    assert_eq!(record.id, waiting.id);
+    // A fee that never comes back: after the ledger's 24 hour window the record goes Stuck,
+    // for an SNS upgrade to settle, and is never closed without a credit.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        lost_deposit_then_fee_change(&custody, &env, &icrc, token);
+        icrc.reply_transfer_from(refusal(TransferFromError::BadFee {
+            expected_fee: Nat::from(20u8),
+        }));
+        env.advance(Duration::from_nanos(DEDUP_WINDOW_NANOS));
+        env.run_due_timers();
+        assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+        assert_eq!(balance(alice(), token), 1_000);
+    });
+    // A deposit on a ledger of another kind names the token's fee too. Such a ledger is never
+    // sent the call twice: a lost answer goes Stuck at once.
+    fresh(|| {
+        let (custody, _, icrc, _) = on_ledger(LedgerKind::Other);
+        icrc.reply_transfer_from(executed_at(1));
+        assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
+        assert_eq!(deposit_args_sent(&icrc)[0].fee, Some(Nat::from(10u8)));
+    });
+}
+
+/// A deposit refused with BadFee.
+fn bad_fee(expected_fee: Nat) -> LedgerOutcome<Nat, TransferFromError> {
+    refusal(TransferFromError::BadFee { expected_fee })
+}
+
+/// A deposit refused with BadFee stores the fee the ledger names, with no fee read, so the
+/// payer's next deposit names it and lands, on every ledger kind. A waiting deposit keeps
+/// naming its first fee.
+#[test]
+fn fix_deposit_bad_fee_stores_the_ledgers_fee() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(lost());
+    run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    assert_eq!(only_record().fee, Some(10));
+    // The ledger's fee is now 20: the next deposit, naming 10, is refused and moves nothing.
+    icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
+    let start = log_len();
+    let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+    let refused = DepositError::DepositFailed(TransferFromError::BadFee {
+        expected_fee: Nat::from(20u8),
+    });
+    assert_eq!(reply, Err(refused));
+    let stored = EventKind::TokenFeeUpdated {
+        token,
+        old_fee: 10,
+        new_fee: 20,
+        by: TokenFeeBy::Dex,
+    };
+    assert_eq!(events_since(start), [stored]);
+    assert_eq!(token_row(token).fee, 20);
+    assert_eq!(balance(alice(), token), 0);
+    icrc.reply_transfer_from(executed_at(7));
+    assert!(run(custody.deposit(deposit_args(ledger(1), 500))).is_ok());
+    assert_eq!(balance(alice(), token), 500);
+    // The waiting deposit's resend is its first call again, fee 10, and gets Duplicate.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(4u8),
+    }));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 800);
+    let sent = deposit_args_sent(&icrc);
+    let fees: Vec<Option<Nat>> = sent.iter().map(|arg| arg.fee.clone()).collect();
+    let fee = |fee: u8| Some(Nat::from(fee));
+    assert_eq!(fees, [fee(10), fee(10), fee(20), fee(10)]);
+    assert_eq!(sent[3], sent[0]);
+    assert_eq!(icrc.calls().len(), 4, "no fee read");
+    assert_log_reruns();
+    // On a ledger of another kind too, as a withdrawal's BadFee refreshes its fee there.
+    fresh(|| {
+        let (custody, _, icrc, token) = on_ledger(LedgerKind::Other);
+        icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
+        let start = log_len();
+        let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+        let refused = DepositError::DepositFailed(TransferFromError::BadFee {
+            expected_fee: Nat::from(20u8),
+        });
+        assert_eq!(reply, Err(refused));
+        let stored = EventKind::TokenFeeUpdated {
+            token,
+            old_fee: 10,
+            new_fee: 20,
+            by: TokenFeeBy::Dex,
+        };
+        assert_eq!(events_since(start), [stored]);
+        icrc.reply_transfer_from(executed_at(7));
+        assert!(run(custody.deposit(deposit_args(ledger(1), 500))).is_ok());
+        assert_eq!(balance(alice(), token), 500);
+        let fees: Vec<Option<Nat>> = deposit_args_sent(&icrc)
+            .iter()
+            .map(|arg| arg.fee.clone())
+            .collect();
+        assert_eq!(fees, [Some(Nat::from(10u8)), Some(Nat::from(20u8))]);
+        assert_log_reruns();
+    });
+}
+
+/// A deposit's BadFee stores nothing for a deposit from the token's minting account (a mint,
+/// whose fee is not the token's), on either ledger kind. A fee beyond 128 bits makes no
+/// answer the DEX can use, as after a fee read: the deposit counts as lost.
+#[test]
+fn a_deposit_bad_fee_stores_no_fee_for_a_mint_nor_one_beyond_128_bits() {
+    for kind in [LedgerKind::Dfinity, LedgerKind::Other] {
+        fresh(move || {
+            let (custody, env, icrc) = setup();
+            let info = TokenInfo {
+                minting_account: Some(alice()),
+                ledger_kind: kind,
+                ..token_info(ledger(1))
+            };
+            let token = approve_info(&env, info);
+            icrc.reply_transfer_from(bad_fee(Nat::from(0u8)));
+            let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+            assert!(matches!(reply, Err(DepositError::DepositFailed(_))));
+            assert_eq!(token_row(token).fee, 10);
+        });
+        fresh(move || {
+            let (custody, _, icrc, token) = on_ledger(kind);
+            icrc.reply_transfer_from(bad_fee(Nat::from(u128::MAX) + Nat::from(1u8)));
+            let reply = run(custody.deposit(deposit_args(ledger(1), 500)));
+            assert!(matches!(reply, Err(DepositError::DepositPending { .. })));
+            assert_eq!(token_row(token).fee, 10);
+        });
+    }
+}
+
+#[test]
+fn fix_unsaved_lost_deposit_answer_is_an_internal_error() {
+    // The DEX failed to save the answer, a failure of its own, logged. The ledger may have
+    // taken the tokens, so the reply is never LedgerCallFailed or Rejected ("nothing moved"):
+    // it is DepositNotSaved with no block, and the call waits in the list for the timer.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(lost());
     fail_commits(0, 1);
     let start = log_len();
-    let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
-    let Err(DepositError::LedgerCallFailed { message }) = reply else {
-        panic!("the caller hears that nothing is known yet: {reply:?}");
+    let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 300))));
+    // The reply carries a stable text only; the log line holds the details.
+    let not_saved = DepositError::DepositNotSaved {
+        token: ledger(1),
+        block_index: None,
+        message: "the ledger's answer was lost and could not be saved yet; the settle timer \
+                  settles the deposit later"
+            .to_string(),
     };
-    assert!(message.contains("could not be saved"), "{message}");
+    assert_eq!(reply, Err(not_saved));
+    let detail = "the answer of deposit attempt 0 of TokenId(0) was lost and could not be \
+                  saved (Commit(LogFull)); the settle timer finds the call later";
+    assert_eq!(lines, [detail]);
     assert_eq!(log_len(), start);
     assert!(records().is_empty());
     assert_eq!(waiting().len(), 1);
     assert_eq!(heap::open_count(token), 1);
+    // The deposit had landed: the settle timer saves the call and credits it once.
+    icrc.reply_transfer_from(refusal(TransferFromError::Duplicate {
+        duplicate_of: Nat::from(3u8),
+    }));
+    env.advance(Duration::from_secs(120));
+    env.run_due_timers();
+    assert!(records().is_empty() && waiting().is_empty());
+    assert_eq!(balance(alice(), token), 300);
 }
 
 #[test]
@@ -540,9 +766,33 @@ fn hardening_37_a_landed_deposit_whose_credit_no_longer_fits_is_saved_stuck() {
         assert!(matches!(
             reply,
             Err(DepositError::DepositNotSaved { token, block_index, .. })
-                if token == ledger(1) && block_index == 21u8
+                if token == ledger(1) && block_index == Some(Nat::from(21u8))
         ));
         assert_eq!(waiting().len(), 1);
+    });
+    // The settle timer took the call over before its answer came: the reply names the timer's
+    // record, which settles the deposit, and the call saves nothing.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        let late = icrc.hold_transfer_from();
+        let mut call = start_deposit(&custody, 300);
+        let _resend = icrc.hold_transfer_from();
+        env.advance(Duration::from_secs(181));
+        env.run_due_timers();
+        let [record] = &records()[..] else {
+            panic!("the timer saved the call as a record");
+        };
+        fund(&env, alice(), token, u128::MAX - 100);
+        let start = log_len();
+        late.send(executed_at(21)).unwrap();
+        let pending = DepositError::DepositPending {
+            transfer_id: record.id.0,
+        };
+        assert_eq!(call.poll(), Some(Err(pending)));
+        assert_eq!(log_len(), start);
+        assert_eq!(records().len(), 1);
+        assert!(waiting().is_empty());
+        assert_eq!(balance(alice(), token), u128::MAX - 100);
     });
 }
 
@@ -560,7 +810,7 @@ fn a_landed_deposit_that_cannot_be_saved_is_credited_by_the_timer() {
     else {
         panic!("the landed deposit is not saved yet: {reply:?}");
     };
-    assert_eq!((named, block_index), (ledger(1), Nat::from(12u8)));
+    assert_eq!((named, block_index), (ledger(1), Some(Nat::from(12u8))));
     assert!(message.contains("block 12"), "{message}");
     assert_eq!(waiting().len(), 1);
     assert_eq!(balance(alice(), token), 0);
@@ -682,6 +932,7 @@ fn twin(landed: &LandedDeposit) -> LandedDeposit {
     LandedDeposit {
         attempt: landed.attempt,
         call: landed.call,
+        fee: landed.fee,
         block_index: landed.block_index,
         duplicate: landed.duplicate,
         hold: None,
@@ -1172,42 +1423,101 @@ fn a_refund_that_cannot_be_saved_leaves_the_deposits_waiting() {
 
 #[test]
 fn a_deposit_call_needs_a_token_row_and_an_attempt_number() {
+    // Neither is the ledger's failure: both are failures of the DEX itself.
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
     let outcome = run(custody.deposit_all(vec![request(TokenId(42), 1, Purpose::Deposit)]));
-    assert!(matches!(outcome[..], [DepositOutcome::CallFailed { .. }]));
+    let no_row = DepositOutcome::Internal {
+        message: "the deposit's token TokenId(42) has no row".to_string(),
+    };
+    assert_eq!(outcome, vec![no_row]);
     with_waiting(|waiting| waiting.set_next_attempt(u64::MAX));
     let outcome = run(custody.deposit_all(vec![request(token, 1, Purpose::Deposit)]));
-    let [DepositOutcome::CallFailed { message }] = &outcome[..] else {
+    let [DepositOutcome::Internal { message }] = &outcome[..] else {
         panic!("no attempt number is left");
     };
     assert_eq!(message, "every deposit attempt number is used");
+    let (reply, lines) = error_lines(|| run(custody.deposit(deposit_args(ledger(1), 1))));
+    let internal = DepositError::Rejected(CommonError::InternalError {
+        message: "internal error".to_string(),
+    });
+    assert_eq!(reply, Err(internal));
+    assert_eq!(
+        lines,
+        ["internal error: every deposit attempt number is used"]
+    );
     assert!(icrc.calls().is_empty());
     assert!(heap::open_counts().is_empty());
 }
 
 #[test]
-fn a_dex_balance_delivery_of_an_unknown_token_has_no_view() {
-    let (custody, _, _, _) = on_ledger(LedgerKind::Dfinity);
-    let delivery = Delivery::DexBalance {
+fn fix_reply_balance_after_is_the_committed_balance_of_a_refund() {
+    // One deposit goes back to the wallet, the other is at or below the fee and stays. While
+    // the withdrawal waits for its ledger another call credits the payer: the credit shows
+    // the balance the refund's commit left.
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer_from(executed_at(4));
+    icrc.reply_transfer_from(executed_at(5));
+    let landed = landed_only(run(custody.deposit_all(vec![
+        request(token, 300, Purpose::Swap),
+        request(token, 10, Purpose::Swap),
+    ])));
+    let held = icrc.hold_transfer();
+    let reason = RefundReason::OperationFailed {
+        error: ErrorText::new("no"),
+    };
+    let mut call = {
+        let custody = custody.clone();
+        start(async move { custody.refund_deposits(Purpose::Swap, reason, landed).await })
+    };
+    assert_eq!(balance(alice(), token), 10);
+    fund(&env, alice(), token, 100);
+    held.send(executed_at(6)).unwrap();
+    let refunds = call.poll().unwrap().unwrap();
+    let [WireDelivery::Wallet(_), WireDelivery::DexBalance(credit)] = &refunds.deliveries[..]
+    else {
+        panic!("a withdrawal and a credit: {:?}", refunds.deliveries);
+    };
+    assert_eq!(credit, &credit_view(&alice(), ledger(1), 10, 10));
+    assert_eq!(balance(alice(), token), 110);
+    assert_log_reruns();
+}
+
+#[test]
+fn a_refund_credit_needs_its_token_row_and_a_delivery_needs_its_view() {
+    let (_, _, _, token) = on_ledger(LedgerKind::Dfinity);
+    let credit = |token| Delivery::DexBalance {
         account: alice(),
-        token: TokenId(42),
+        token,
         amount: 1,
     };
-    assert_eq!(
-        custody.delivery_view(&delivery, &mut std::iter::empty()),
-        None
-    );
+    let refund = |refunds| DepositRefund {
+        purpose: Purpose::Swap,
+        reason: RefundReason::OtherDepositFailed {
+            token,
+            transfer: None,
+        },
+        refunds,
+        deposits: Vec::new(),
+    };
+    let credits = |refund: &DepositRefund| {
+        read_state(|state| refund_credits(&Overlay::new(&state.store), refund))
+    };
+    let unknown = refund(vec![credit(token), credit(TokenId(42))]);
+    assert_eq!(credits(&unknown), Err(SaveError::UnknownToken(TokenId(42))));
+    let known = refund(vec![credit(token)]);
+    let view = credit_view(&alice(), ledger(1), 1, 0);
+    assert_eq!(credits(&known), Ok(vec![view]));
     let wallet = Delivery::Wallet {
         transfer: TransferId(0),
         to: alice(),
-        token: TokenId(0),
+        token,
         amount: 1,
         fee: 1,
     };
-    assert_eq!(
-        custody.delivery_view(&wallet, &mut std::iter::empty()),
-        None
-    );
+    for delivery in [credit(token), wallet] {
+        let view = delivery_view(&delivery, &mut std::iter::empty(), &mut std::iter::empty());
+        assert_eq!(view, None);
+    }
 }
 
 #[test]
@@ -1239,6 +1549,7 @@ fn the_deposit_reply_follows_the_answer_kind() {
             memo: deposit_memo(0),
             created_at_time: START,
         },
+        fee: None,
         block_index: 77,
         duplicate: false,
         hold: None,
@@ -1251,6 +1562,6 @@ fn the_deposit_reply_follows_the_answer_kind() {
     else {
         panic!("a landed deposit not saved yet");
     };
-    assert_eq!((token, block_index), (ledger(3), Nat::from(77u8)));
+    assert_eq!((token, block_index), (ledger(3), Some(Nat::from(77u8))));
     assert!(message.contains("block 77"));
 }

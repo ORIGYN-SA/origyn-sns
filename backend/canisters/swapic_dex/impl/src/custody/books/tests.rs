@@ -110,7 +110,7 @@ fn settle<L: LedgerClient + Clone + 'static>(
     reply: &LedgerReply,
 ) -> Closing {
     let now = custody.env().now();
-    let hold = heap::hold(Held::Transfer(record.id), now, custody.stale_after())
+    let hold = heap::hold(Held::Transfer(record.id), now, custody.timeout())
         .expect("no other call holds the record");
     run(custody.settle(record, reply, &hold))
 }
@@ -505,7 +505,7 @@ fn a_withdrawal_closed_during_the_fee_read_gets_no_second_refund() {
         let (custody, record) = (custody.clone(), record.clone());
         start(async move {
             let now = custody.env().now();
-            let hold = heap::hold(Held::Transfer(record.id), now, custody.stale_after()).unwrap();
+            let hold = heap::hold(Held::Transfer(record.id), now, custody.timeout()).unwrap();
             let reply = refused(LedgerError::BadFee { expected_fee: 0 });
             custody.settle(&record, &reply, &hold).await
         })
@@ -615,7 +615,7 @@ fn hardening_28_a_fee_refresh_writes_only_the_token_row_and_touches_no_pool() {
     assert!(failed.pools.is_empty() && failed.tokens.is_empty() && failed.ticks.is_empty());
     assert_eq!(read_state(|state| state.store.scan_pools()), pools);
     assert_eq!(token_row(other).fee, 10);
-    let timeout = CallTimeout { seconds: 120 };
+    let timeout = CallTimeout { seconds: 50 };
     assert_eq!(
         icrc.calls(),
         vec![LedgerCall::Fee {

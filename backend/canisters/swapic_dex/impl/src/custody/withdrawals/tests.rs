@@ -3,17 +3,19 @@ use std::time::Duration;
 use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use swapic_dex_api_canister::{Account as WireAccount, PauseSwitch as WirePauseSwitch};
+use swapic_dex_core::events::EventKind;
 use swapic_dex_core::journal::{deposit_memo, memo, DepositCall, ErrorText, TransferState};
 use swapic_dex_core::types::{PauseState, TransferId};
 
 use super::*;
 use crate::custody::fail_commits;
 use crate::custody::testkit::*;
+use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
 
-const TIMEOUT: CallTimeout = CallTimeout { seconds: 120 };
+const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
 /// Alice with 1,000 of the DFINITY token of `ledger(1)`, fee 10, in her DEX balance.
 fn funded() -> (TestCustody, TestEnv, TestLedger, TokenId) {
@@ -465,14 +467,36 @@ fn a_refused_time_sends_the_identical_withdrawal_again_with_a_new_time() {
 }
 
 #[test]
-fn a_withdrawal_that_cannot_be_saved_calls_nothing() {
+fn fix_reply_balance_after_is_the_committed_balance() {
+    // Another call credits the payer while the withdrawal waits for its ledger: the reply
+    // shows the balance the withdrawal's own commit left, not the balance at reply time.
+    let (custody, env, icrc, token) = funded();
+    let held = icrc.hold_transfer();
+    let mut call = start_withdraw(&custody, 500);
+    assert_eq!(balance(alice(), token), 490);
+    fund(&env, alice(), token, 300);
+    held.send(executed_at(7)).unwrap();
+    let ok = call.poll().unwrap().unwrap();
+    assert_eq!(ok.balance_after, Nat::from(490u16));
+    assert_eq!(balance(alice(), token), 790);
+    assert_log_reruns();
+}
+
+#[test]
+fn fix_withdraw_commit_failure_is_an_internal_error() {
+    // No ledger call failed: the DEX could not save the withdrawal, so it calls nothing and
+    // replies a logged InternalError.
     let (custody, _, icrc, token) = funded();
     fail_commits(0, 1);
-    let error = run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err();
-    let expected = WithdrawError::LedgerCallFailed {
-        message: "the withdrawal could not be saved, nothing moved: Commit(LogFull)".to_string(),
-    };
-    assert_eq!(error, expected);
+    let (error, lines) =
+        error_lines(|| run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap_err());
+    // The reply carries the stable text only; the log line holds the details.
+    let internal = WithdrawError::Rejected(CommonError::InternalError {
+        message: "internal error".to_string(),
+    });
+    assert_eq!(error, internal);
+    let detail = "the withdrawal could not be saved, nothing moved: Commit(LogFull)";
+    assert_eq!(lines, [format!("internal error: {detail}")]);
     assert!(icrc.calls().is_empty());
     assert_eq!(balance(alice(), token), 1_000);
     assert!(records().is_empty());

@@ -1,6 +1,7 @@
 //! The deliveries of an operation as its reply shows them: what each needs is read from the
-//! operation's overlay before the commit, so after the commit nothing can fail; then the
-//! withdrawals are sent together and every delivery gets its view.
+//! operation's overlay before the commit, so after the commit nothing can fail, and a credit
+//! shows the balance that commit left; then the withdrawals are sent together and every
+//! delivery gets its view.
 
 use candid::Principal;
 use swapic_dex_api_canister::{Delivery as WireDelivery, Withdrawal, WithdrawalStatus};
@@ -12,7 +13,6 @@ use swapic_dex_core::types::{Account, TokenId, TokenInfo};
 use crate::custody::{credit_view, withdrawal_view, Custody};
 use crate::env::Env;
 use crate::ledger::LedgerClient;
-use crate::state::read_state;
 
 /// One delivery, with what its view needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +23,9 @@ pub enum Slot {
         token: TokenId,
         ledger: Principal,
         amount: u128,
+        /// The balance the operation's commit leaves, whatever later calls change while its
+        /// withdrawals are sent.
+        balance_after: u128,
     },
     /// A committed withdrawal record, sent after the commit.
     Withdrawal {
@@ -45,6 +48,7 @@ impl Slot {
                 token,
                 ledger: store.token(token)?.ledger,
                 amount,
+                balance_after: store.balance(&account, token),
             }),
             Delivery::Wallet {
                 transfer, token, ..
@@ -110,20 +114,18 @@ where
 }
 
 impl Sent {
-    /// The view of `slot`: a credit with the balance now, or the next sent withdrawal with
-    /// its status. A withdrawal without an outcome shows as pending: its record is committed
-    /// and the settle timer settles it.
+    /// The view of `slot`: a credit with the balance its commit left, or the next sent
+    /// withdrawal with its status. A withdrawal without an outcome shows as pending: its
+    /// record is committed and the settle timer settles it.
     pub fn view(&mut self, slot: Slot) -> WireDelivery {
         match slot {
             Slot::Credit {
                 account,
-                token,
                 ledger,
                 amount,
-            } => {
-                let balance = read_state(|state| state.store.balance(&account, token));
-                WireDelivery::DexBalance(credit_view(&account, ledger, amount, balance))
-            }
+                balance_after,
+                ..
+            } => WireDelivery::DexBalance(credit_view(&account, ledger, amount, balance_after)),
             Slot::Withdrawal { record, token } => {
                 WireDelivery::Wallet(self.withdrawals.next().unwrap_or_else(|| {
                     withdrawal_view(&record, token.ledger, WithdrawalStatus::Pending)
