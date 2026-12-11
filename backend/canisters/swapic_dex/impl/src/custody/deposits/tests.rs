@@ -770,6 +770,30 @@ fn hardening_37_a_landed_deposit_whose_credit_no_longer_fits_is_saved_stuck() {
         ));
         assert_eq!(waiting().len(), 1);
     });
+    // The settle timer took the call over before its answer came: the reply names the timer's
+    // record, which settles the deposit, and the call saves nothing.
+    fresh(|| {
+        let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+        let late = icrc.hold_transfer_from();
+        let mut call = start_deposit(&custody, 300);
+        let _resend = icrc.hold_transfer_from();
+        env.advance(Duration::from_secs(181));
+        env.run_due_timers();
+        let [record] = &records()[..] else {
+            panic!("the timer saved the call as a record");
+        };
+        fund(&env, alice(), token, u128::MAX - 100);
+        let start = log_len();
+        late.send(executed_at(21)).unwrap();
+        let pending = DepositError::DepositPending {
+            transfer_id: record.id.0,
+        };
+        assert_eq!(call.poll(), Some(Err(pending)));
+        assert_eq!(log_len(), start);
+        assert_eq!(records().len(), 1);
+        assert!(waiting().is_empty());
+        assert_eq!(balance(alice(), token), u128::MAX - 100);
+    });
 }
 
 #[test]
