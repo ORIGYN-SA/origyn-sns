@@ -1115,7 +1115,7 @@ fn hardening_42_a_swap_costs_linearly_in_the_ticks_it_crosses() {
                 pool.token0,
                 &[(pool.token1, FEE_LOWEST)],
                 ticks * 1_000 - 500,
-                1 << 100,
+                c.balance(payer, pool.token1),
             );
             let args = swap_args(route, from_dex(payer), to_dex(payer));
             let (reply, cost) =
