@@ -2243,3 +2243,54 @@ fn fix_events_a_swap_across_ticks_verifies_and_its_ticks_are_checked() {
         outcome.differences
     );
 }
+
+/// Commits an SNS pause event that also moves pool 0's active liquidity by `by`, which the
+/// pause does not write: +1 breaks an invariant of the state, -1 then mends it.
+fn move_active_liquidity(dex: &mut FakeDex, by: i8) {
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut pool = ov.pool(PoolId(0)).unwrap();
+        pool.liquidity = pool.liquidity.checked_add_signed(i128::from(by)).unwrap();
+        ov.set_pool(PoolId(0), pool);
+        EventKind::PauseChanged {
+            by: PauseBy::Sns,
+            paused: Default::default(),
+        }
+    });
+}
+
+/// Review R2: the first attempt finds an invariant broken; while it compares the live
+/// queries the DEX writes an event that mends it, so the second attempt reads a longer log
+/// whose state breaks none and matches the live queries. The broken invariant of the first
+/// attempt stands: the run fails with exit 1. (The fake can break an invariant only with an
+/// event that also diverges in the re-run, so the divergences fail this run too; the broken
+/// invariant is what the fix keeps.)
+#[test]
+fn review_an_invariant_broken_on_an_earlier_attempt_stands() {
+    let mut dex = FakeDex::session();
+    move_active_liquidity(&mut dex, 1);
+    let source = FakeSource::new(dex);
+    let events = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
+    let mended = std::cell::Cell::new(false);
+    source.on_call(move |source, method| {
+        if method == "get_config" && !mended.replace(true) {
+            move_active_liquidity(&mut source.dex.borrow_mut(), -1);
+        }
+    });
+    let outcome = outcome(&source);
+    assert_eq!(
+        outcome.log.events,
+        events + 1,
+        "the second attempt read the mend"
+    );
+    assert!(outcome.differences.is_empty(), "{:?}", outcome.differences);
+    assert_eq!(outcome.broken_invariants.len(), 1, "{outcome:?}");
+    assert!(outcome.broken_invariants[0].starts_with("ActiveLiquidity"));
+    assert!(!outcome.passed());
+    assert_eq!(outcome.exit_code(), EXIT_FAILED);
+    let lines = outcome.lines();
+    assert!(lines.contains(&format!(
+        "broken invariant: {}",
+        outcome.broken_invariants[0]
+    )));
+    assert_eq!(lines.last().unwrap(), "result: FAILED");
+}

@@ -92,7 +92,8 @@ struct LogChecks {
 /// page certified no earlier than that read decides that the log did not change: a node
 /// that is behind, or a reply from the query cache, cannot confirm a log older than the live
 /// queries. The code and controllers are read again after that page. A difference found
-/// the same on every attempt stands as a failure when the DEX kept writing.
+/// the same on every attempt stands as a failure when the DEX kept writing, and an invariant
+/// that any attempt found broken stands whatever later attempts find.
 pub async fn verify<S: Source>(
     source: &S,
     options: &VerifyOptions,
@@ -102,13 +103,16 @@ pub async fn verify<S: Source>(
     let mut failed = Vec::new();
     // The differences every attempt so far found, the same each time.
     let mut every_attempt: Option<Vec<Difference>> = None;
+    // The invariants any attempt so far found broken.
+    let mut broken = Vec::new();
     for _ in 0..ATTEMPTS {
         // A later attempt's log holds the earlier one, so its failures stand if it stops.
         let rebuilt = replay::rebuild(log.events.iter().cloned())
             .map_err(|error| stand(&failed, error.into()))?;
-        let checks = log_checks(source, &log, &rebuilt, options, pins)
+        let checks = log_checks(source, &log, &rebuilt, &broken, options, pins)
             .map_err(|error| stand(&failed, error))?;
         failed.clone_from(&checks.failed);
+        broken.clone_from(&checks.broken_invariants);
         let asked = Asked {
             owners: &owners(&rebuilt, &log.events),
             position_owners: &position_owners(&rebuilt, &log.events),
@@ -164,11 +168,15 @@ fn difference_line(difference: &Difference) -> String {
 }
 
 /// The checks of the log alone: the re-run of every event, the invariants of the rebuilt
-/// state, and the install against `--expect-init`.
+/// state, and the install against `--expect-init`. An invariant an earlier attempt found
+/// broken (`broken_before`) stands too: a later state that keeps it proves nothing about the
+/// state that broke it. A divergence stands by itself, since a later log holds every earlier
+/// event.
 fn log_checks<S: Source>(
     source: &S,
     log: &log::CheckedLog,
     rebuilt: &MemStore,
+    broken_before: &[String],
     options: &VerifyOptions,
     pins: &Pins,
 ) -> Result<LogChecks, CommandError> {
@@ -179,7 +187,12 @@ fn log_checks<S: Source>(
         checked: report.checked,
         divergences: report.divergences.iter().map(divergence).collect(),
     };
-    let broken_invariants = broken_invariants(rebuilt);
+    let mut broken_invariants = broken_invariants(rebuilt);
+    for before in broken_before {
+        if !broken_invariants.contains(before) {
+            broken_invariants.push(before.clone());
+        }
+    }
     let init = options
         .expect_init
         .as_ref()
