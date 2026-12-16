@@ -321,9 +321,11 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
         c.trap_after_next_ledger_call();
         let call = c.submit_deposit(dave, token, 3_000);
         assert!(c.raw_outcome(call).is_err());
-        // A Stuck withdrawal of another token stays open across the upgrade.
+        // A Stuck withdrawal of another token stays Stuck across the upgrade; it holds no room,
+        // so it is not counted open.
         c.deposit_ok(c.fake_other, alice(), 100_000);
         let stuck = c.lost_withdrawal(alice(), c.fake_other, 1_000);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
         let before = c.custody();
         assert_eq!(before.waiting.len(), 1);
 
@@ -335,9 +337,8 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
         let after = c.custody();
         assert!(after.timer_at.is_some());
         assert_eq!(after.waiting, before.waiting);
-        let mut expected = vec![(token.ledger, 3), (c.fake_other.ledger, 1)];
-        expected.sort();
-        assert_eq!(open_counts(c), expected);
+        assert_eq!(open_counts(c), vec![(token.ledger, 3)]);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
 
         // Every transfer started before the upgrade settles once.
         c.advance(TIMEOUT_SECONDS);
@@ -350,7 +351,7 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
         assert_eq!(c.balance(bob(), token), 2_000);
         assert_eq!(c.balance(dave, token), 3_000);
         assert_eq!(c.status_of(stuck), Open::Stuck);
-        assert_eq!(open_counts(c), vec![(c.fake_other.ledger, 1)]);
+        assert_eq!(open_counts(c), vec![]);
     });
 }
 
