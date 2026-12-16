@@ -7,6 +7,7 @@ mod exploits;
 mod findings;
 mod fix_admission;
 mod fix_build;
+mod fix_check;
 mod fix_money;
 mod governance;
 mod install;
