@@ -51,6 +51,7 @@ fn verify_reads_mainnet_by_default() {
             json: false,
             max_events: DEFAULT_MAX_EVENTS,
             expect_module_hash: None,
+            expect_controllers: None,
             expect_tip: None,
             task: Task::Verify(VerifyOptions::default()),
         }
@@ -393,7 +394,7 @@ fn help_and_version_print_to_stdout_and_pass() {
         .contains("Usage: swapic_dex_check [OPTIONS] <COMMAND>"));
     assert!(output
         .stdout
-        .contains("Exit status: 0 when every check passes"));
+        .contains("Exit status:\n  0  every check passed and everything was checked;"));
     assert_eq!(output.stderr, "");
 
     let output = run_now(run(["swapic_dex_check", "--version"]));
@@ -428,7 +429,7 @@ fn a_usage_error_prints_to_stderr_with_exit_code_2() {
     let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
     assert_eq!(
         json,
-        serde_json::json!({ "error": "--dex <CANISTER_ID> is required" })
+        serde_json::json!({ "error": "--dex <CANISTER_ID> is required", "passed": false })
     );
 }
 
@@ -492,6 +493,7 @@ fn task_settings(task: Task, json: bool) -> Settings {
         json,
         max_events: DEFAULT_MAX_EVENTS,
         expect_module_hash: None,
+        expect_controllers: None,
         expect_tip: None,
         task,
     }
@@ -517,8 +519,17 @@ fn unchecked_code_line() -> String {
     )
 }
 
+/// The line of `--expect-controllers` not given, for a DEX that has governance as its
+/// controller.
+fn unchecked_controllers_line() -> String {
+    format!(
+        "controllers: [{}]; not checked against expected controllers (--expect-controllers)",
+        testkit::governance()
+    )
+}
+
 #[test]
-fn every_command_reads_the_module_hash_once_and_names_it() {
+fn every_command_reads_the_code_before_and_after_the_log_and_names_it() {
     let dir = TempDir::new("cli_code");
     for task in every_task(&dir) {
         let name = task.name();
@@ -527,16 +538,22 @@ fn every_command_reads_the_module_hash_once_and_names_it() {
         assert_eq!(output.code, 0, "{name}: {}", output.stdout);
         let lines: Vec<&str> = output.stdout.lines().collect();
         assert_eq!(lines[1], unchecked_code_line(), "{name}");
-        assert!(lines[2].starts_with("history: not pinned to an earlier run; "));
-        let reads = source
-            .calls
-            .borrow()
-            .iter()
-            .filter(|call| **call == "read_state")
-            .count();
+        assert_eq!(lines[2], unchecked_controllers_line(), "{name}");
+        assert!(lines[3].starts_with("history: not pinned to an earlier run; "));
+        let reads = source.count("read_state");
         // Ledgers reads each ledger's state tree too.
-        assert_eq!(reads, if name == "ledgers" { 3 } else { 1 }, "{name}");
-        assert_eq!(source.calls.borrow()[0], "read_state", "{name}");
+        assert_eq!(reads, if name == "ledgers" { 4 } else { 2 }, "{name}");
+        let calls = source.calls.borrow();
+        assert_eq!(calls[0], "read_state", "{name}");
+        // The second read of the code comes after the last page.
+        let last_page = calls.iter().rposition(|call| *call == "get_event_bytes");
+        let second = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| **call == "read_state")
+            .nth(1)
+            .map(|(index, _)| index);
+        assert!(second > last_page, "{name}: {calls:?}");
     }
 }
 
@@ -592,7 +609,7 @@ fn a_pinned_tip_reaches_every_command() {
         let output = run_now(execute(&source, settings));
         assert_eq!(output.code, 0, "{name}: {}", output.stdout);
         assert_eq!(
-            output.stdout.lines().nth(2),
+            output.stdout.lines().nth(3),
             Some(
                 format!(
                     "history: the first {} events chain to {}, as in the earlier run: the log only grew since",
@@ -700,9 +717,10 @@ fn a_failed_check_exits_with_1() {
 
 #[test]
 fn a_command_error_prints_its_reason() {
+    let verify = || task_settings(Task::Verify(VerifyOptions::default()), false);
     let source = FakeSource::session();
     source.grow.set(3);
-    let output = run_now(execute(&source, task_settings(Task::Solvency, false)));
+    let output = run_now(execute(&source, verify()));
     assert_eq!(
         output,
         Output {
@@ -718,7 +736,10 @@ fn a_command_error_prints_its_reason() {
     // As JSON, an error after connecting names the root key and the module hash too.
     let source = FakeSource::session();
     source.grow.set(3);
-    let output = run_now(execute(&source, task_settings(Task::Solvency, true)));
+    let output = run_now(execute(
+        &source,
+        task_settings(Task::Verify(VerifyOptions::default()), true),
+    ));
     assert_eq!(output.code, 2);
     let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
     assert_eq!(
@@ -733,6 +754,7 @@ fn a_command_error_prints_its_reason() {
         .as_str()
         .unwrap()
         .starts_with("the DEX wrote new events"));
+    assert_eq!(json["passed"], false);
 
     let source = FakeSource::session();
     *source.certified.borrow_mut() = Some(Vec::new());
@@ -779,19 +801,35 @@ fn a_failed_check_without_a_result_prints_its_reason_and_the_root_key() {
             stderr: String::new(),
         }
     );
+}
 
-    let source = FakeSource::session();
-    let mut settings = task_settings(Task::Verify(VerifyOptions::default()), false);
-    settings.task = Task::Verify(VerifyOptions {
-        max_events: 3,
-        ..VerifyOptions::default()
-    });
-    let output = run_now(execute(&source, settings));
-    assert_eq!(output.code, 1);
-    let events = source.dex.borrow().blocks.len();
-    assert!(output.stdout.starts_with(&format!(
-        "FAILED: the event log fails its check: the DEX states a log of {events} events, more than --max-events 3, so the tool stopped reading\n"
-    )));
+#[test]
+fn fix_long_log_and_unreadable_sns_w_are_not_failures() {
+    // A log longer than --max-events stops every command with exit 2: a limit of this run.
+    let dir = TempDir::new("cli_long_log");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let source = FakeSource::session();
+        let mut settings = task_settings(task, false);
+        settings.max_events = 3;
+        if let Task::Verify(options) = &mut settings.task {
+            options.max_events = 3;
+        }
+        let output = run_now(execute(&source, settings));
+        let events = source.dex.borrow().blocks.len();
+        assert_eq!(
+            output,
+            Output {
+                code: 2,
+                stdout: String::new(),
+                stderr: format!(
+                    "error: the DEX states a log of {events} events, more than --max-events 3, so the tool stopped reading; run it again with a larger --max-events\nanswers are checked as certified by the IC (mainnet root key, built in)\n{}\n",
+                    unchecked_code_line()
+                ),
+            },
+            "{name}"
+        );
+    }
     let mut settings = task_settings(
         Task::Ledgers {
             reviewed: PathBuf::from("unused.json"),
@@ -800,10 +838,63 @@ fn a_failed_check_without_a_result_prints_its_reason_and_the_root_key() {
         true,
     );
     settings.max_events = 3;
-    let output = run_now(execute(&source, settings));
-    assert_eq!(output.code, 1);
+    let output = run_now(execute(&FakeSource::session(), settings));
+    assert_eq!(output.code, 2);
     let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
-    assert_eq!(json["command"], "ledgers");
+    assert_eq!(json["passed"], false);
+    assert!(json["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("the DEX states a log of "));
+
+    // New code on a ledger while SNS-W does not answer: not checked, exit 2.
+    let ledgers = || {
+        task_settings(
+            Task::Ledgers {
+                reviewed: dir.path.join("none.json"),
+                ack: None,
+            },
+            false,
+        )
+    };
+    let source = FakeSource::session();
+    let upgraded = crate::source::CanisterInfo {
+        module_hash: Some(hash(0x77)),
+        controllers: vec![testkit::user(0xC1)],
+    };
+    source
+        .canisters
+        .borrow_mut()
+        .insert(ledger(1), Some(upgraded));
+    *source.snses.borrow_mut() = Err(crate::source::SourceError::Call {
+        canister: crate::agent::SNS_W,
+        method: "list_deployed_snses".to_owned(),
+        message: "no such canister".to_owned(),
+    });
+    let output = run_now(execute(&source, ledgers()));
+    assert_eq!(output.code, 2, "{}", output.stdout);
+    assert!(output.stdout.contains(&format!(
+        "TOK1 ({}): NOT CHECKED: the code changed to {} and SNS-W did not answer",
+        ledger(1),
+        hash(0x77)
+    )));
+    assert!(output
+        .stdout
+        .ends_with("\nresult: NOT COMPLETE, 1 ledger not checked\n"));
+
+    // A ledger that fails its check still fails the run next to one not checked.
+    source.canisters.borrow_mut().insert(
+        ledger(2),
+        Some(crate::source::CanisterInfo {
+            module_hash: Some(hash(2)),
+            controllers: vec![testkit::user(0x99)],
+        }),
+    );
+    let output = run_now(execute(&source, ledgers()));
+    assert_eq!(output.code, 1, "{}", output.stdout);
+    assert!(output.stdout.ends_with(
+        "\nresult: FAILED, 1 ledgers changed and not explained, 1 ledger not checked\n"
+    ));
 }
 
 #[test]
@@ -957,4 +1048,109 @@ fn ledgers_stops_on_a_refused_ack() {
             unchecked_code_line()
         )
     );
+}
+
+#[test]
+fn a_failed_pin_stands_when_a_later_read_stops_the_run() {
+    let dir = TempDir::new("cli_pin_then_error");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let source = FakeSource::session();
+        source.failing.set(Some("get_event_bytes"));
+        let mut settings = task_settings(task, true);
+        settings.expect_module_hash = Some(hash(0x55));
+        let output = run_now(execute(&source, settings));
+        assert_eq!(output.code, 1, "{name}: {}", output.stdout);
+        let json: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(json["passed"], false, "{name}");
+        assert_eq!(
+            json["failure"],
+            format!(
+                "module hash: expected {}, the certified state tree has {}: FAILED; then the command stopped: the call get_event_bytes to {} failed: the fake network refused",
+                hash(0x55),
+                testkit::dex_hash(),
+                testkit::dex_id()
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_ledgers_run_stands_when_the_review_cannot_be_saved() {
+    let dir = TempDir::new("cli_failed_unsaved_review");
+    let path = dir.path.join("ledgers.json");
+    std::os::unix::fs::symlink(dir.path.join("missing").join("ledgers.json"), &path).unwrap();
+    let source = FakeSource::session();
+    let ack = Ack {
+        ledger: ledger(1),
+        hash: hash(1),
+        controllers: vec![testkit::user(0xC1)],
+    };
+    let mut settings = task_settings(
+        Task::Ledgers {
+            reviewed: path.clone(),
+            ack: Some(ack),
+        },
+        false,
+    );
+    settings.expect_module_hash = Some(hash(0x55));
+    let output = run_now(execute(&source, settings));
+    assert_eq!(output.code, 1, "{}", output.stderr);
+    assert!(
+        output.stdout.starts_with(&format!(
+            "FAILED: module hash: expected {}, the certified state tree has {}: FAILED; then: cannot write {}: ",
+            hash(0x55),
+            testkit::dex_hash(),
+            path.display()
+        )),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn the_expected_controllers_are_read_for_every_command_and_pinned() {
+    let a = testkit::user(1);
+    let b = testkit::governance();
+    let list = format!("{a},{b}");
+    for command in ["verify", "solvency", "ledgers"] {
+        let after = settings(&[command, "--dex", &dex(), "--expect-controllers", &list]).unwrap();
+        assert_eq!(after.expect_controllers, Some(vec![a, b]), "{command}");
+        let before = settings(&["--expect-controllers", &list, command, "--dex", &dex()]).unwrap();
+        assert_eq!(before, after);
+    }
+    let none = settings(&["verify", "--dex", &dex(), "--expect-controllers", "none"]).unwrap();
+    assert_eq!(none.expect_controllers, Some(Vec::new()));
+    let error = settings(&["verify", "--dex", &dex(), "--expect-controllers", "nope"]).unwrap_err();
+    assert_eq!(
+        error,
+        UsageError::Principal {
+            flag: "--expect-controllers",
+            text: "nope".to_owned()
+        }
+    );
+
+    // The DEX's controllers as pinned pass; any other set fails every command.
+    let dir = TempDir::new("cli_controllers");
+    for task in every_task(&dir) {
+        let name = task.name();
+        let mut settings = task_settings(task.clone(), false);
+        settings.expect_controllers = Some(vec![testkit::governance()]);
+        let output = run_now(execute(&FakeSource::session(), settings));
+        assert_eq!(output.code, 0, "{name}: {}", output.stdout);
+        assert!(output.stdout.contains(&format!(
+            "\ncontrollers: [{}], as expected\n",
+            testkit::governance()
+        )));
+        let mut settings = task_settings(task, false);
+        settings.expect_controllers = Some(vec![a]);
+        let output = run_now(execute(&FakeSource::session(), settings));
+        assert_eq!(output.code, 1, "{name}: {}", output.stdout);
+        assert!(output.stdout.contains(&format!(
+            "\ncontrollers: expected [{a}], the certified state tree has [{}]: FAILED\n",
+            testkit::governance()
+        )));
+    }
 }
