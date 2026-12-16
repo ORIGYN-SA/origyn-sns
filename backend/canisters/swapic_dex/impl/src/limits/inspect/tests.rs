@@ -57,23 +57,36 @@ fn every_method_of_the_interface_has_its_ingress_rule() {
     assert_eq!(listed, ruled);
     for (name, query) in &interface {
         let (_, ingress) = rule(name).unwrap();
-        let open = *query || name == "icrc21_canister_call_consent_message";
+        assert_eq!(ingress == Ingress::Query, *query, "{name}");
+        let open = name == "icrc21_canister_call_consent_message";
         assert_eq!(ingress == Ingress::Anyone, open, "{name}");
     }
 }
 
+/// Ingress asks for the update route, which the DEX pays for: every query refuses it, the
+/// hidden ones too, whoever sends it.
 #[test]
-fn queries_called_as_updates_stay_open_to_everyone() {
+fn queries_called_as_updates_are_refused() {
     let queries = interface()
         .into_iter()
         .filter(|(_, query)| *query)
         .map(|(name, _)| name);
     let hidden = HIDDEN_QUERIES.map(str::to_string);
     for query in queries.chain(hidden) {
-        for caller in [Principal::anonymous(), user(1), GOVERNANCE] {
-            assert_eq!(refused(&query, caller, 0), None, "{query}");
+        for caller in [Principal::anonymous(), user(1), GOVERNANCE, GUARDIANS[0]] {
+            let (method, _) = rule(&query).unwrap();
+            assert_eq!(
+                refused(&query, caller, 0),
+                Some(IngressRefusal::QueryOnly { method }),
+                "{query}"
+            );
         }
     }
+    assert_eq!(
+        reason("quote_many", user(1), 0),
+        "quote_many is a query: call it by a query call, which the DEX takes from anyone; the \
+         DEX refuses it as an update"
+    );
 }
 
 #[test]
@@ -285,13 +298,24 @@ fn the_debug_methods_do_not_exist_in_release_builds() {
 }
 
 /// In inttest builds the debug methods take ingress from SNS governance only, and
-/// `debug_replace_config_bytes` from any signed caller, without reading the config.
+/// `debug_replace_config_bytes` from any signed caller, without reading the config. The two
+/// that are queries take no ingress.
 #[cfg(feature = "inttest")]
 #[test]
 fn the_debug_methods_take_ingress_only_from_their_caller_in_inttest_builds() {
     for (method, ingress) in DEBUG_METHODS {
         if method == "debug_replace_config_bytes" {
             assert_eq!(ingress, Ingress::Signed);
+            continue;
+        }
+        if ["debug_custody", "debug_state_dump"].contains(&method) {
+            for caller in [GOVERNANCE, Principal::anonymous(), user(1), GUARDIANS[0]] {
+                assert_eq!(
+                    refused(method, caller, 0),
+                    Some(IngressRefusal::QueryOnly { method }),
+                    "{method}"
+                );
+            }
             continue;
         }
         assert_eq!(refused(method, GOVERNANCE, 0), None, "{method}");

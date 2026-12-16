@@ -2,6 +2,10 @@
 //! messages, never for calls from other canisters, so every rule here is also checked inside
 //! the method; this only refuses a message early, before the DEX pays to execute it.
 //!
+//! Ingress always asks for the update route, which the DEX pays for. So the queries refuse
+//! ingress: a person calls a query by the query route, which costs the DEX nothing. A
+//! canister may still call a query.
+//!
 //! A refused message traps here with a short reason that names the rule, so the caller learns
 //! why. Nothing here writes state or awaits.
 
@@ -23,8 +27,7 @@ const MAX_NAME_SHOWN: usize = 64;
 /// Who may send ingress to a method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ingress {
-    /// Every caller, the anonymous principal included: the queries, which also run as
-    /// updates, and the consent message.
+    /// Every caller, the anonymous principal included: the consent message.
     Anyone,
     /// Every caller but the anonymous principal.
     Signed,
@@ -36,6 +39,8 @@ pub enum Ingress {
     /// message. PocketIC lets a test send ingress as any principal, and the tests use that
     /// to stand in for the SNS.
     SnsGovernance,
+    /// No ingress: a query, which a person calls by the query route.
+    Query,
 }
 
 /// Every method of the candid interface with its ingress rule.
@@ -56,37 +61,38 @@ pub const METHODS: [(&str, Ingress); 31] = [
     ("validate_safety_actions", Ingress::SnsGovernance),
     ("validate_settings_actions", Ingress::SnsGovernance),
     ("validate_treasury_actions", Ingress::SnsGovernance),
-    ("get_balances", Ingress::Anyone),
-    ("get_config", Ingress::Anyone),
-    ("get_event_bytes", Ingress::Anyone),
-    ("get_events", Ingress::Anyone),
-    ("get_pool", Ingress::Anyone),
-    ("get_pools", Ingress::Anyone),
-    ("get_position", Ingress::Anyone),
-    ("get_positions", Ingress::Anyone),
-    ("get_ticks", Ingress::Anyone),
-    ("get_tokens", Ingress::Anyone),
-    ("get_transfer", Ingress::Anyone),
-    ("get_transfers", Ingress::Anyone),
-    ("icrc10_supported_standards", Ingress::Anyone),
-    ("quote", Ingress::Anyone),
-    ("quote_many", Ingress::Anyone),
+    ("get_balances", Ingress::Query),
+    ("get_config", Ingress::Query),
+    ("get_event_bytes", Ingress::Query),
+    ("get_events", Ingress::Query),
+    ("get_pool", Ingress::Query),
+    ("get_pools", Ingress::Query),
+    ("get_position", Ingress::Query),
+    ("get_positions", Ingress::Query),
+    ("get_ticks", Ingress::Query),
+    ("get_tokens", Ingress::Query),
+    ("get_transfer", Ingress::Query),
+    ("get_transfers", Ingress::Query),
+    ("icrc10_supported_standards", Ingress::Query),
+    ("quote", Ingress::Query),
+    ("quote_many", Ingress::Query),
 ];
 
 /// The queries the candid interface does not list.
 pub const HIDDEN_QUERIES: [&str; 2] = ["http_request", "__get_candid_interface_tmp_hack"];
 
 /// The methods only integration test builds have, with their rules: the rule of each one's
-/// guard. `debug_replace_config_bytes` must run while the stored config does not decode, so
-/// this reads no config for it; its guard takes only a controller.
+/// guard, and no ingress for a query. `debug_replace_config_bytes` must run while the stored
+/// config does not decode, so this reads no config for it; its guard takes only a
+/// controller.
 #[cfg(feature = "inttest")]
 const DEBUG_METHODS: [(&str, Ingress); 8] = [
     ("debug_approve_token", Ingress::SnsGovernance),
-    ("debug_custody", Ingress::SnsGovernance),
+    ("debug_custody", Ingress::Query),
     ("debug_replace_config_bytes", Ingress::Signed),
     ("debug_set_paused", Ingress::SnsGovernance),
     ("debug_set_token_paused", Ingress::SnsGovernance),
-    ("debug_state_dump", Ingress::SnsGovernance),
+    ("debug_state_dump", Ingress::Query),
     ("lose_next_ledger_reply", Ingress::SnsGovernance),
     ("trap_after_next_ledger_call", Ingress::SnsGovernance),
 ];
@@ -97,7 +103,7 @@ const DEBUG_METHODS: [(&str, Ingress); 0] = [];
 /// The method's name as the table spells it, and its rule; `None` for a method the DEX does
 /// not have.
 pub fn rule(method: &str) -> Option<(&'static str, Ingress)> {
-    let hidden = HIDDEN_QUERIES.map(|name| (name, Ingress::Anyone));
+    let hidden = HIDDEN_QUERIES.map(|name| (name, Ingress::Query));
     METHODS
         .iter()
         .chain(&hidden)
@@ -124,6 +130,9 @@ pub enum IngressRefusal {
         method: &'static str,
     },
     NotGuardian,
+    QueryOnly {
+        method: &'static str,
+    },
 }
 
 impl fmt::Display for IngressRefusal {
@@ -141,6 +150,11 @@ impl fmt::Display for IngressRefusal {
             ),
             Self::Anonymous { method } => write!(f, "anonymous callers cannot call {method}"),
             Self::NotGuardian => write!(f, "guardian_pause: the caller is not a guardian key"),
+            Self::QueryOnly { method } => write!(
+                f,
+                "{method} is a query: call it by a query call, which the DEX takes from anyone; \
+                 the DEX refuses it as an update"
+            ),
         }
     }
 }
@@ -177,6 +191,7 @@ pub fn refusal(
         Ingress::SnsGovernance => check_sns_governance(caller, &config())
             .err()
             .map(|_| IngressRefusal::GovernanceOnly { method }),
+        Ingress::Query => Some(IngressRefusal::QueryOnly { method }),
     }
 }
 
