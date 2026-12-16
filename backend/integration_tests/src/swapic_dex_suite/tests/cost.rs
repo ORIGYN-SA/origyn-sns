@@ -1,7 +1,9 @@
 //! What the DEX's calls cost it, in instructions, measured on PocketIC from the cycles each
 //! call is charged (`CustodyEnv::instructions_of`): a one-hop and a four-hop swap, the worst
 //! swap the step budget allows, add and remove, deposit and withdraw, an event append, and
-//! quote_many at its cap. The step limits' defaults come from these numbers: the worst
+//! quote_many at its cap. A quote costs the DEX only when another canister calls it, since
+//! queries take no ingress, so the quotes are measured from a canister
+//! (`DexEnv::canister_call`). The step limits' defaults come from these numbers: the worst
 //! four-hop swap, paid from a wallet so the engine runs twice, stays under 2 B instructions,
 //! and at the limits' ceilings, computed from the cost of a step, under 4 B.
 //! Each number is written here, and a change that makes one more than 10% worse fails.
@@ -17,6 +19,7 @@ use swapic_dex_api_canister::{
 use crate::swapic_dex_suite::setup::custody::{
     alice, default_limits, user, with_custody, CustodyEnv, Token, FAKE_FEE,
 };
+use crate::swapic_dex_suite::setup::gate::caller_canister;
 use crate::swapic_dex_suite::setup::trading::{
     amounts, exact_input, from_dex, from_wallet, open_args, price_one, quote_of, remove_args,
     swap_args, to_dex, to_wallet, Pool, FEE_LOWEST, FEE_MEDIUM,
@@ -32,7 +35,9 @@ const SWAP_STEP_CEILING: u32 = 10_000;
 const QUOTE_STEP_CEILING: u32 = 16_000;
 
 /// Checks `measured` against the number this file records for `name`: at most 10% above it.
-/// The numbers were measured on 2026-12-10 with the default limits.
+/// The numbers were measured on 2026-12-16 with the default limits, but deposit and withdraw,
+/// which kept their numbers of 2026-12-10: they measured a little higher, 1,434,896 and
+/// 1,587,326, and a recorded number only ever goes down.
 fn recorded(name: &str, measured: u128, recorded: u128) {
     println!("cost: {name}: {measured} instructions (recorded {recorded})");
     assert!(
@@ -86,8 +91,8 @@ fn the_calls_cost_what_they_were_measured_at() {
             assert!(reply.is_ok(), "{reply:?}");
             cost
         };
-        recorded("one-hop swap", swap_cost(1), 3_587_833);
-        recorded("four-hop swap", swap_cost(4), 4_801_327);
+        recorded("one-hop swap", swap_cost(1), 1_367_294);
+        recorded("four-hop swap", swap_cost(4), 1_964_073);
         // The same four hops from a wallet to a wallet: two engine passes and two ledger calls.
         let path: Vec<(Token, u32)> = tokens[1..].iter().map(|t| (*t, FEE_MEDIUM)).collect();
         c.ready_to_deposit(tokens[0], payer, 1_000_000);
@@ -95,7 +100,7 @@ fn the_calls_cost_what_they_were_measured_at() {
         let args = swap_args(route, from_wallet(payer), to_wallet(payer));
         let (reply, cost) = c.instructions_of::<_, swap::Response>(payer.owner, "swap", &args, 2);
         assert!(reply.is_ok(), "{reply:?}");
-        recorded("four-hop swap, wallet to wallet", cost, 6_053_488);
+        recorded("four-hop swap, wallet to wallet", cost, 3_193_325);
 
         // Add and remove, from and to a DEX balance.
         let pool = Pool::new(tokens[1], tokens[2], FEE_MEDIUM);
@@ -110,7 +115,7 @@ fn the_calls_cost_what_they_were_measured_at() {
         let (opened, cost) =
             c.instructions_of::<_, open_position::Response>(payer.owner, "open_position", &args, 0);
         let id = opened.expect("the open failed").position_id;
-        recorded("open a position", cost, 3_884_051);
+        recorded("open a position", cost, 3_871_244);
         let args = remove_args(id, None, to_dex(payer));
         let (removed, cost) = c.instructions_of::<_, remove_liquidity::Response>(
             payer.owner,
@@ -119,7 +124,7 @@ fn the_calls_cost_what_they_were_measured_at() {
             0,
         );
         assert!(removed.is_ok(), "{removed:?}");
-        recorded("remove a position", cost, 2_548_481);
+        recorded("remove a position", cost, 2_471_578);
 
         // An event append: a pool's creation less the same call refused once the pool exists.
         let pool = Pool::new(tokens[0], tokens[2], FEE_MEDIUM);
@@ -134,11 +139,11 @@ fn the_calls_cost_what_they_were_measured_at() {
         let (refused, checks) =
             c.instructions_of::<_, create_pool::Response>(creator, "create_pool", &args, 0);
         assert!(refused.is_err(), "{refused:?}");
-        recorded("create_pool", commit, 1_051_638);
+        recorded("create_pool", commit, 1_044_848);
         recorded(
             "event append (create_pool less its refusal)",
             commit - checks,
-            157_509,
+            149_664,
         );
     });
 }
@@ -183,13 +188,14 @@ fn the_worst_swap_and_quote_many_at_the_step_limits_cost_what_they_were_measured
         path.extend(rest[1..].iter().map(|token| (*token, FEE_MEDIUM)));
         let payer = alice();
 
-        // One engine pass a step: replicated quotes up the ladder.
+        // One engine pass a step: quotes up the ladder, which another canister calls.
+        let caller = caller_canister(&c.dex);
         let one_hop = [(ladder_pool.token0, FEE_LOWEST)];
         let quote_args = |amount| quote_of(&exact_input(start, &one_hop, amount, 0));
         let quoted = |amount| {
             let args = quote_args(amount);
-            let (reply, cost) =
-                c.instructions_of::<_, quote::Response>(payer.owner, "quote", &args, 0);
+            let (reply, cost): (quote::Response, u128) =
+                c.dex.canister_call(&caller, "quote", &args);
             (reply.expect("the quote failed").hops[0].steps, cost)
         };
         let (steps_small, cost_small) = quoted(200_000);
@@ -198,16 +204,16 @@ fn the_worst_swap_and_quote_many_at_the_step_limits_cost_what_they_were_measured
         println!(
             "cost: quotes of {steps_small} and {steps_large} steps: {cost_small}, {cost_large}"
         );
-        recorded("a quote step up the ladder", quote_step, 93_442);
+        recorded("a quote step up the ladder", quote_step, 34_319);
 
         // quote_many at its cap: every route runs up the ladder past its own budget, so the
         // routes spend all of the shared one.
         let past_budget = quote_args(1 << 40);
         let routes = vec![past_budget; limits.max_quote_routes as usize];
-        let (replies, quote_many_cost) =
-            c.instructions_of::<_, quote_many::Response>(payer.owner, "quote_many", &routes, 0);
+        let (replies, quote_many_cost): (quote_many::Response, u128) =
+            c.dex.canister_call(&caller, "quote_many", &routes);
         assert!(replies.iter().all(Result::is_err), "{replies:?}");
-        recorded("quote_many at its cap", quote_many_cost, 925_646_948);
+        recorded("quote_many at its cap", quote_many_cost, 173_805_672);
         assert!(
             quote_many_cost <= BUDGET,
             "quote_many at its cap costs {quote_many_cost}"
@@ -234,7 +240,7 @@ fn the_worst_swap_and_quote_many_at_the_step_limits_cost_what_they_were_measured
         recorded(
             "the worst four-hop swap, wallet to wallet",
             worst_cost,
-            1_611_847_642,
+            654_205_747,
         );
         assert!(worst_cost <= BUDGET, "the worst swap costs {worst_cost}");
         let event = c.dex.event_bytes(ok.event_id, 1).blocks.remove(0).len();

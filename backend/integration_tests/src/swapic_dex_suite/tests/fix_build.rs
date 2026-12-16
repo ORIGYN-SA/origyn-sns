@@ -14,17 +14,20 @@ use crate::swapic_dex_suite::setup::trading::EXECUTION_CYCLES;
 use crate::swapic_dex_suite::setup::{guardian, with_installed_dex, DexEnv};
 
 /// quote_many at its cap, as tests/cost.rs records it: the costliest call of the cost tests
-/// that any caller can make without funds.
-const QUOTE_MANY_AT_ITS_CAP: u128 = 925_646_948;
+/// that any caller can make without funds, which only another canister can make the DEX pay
+/// for.
+const QUOTE_MANY_AT_ITS_CAP: u128 = 173_805_672;
 
 /// The longest `http_request` argument, `limits::MAX_HTTP_REQUEST_BYTES` in the DEX.
 const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
 
 /// The test hooks of an inttest build.
-const DEBUG_METHODS: [&str; 8] = [
+const DEBUG_METHODS: [&str; 10] = [
     "debug_approve_token",
     "debug_custody",
+    "debug_fill_ticks",
     "debug_replace_config_bytes",
+    "debug_set_door_budget",
     "debug_set_paused",
     "debug_set_token_paused",
     "debug_state_dump",
@@ -287,6 +290,7 @@ fn fix_http_request_cost_stays_below_quote_many() {
                 404,
             ),
         ];
+        let mut dearer = Vec::new();
         for (shape, arg, status) in shapes {
             let (reply, cost) = http_request_cost(env, &caller, &arg);
             println!(
@@ -298,8 +302,11 @@ fn fix_http_request_cost_stays_below_quote_many() {
             let reply = reply.unwrap_or_else(|error| panic!("{shape}: {error}"));
             let response: HttpResponse = decode_one(&reply).unwrap();
             assert_eq!(response.status_code, status, "{shape}");
-            assert!(cost < QUOTE_MANY_AT_ITS_CAP, "{shape} costs {cost}");
+            if cost >= QUOTE_MANY_AT_ITS_CAP {
+                dearer.push(format!("{shape} costs {cost}"));
+            }
         }
+        assert!(dearer.is_empty(), "{dearer:?}");
         let over = unused_func_entry(MAX_HTTP_REQUEST_BYTES + 1);
         let (reply, cost) = http_request_cost(env, &caller, &over);
         println!("cost: http_request refused for its length: {cost} instructions");
