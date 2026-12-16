@@ -391,6 +391,26 @@ fn a_dex_balance_without_the_input_refuses_the_swap() {
     );
 }
 
+/// An exact output from a DEX balance is refused for that balance when it holds less than
+/// the maximum input, before the route is walked, even when the route would take less.
+#[test]
+fn fix_review_an_exact_output_needs_its_maximum_in_the_dex_balance() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 999);
+    let args = exact_output(&[1, 2], 10, 1_000, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::InsufficientDexBalance {
+            token: ledger(1),
+            balance: nat(999),
+            required: nat(1_000),
+        }
+    );
+    let args = exact_output(&[1, 2], 10, 999, dex_balance(), to_dex());
+    assert!(swap_now(&market, &args).is_ok());
+    assert_books();
+}
+
 #[test]
 fn a_refused_deposit_ends_the_swap_with_nothing_saved() {
     let market = market();
@@ -1160,7 +1180,6 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
     for token in market.tokens {
         fund(&market.env, alice(), token, 10 * DEPTH);
     }
-    let max = 10 * DEPTH;
     let cases: [(&[u8], bool, u128); 10] = [
         (&[1, 2], true, 3),
         (&[2, 1], true, 50_000),
@@ -1174,6 +1193,9 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
         (&[2, 3], true, 2 * DEPTH),
     ];
     for (ledgers, exact_in, amount_given) in cases {
+        // An exact output's maximum is all alice holds of the input: her DEX balance must
+        // hold it before the math runs.
+        let max = balance(alice(), market.tokens[usize::from(ledgers[0]) - 1]);
         let args = match exact_in {
             true => exact_input(ledgers, amount_given, 0, dex_balance(), to_dex()),
             false => exact_output(ledgers, amount_given, max, dex_balance(), to_dex()),
@@ -1231,6 +1253,7 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
     run(crate::flows::open_position(&market.custody, &above)).unwrap();
     market.env.set_caller(alice().owner);
     let gap = key(1, 3);
+    let max = balance(alice(), market.tokens[0]).min(balance(alice(), market.tokens[2]));
     for amount_given in [1, 2, 3, 10, 1_000, 1_000_000] {
         for exact_in in [true, false] {
             let args = match exact_in {

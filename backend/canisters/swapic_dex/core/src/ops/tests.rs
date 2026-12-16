@@ -933,3 +933,52 @@ fn a_wallet_open_credits_exactly_its_deposits() {
         assert_eq!(refused.unwrap_err(), mismatch);
     }
 }
+
+/// An exact output from a DEX balance checks that balance against the most the route may
+/// take before any math runs, as an exact input checks its input first. So a caller without
+/// the tokens cannot make the DEX walk the route: an output the pool cannot give is refused
+/// for the balance, and so is one the balance covers only below its maximum. A balance that
+/// holds the maximum swaps and pays only what the route took.
+#[test]
+fn fix_review_an_exact_output_checks_the_dex_balance_before_the_math() {
+    let mut store = deposit_store(10, false, &[]);
+    let mut ov = Overlay::new(&store);
+    ov.add_balance(&account(1), TokenId(0), 1_000).unwrap();
+    let changes = ov.into_changes();
+    apply(&mut store, &changes).unwrap();
+    let request = RouteRequest::ExactOutput {
+        token_out: ledger(2),
+        path: vec![PathKey {
+            intermediary_token: ledger(1),
+            fee: 3_000,
+        }],
+    };
+    let route = route::validate(&request, &store).unwrap();
+    let args = |amount, limit| SwapArgs {
+        from: account(1),
+        source: Source::DexBalance,
+        to: Destination::DexBalance(account(1)),
+        amount,
+        limit,
+        deadline: None,
+        deposit: None,
+    };
+    let short = |required| SwapFailure::InsufficientDexBalance {
+        token: TokenId(0),
+        balance: 1_000,
+        required,
+    };
+    for (amount, limit) in [(500, 1_001), (u128::from(u64::MAX), 1_000_000_000_000)] {
+        let mut ov = Overlay::new(&store);
+        let refused = swap(&mut ov, &route, &args(amount, limit), deposit_commit());
+        assert_eq!(refused.unwrap_err(), short(limit));
+        assert_eq!(ov.into_changes(), Changes::default(), "nothing written");
+    }
+    let mut ov = Overlay::new(&store);
+    let swapped = swap(&mut ov, &route, &args(500, 1_000), deposit_commit()).unwrap();
+    assert!(swapped.amount_in > 500 && swapped.amount_in < 1_000);
+    assert_eq!(
+        ov.balance(&account(1), TokenId(0)),
+        1_000 - swapped.amount_in
+    );
+}
