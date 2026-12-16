@@ -29,7 +29,8 @@ use crate::swapic_dex_suite::invariants;
 use crate::swapic_dex_suite::setup::custody::{
     alice, bob, carol, sub, user, wire, with_custody, CustodyEnv, Token, FAKE_FEE, TIMEOUT_SECONDS,
 };
-use crate::swapic_dex_suite::setup::fake_ledger::{Method, ReceivedArg};
+use crate::swapic_dex_suite::setup::fake_ledger::{FakeLedger, Method, ReceivedArg};
+use crate::swapic_dex_suite::setup::gate::{caller_canister, door_refusal, would_fail};
 use crate::swapic_dex_suite::setup::trading::{
     add_from, amounts, collect_args, delivered, exact_input, exact_output, from_dex, from_wallet,
     fund, holdings, lands, nat, open_args, path, price_one, provider, quote_of, raw, remove_args,
@@ -40,12 +41,35 @@ use crate::swapic_dex_suite::setup::trading::{
 /// The most a call may cost, in instructions.
 const BUDGET: u128 = 2_000_000_000;
 
+/// Sends `args` from `payer` by ingress: the door refuses it with `failure`, the DEX pays
+/// nothing, and nothing moves.
+#[track_caller]
+fn door_refuses(c: &CustodyEnv, payer: Account, args: &swap::Args, failure: &SwapFailure) {
+    let refusal = c.moves_nothing(|| {
+        let (answer, cycles) =
+            c.dex
+                .ingress_cost(payer.owner, "swap", candid::encode_one(args).unwrap());
+        assert_eq!(cycles, 0);
+        door_refusal(answer)
+    });
+    assert_eq!(refusal.reason, would_fail(failure));
+}
+
+/// The swap method's reply to `args` from `caller`, a canister, which never meets the door.
+/// Nothing moves.
+fn from_canister(c: &CustodyEnv, caller: &FakeLedger, args: &swap::Args) -> swap::Response {
+    c.moves_nothing(|| c.dex.canister_call(caller, "swap", args).0)
+}
+
 /// A swap of `route` from `payer`'s DEX balance and from its wallet, its quote and its
-/// quote_many are all refused with `failure`, and nothing moves.
+/// quote_many are all refused with `failure`, and nothing moves: by ingress the door refuses
+/// the swap for nothing, and from a canister the swap method refuses it.
 fn refused_everywhere(c: &CustodyEnv, payer: Account, route: &SwapRoute, failure: &SwapFailure) {
+    let caller = caller_canister(&c.dex);
     for from in [from_dex(payer), from_wallet(payer)] {
         let args = swap_args(route.clone(), from, to_dex(payer));
-        let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
+        door_refuses(c, payer, &args, failure);
+        let reply = from_canister(c, &caller, &args);
         assert_eq!(
             reply,
             Err(SwapError::Rejected(failure.clone())),
@@ -353,15 +377,18 @@ fn finding_c9_swap_to_edge_then_swap_again() {
             if above {
                 swap(up).expect("the swap up failed");
             } else {
+                // The door runs the swap and refuses it, for nothing.
                 let args = swap_args(up, from_dex(payer), to_dex(payer));
-                let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
-                assert!(
-                    matches!(
-                        reply,
-                        Err(SwapError::Rejected(SwapFailure::NotEnoughLiquidity { .. }))
-                    ),
-                    "{reply:?}"
-                );
+                let refusal = c.moves_nothing(|| {
+                    let (answer, cycles) =
+                        c.dex
+                            .ingress_cost(payer.owner, "swap", candid::encode_one(&args).unwrap());
+                    assert_eq!(cycles, 0);
+                    door_refusal(answer)
+                });
+                let would = "swap: the swap would fail, so the DEX refused it before it ran: \
+                             NotEnoughLiquidity {";
+                assert!(refusal.reason.starts_with(would), "{}", refusal.reason);
             }
             let down = exact_input(pool.token0, &[(pool.token1, fee)], 20_000, 0);
             swap(down).expect("the swap back down failed");
@@ -548,7 +575,9 @@ fn finding_16_many_users_query_cost_flat() {
                 .expect("the open failed");
         }
         let route = exact_input(pool.token0, &[(pool.token1, FEE_MEDIUM)], 10_000, 0);
-        // Each query as a replicated call, so the DEX pays for it.
+        // Each query as a call from another canister, which the DEX pays for: queries take no
+        // ingress.
+        let caller = caller_canister(&c.dex);
         let costs = || -> [u128; 4] {
             let balances = GetBalancesArgs {
                 owner: owner.owner,
@@ -560,26 +589,17 @@ fn finding_16_many_users_query_cost_flat() {
                 start_after: None,
                 limit: None,
             };
-            let caller = owner.owner;
-            let (listed, balances) = c.instructions_of::<_, get_balances::Response>(
-                caller,
-                "get_balances",
-                &balances,
-                0,
-            );
+            let (listed, balances): (get_balances::Response, u128) =
+                c.dex.canister_call(&caller, "get_balances", &balances);
             assert_eq!(listed.len(), 2);
-            let (listed, positions) = c.instructions_of::<_, get_positions::Response>(
-                caller,
-                "get_positions",
-                &positions,
-                0,
-            );
+            let (listed, positions): (get_positions::Response, u128) =
+                c.dex.canister_call(&caller, "get_positions", &positions);
             assert_eq!(listed.len(), 2);
-            let (found, pool_cost) =
-                c.instructions_of::<_, get_pool::Response>(caller, "get_pool", &pool.key, 0);
+            let (found, pool_cost): (get_pool::Response, u128) =
+                c.dex.canister_call(&caller, "get_pool", &pool.key);
             assert!(found.is_some());
-            let (quoted, quote_cost) =
-                c.instructions_of::<_, quote::Response>(caller, "quote", &quote_of(&route), 0);
+            let (quoted, quote_cost): (quote::Response, u128) =
+                c.dex.canister_call(&caller, "quote", &quote_of(&route));
             assert!(quoted.is_ok());
             [balances, positions, pool_cost, quote_cost]
         };
@@ -664,9 +684,13 @@ fn finding_17_tick_ladder_fails_before_pull() {
         let limit = c.dex.config().limits.max_swap_steps;
         let budget = SwapFailure::TooManySteps { limit };
         let route = exact_input(pool.token1, &[(pool.token0, FEE_LOWEST)], 100_000_000, 0);
-        // Refused in the dry run: no deposit is asked, nothing moves.
+        // Refused by the door, which runs the swap to its step limit within its own budget:
+        // no deposit is asked, nothing moves, and the DEX pays nothing.
         let args = swap_args(route.clone(), from_wallet(payer), to_wallet(payer));
-        let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
+        door_refuses(c, payer, &args, &budget);
+        // From a canister, refused in the dry run, before any deposit.
+        let caller = caller_canister(&c.dex);
+        let reply = from_canister(c, &caller, &args);
         assert_eq!(reply, Err(SwapError::Rejected(budget.clone())));
         assert_eq!(c.quote(&quote_of(&route)), Err(budget));
         assert_eq!(c.wallet(pool.token1, payer), wallet);
@@ -682,8 +706,11 @@ fn finding_d3_replicated_quote_cost_bounded() {
         ladder_of(c, &pool, limits.max_quote_steps as i32 / 4 + 100);
         let route = exact_input(pool.token1, &[(pool.token0, FEE_LOWEST)], 100_000_000, 0);
         let routes = vec![quote_of(&route); limits.max_quote_routes as usize];
-        let (replies, cost) =
-            c.instructions_of::<_, quote_many::Response>(alice().owner, "quote_many", &routes, 0);
+        // A call from another canister: quote_many takes no ingress, and by query the DEX
+        // pays nothing.
+        let caller = caller_canister(&c.dex);
+        let (replies, cost): (quote_many::Response, u128) =
+            c.dex.canister_call(&caller, "quote_many", &routes);
         // The first routes spend the shared budget, each a whole swap's steps; the others
         // find too few left.
         let whole = (limits.max_quote_steps / limits.max_swap_steps) as usize;
@@ -1094,13 +1121,14 @@ fn hardening_42_a_swap_costs_linearly_in_the_ticks_it_crosses() {
         c.ladder(&pool, &ranges, 1_000, 1_000);
         let payer = alice();
         c.deposit_ok(pool.token1, payer, 10_000_000_000);
-        // Up the ladder by `ticks` positions' token0, measured, then back down.
+        // Up the ladder by `ticks` positions' token0, measured, then back down. The maximum is
+        // what the DEX balance holds, as the door requires; the swaps take far less.
         let measure = |ticks: u128| -> (u128, u128) {
             let route = exact_output(
                 pool.token0,
                 &[(pool.token1, FEE_LOWEST)],
                 ticks * 1_000 - 500,
-                1 << 100,
+                c.balance(payer, pool.token1),
             );
             let args = swap_args(route, from_dex(payer), to_dex(payer));
             let (reply, cost) =
@@ -1192,12 +1220,12 @@ fn hardening_66_the_minimum_of_a_wallet_delivery_counts_what_lands_after_the_fee
         let lands = made(c) - token_out.fee;
         let route = exact_input(token_in, &hop, 1_000_000, lands + 1);
         let args = swap_args(route, from_dex(payer), to_wallet(payer));
-        let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
         let refusal = SwapFailure::TooLittleReceived {
             amount_out: nat(lands),
             amount_out_minimum: nat(lands + 1),
         };
-        assert_eq!(reply, Err(SwapError::Rejected(refusal)));
+        // The door runs the swap's slippage check and refuses it, for nothing.
+        door_refuses(c, payer, &args, &refusal);
         let wallet = c.wallet(token_out, payer);
         let route = exact_input(token_in, &hop, 1_000_000, lands);
         let ok = c
@@ -1272,9 +1300,13 @@ fn hardening_67_quotes_refuse_every_route_a_swap_refuses() {
                 SwapFailure::AmountZero,
             ),
         ];
+        // By ingress the door refuses each swap for nothing; from a canister the swap method
+        // refuses it, and the replicated quote answers as the query does.
+        let caller = caller_canister(&c.dex);
         for (route, failure) in cases {
             let args = swap_args(route.clone(), from_dex(payer), to_dex(payer));
-            let swapped = c.moves_nothing(|| c.swap(payer.owner, &args));
+            door_refuses(c, payer, &args, &failure);
+            let swapped = from_canister(c, &caller, &args);
             assert_eq!(
                 swapped,
                 Err(SwapError::Rejected(failure.clone())),
@@ -1286,7 +1318,8 @@ fn hardening_67_quotes_refuse_every_route_a_swap_refuses() {
                 c.quote_many(std::slice::from_ref(&quote)),
                 vec![Err(failure.clone())]
             );
-            let replicated: quote::Response = c.update(payer.owner, "quote", &quote);
+            let (replicated, _): (quote::Response, u128) =
+                c.dex.canister_call(&caller, "quote", &quote);
             assert_eq!(replicated, Err(failure));
         }
     });

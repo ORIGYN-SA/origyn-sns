@@ -16,6 +16,8 @@ use swapic_dex_api_canister::{
 use utils::icrcs::icrc10::icrc10_supported_standards::SupportedStandard;
 
 use crate::swapic_dex_suite::setup::custody::{alice, bob, sub, wire, with_custody, CustodyEnv};
+use crate::swapic_dex_suite::setup::gate::{caller_canister, query_only};
+use crate::swapic_dex_suite::setup::safety::inspect_refusal;
 use crate::swapic_dex_suite::setup::trading::{
     exact_input, exact_output, from_dex, from_wallet, raw, swap_args, to_wallet, FEE_LOW,
     FEE_MEDIUM,
@@ -280,8 +282,9 @@ fn finding_c5_consent_matches_execution() {
     });
 }
 
-/// ICRC-10 lists ICRC-10 and ICRC-21, to a query and to an update from the anonymous
-/// principal alike.
+/// ICRC-10 lists ICRC-10 and ICRC-21, to a query from the anonymous principal and to a call
+/// from another canister alike. Sent by ingress, which asks for the update route, the query is
+/// refused, and the DEX pays nothing.
 #[test]
 fn hardening_58_icrc10_lists_icrc10_and_icrc21() {
     with_installed_dex(|env| {
@@ -299,9 +302,14 @@ fn hardening_58_icrc10_lists_icrc10_and_icrc21() {
         ];
         let method = "icrc10_supported_standards";
         let none = encode_args(()).unwrap();
+        let (answer, cycles) = env.ingress_cost(Principal::anonymous(), method, none.clone());
+        assert_eq!(inspect_refusal(answer), query_only(method));
+        assert_eq!(cycles, 0);
+        let caller = caller_canister(env);
         for answer in [
-            env.query_bytes(Principal::anonymous(), method, none.clone()),
-            env.ingress(Principal::anonymous(), method, none),
+            env.query_bytes(Principal::anonymous(), method, none.clone())
+                .map_err(|reject| format!("{reject:?}")),
+            env.canister_call_cost(&caller, method, none).0,
         ] {
             let standards: Vec<SupportedStandard> =
                 decode_one(&answer.expect("the standards were refused")).unwrap();
