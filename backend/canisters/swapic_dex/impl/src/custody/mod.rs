@@ -52,6 +52,12 @@ pub use withdrawals::{
     add_withdrawal, check_withdraw, withdrawal_view, CheckedWithdraw, NewWithdrawal, SaveError,
 };
 
+/// The largest amount a call may name for a deposit, a swap or a liquidity add: `i128::MAX`,
+/// as Uniswap's signed amounts. So an amount plus a ledger fee of up to 2^127 always fits 128
+/// bits, and a ledger that refuses such a deposit for its allowance has no reason to name an
+/// allowance beyond 128 bits.
+pub const MAX_AMOUNT: u128 = i128::MAX.unsigned_abs();
+
 /// How long after a call's bounded wait surely ended the DEX treats its answer as lost: 60
 /// seconds, in nanoseconds.
 pub const AFTER_TIMEOUT_NANOS: u64 = 60_000_000_000;

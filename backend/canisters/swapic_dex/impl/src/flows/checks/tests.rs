@@ -669,9 +669,36 @@ fn every_liquidity_amount_names_its_argument() {
             amount_error(argument, AmountProblem::TooLarge)
         );
     }
-    let mut args = base;
-    args.amounts = amounts(u128::MAX, u128::MAX);
-    assert!(checked_open(&args).is_ok(), "u128::MAX is still an amount");
+    // Liquidity amounts stop at i128::MAX, as swap amounts do.
+    let mut args = base.clone();
+    args.amounts = amounts(MAX_SWAP_AMOUNT, MAX_SWAP_AMOUNT);
+    assert!(checked_open(&args).is_ok(), "i128::MAX is still an amount");
+    let cases: [(AmountsChange, AmountArgument); 4] = [
+        (
+            |a| a.amount0_desired = too_large(),
+            AmountArgument::Amount0Desired,
+        ),
+        (
+            |a| a.amount1_desired = too_large(),
+            AmountArgument::Amount1Desired,
+        ),
+        (
+            |a| a.amount0_min = too_large(),
+            AmountArgument::Amount0Min,
+        ),
+        (
+            |a| a.amount1_min = too_large(),
+            AmountArgument::Amount1Min,
+        ),
+    ];
+    for (change, argument) in cases {
+        let mut args = base.clone();
+        change(&mut args.amounts);
+        assert_eq!(
+            refusal_of(checked_open(&args)),
+            amount_error(argument, AmountProblem::TooLarge)
+        );
+    }
 }
 
 fn checked_add(args: &AddLiquidityArgs) -> Result<CheckedLiquidity, Refusal<LiquidityFailure>> {

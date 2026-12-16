@@ -198,6 +198,13 @@ fn the_deposit_checks_refuse_before_anything_is_sent() {
             },
             rejected(CommonError::AmountTooLarge),
         ),
+        // Deposit amounts stop at i128::MAX, as swap amounts do.
+        (nothing, args(u128::MAX), rejected(CommonError::AmountTooLarge)),
+        (
+            nothing,
+            args(MAX_AMOUNT + 1),
+            rejected(CommonError::AmountTooLarge),
+        ),
         (nothing, args(0), rejected(CommonError::AmountZero)),
         (
             nothing,
@@ -297,6 +304,59 @@ fn a_refused_deposit_leaves_no_trace() {
     assert_eq!(with_waiting(|waiting| waiting.next_attempt()), 1);
 }
 
+/// Dustin's u256 ledger, as ckETH and the ckERC20 ledgers run: `icrc2_approve` takes any
+/// 256-bit allowance, and a deposit is refused for its allowance before its balance. Approved
+/// for 2^128 and asked for `u128::MAX`, it used to answer InsufficientAllowance with the whole
+/// allowance, which the DEX booked as an unknown answer: a record that went Stuck a day later
+/// and held room in its token. Now `u128::MAX` is refused before any call, and a refusal
+/// naming an allowance beyond 128 bits is a refusal: nothing is saved, and the caller gets
+/// the ledger's exact error at once.
+#[test]
+fn fix_review_u256_allowance_refusals_save_nothing() {
+    let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let allowance = Nat::from(u128::MAX) + Nat::from(1u8);
+    let u256_ledger = |amount: u128| {
+        let needed = Nat::from(amount) + Nat::from(10u8);
+        if allowance < needed {
+            refusal(TransferFromError::InsufficientAllowance {
+                allowance: allowance.clone(),
+            })
+        } else {
+            refusal(TransferFromError::InsufficientFunds {
+                balance: Nat::from(0u8),
+            })
+        }
+    };
+    let before = (dump(), log_len());
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), u128::MAX))),
+        Err(DepositError::Rejected(CommonError::AmountTooLarge))
+    );
+    assert!(icrc.calls().is_empty(), "refused before any call");
+    icrc.reply_transfer_from(u256_ledger(MAX_AMOUNT));
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), MAX_AMOUNT))),
+        Err(DepositError::DepositFailed(
+            TransferFromError::InsufficientFunds {
+                balance: Nat::from(0u8)
+            }
+        ))
+    );
+    // A ledger that still names an allowance beyond 128 bits refuses for sure.
+    let error = TransferFromError::InsufficientAllowance {
+        allowance: allowance.clone(),
+    };
+    icrc.reply_transfer_from(refusal(error.clone()));
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), 300))),
+        Err(DepositError::DepositFailed(error))
+    );
+    assert_eq!((dump(), log_len()), before, "nothing saved");
+    assert!(records().is_empty());
+    assert!(waiting().is_empty());
+    assert_eq!(used_room(token), 0);
+}
+
 #[test]
 fn a_thousand_refused_deposits_grow_nothing() {
     let (custody, _, icrc, token) = on_ledger(LedgerKind::Dfinity);
@@ -337,7 +397,6 @@ fn a_call_that_executed_nothing_saves_nothing() {
     for (kind, outcome) in [
         (LedgerKind::Dfinity, not_run()),
         (LedgerKind::Other, not_run()),
-        (LedgerKind::Dfinity, callee_failed()),
     ] {
         fresh(move || {
             let (custody, _, icrc, _) = on_ledger(kind);
@@ -357,9 +416,11 @@ fn a_call_that_executed_nothing_saves_nothing() {
     }
 }
 
+/// A CanisterError or CanisterReject from a DFINITY ledger is a lost answer too: the ledger
+/// may have written the block before it trapped.
 #[test]
 fn a_lost_answer_saves_one_journal_record_for_the_timer() {
-    for outcome in [lost(), garbled()] {
+    for outcome in [lost(), garbled(), callee_failed()] {
         fresh(move || {
             let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
             icrc.reply_transfer_from(outcome);

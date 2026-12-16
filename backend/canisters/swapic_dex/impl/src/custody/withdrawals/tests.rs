@@ -378,6 +378,23 @@ fn a_lost_answer_is_a_pending_withdrawal_and_the_balance_stays_paid() {
     assert_eq!(balance(alice(), token), 490);
 }
 
+/// Dustin's finding: a DFINITY ledger writes the block, then awaits the archiving of old
+/// blocks before it replies, so a trap after that await rejects a transfer that happened. A
+/// CanisterError used to read as "nothing ran" and gave `amount + fee` back, so the payer
+/// could withdraw again out of other users' funds. Now it is a lost answer: the balance stays
+/// paid and the record waits for the settle timer's identical resend.
+#[test]
+fn fix_review_a_trapped_dfinity_ledger_leaves_the_withdrawal_pending() {
+    let (custody, _, icrc, token) = funded();
+    icrc.reply_transfer(callee_failed());
+    let reply = run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    let record = only_record();
+    assert_eq!(record.state, TransferState::Unknown { since: START });
+    assert!(record.any_unknown);
+    assert_eq!(balance(alice(), token), 490, "nothing credited back");
+}
+
 #[test]
 fn finding_10_badfee_rereads_fee_and_the_withdraw_reply_names_both_fees() {
     let (custody, _, icrc, token) = funded();

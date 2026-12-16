@@ -50,7 +50,9 @@ use super::books::Closing;
 use super::heap::{self, Counted, Held, HoldGuard, LandedGuard, Reservation};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::SaveError;
-use super::{icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening};
+use super::{
+    icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening, MAX_AMOUNT,
+};
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
 use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
@@ -402,7 +404,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .ledger
                 .icrc2_transfer_from(token.ledger, arg, timeout)
                 .await;
-            let answered = answer(outcome, token.ledger_kind);
+            let answered = answer(outcome);
             let reply = answered.reply();
             let now = self.env.now();
             match on_reply(&probe, token.ledger_kind, &reply, now) {
@@ -883,7 +885,8 @@ pub struct CheckedDeposit {
 }
 
 /// The checks of a `deposit` argument that read no balance, in order: the deposits switch,
-/// the token, the amount and the subaccount. The method and its approval text both run them.
+/// the token, the amount (1 to `MAX_AMOUNT`) and the subaccount. The method and its approval
+/// text both run them.
 pub fn check_deposit(
     store: &impl Store,
     caller: Principal,
@@ -895,7 +898,9 @@ pub fn check_deposit(
         )));
     }
     let (token, info) = usable_token(store, &args.token)?;
-    let amount = u128_from_nat(&args.amount).ok_or(CommonError::AmountTooLarge)?;
+    let amount = u128_from_nat(&args.amount)
+        .filter(|amount| *amount <= MAX_AMOUNT)
+        .ok_or(CommonError::AmountTooLarge)?;
     let amount = NonZeroU128::new(amount).ok_or(CommonError::AmountZero)?;
     let from = Account::from_wire(caller, args.subaccount.as_deref())
         .map_err(|_| CommonError::InvalidSubaccount)?;

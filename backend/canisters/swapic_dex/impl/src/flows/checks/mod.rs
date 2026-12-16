@@ -26,13 +26,14 @@ use swapic_dex_core::types::{
     Account, Config, PauseSwitch, PoolId, PoolState, PositionId, PositionState, TokenId,
 };
 
+use crate::custody::MAX_AMOUNT;
 use crate::wire::{
     account_from_wire, account_to_wire, internal_error, liquidity_failure, nat_from_u128,
     pause_switch_to_wire, pool_key_failure, route_error, u128_from_nat,
 };
 
 /// The largest swap amount, as the API states: `i128::MAX`, as Uniswap's signed amounts.
-pub const MAX_SWAP_AMOUNT: u128 = i128::MAX.unsigned_abs();
+pub const MAX_SWAP_AMOUNT: u128 = MAX_AMOUNT;
 
 /// An amount argument, by its name in the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,13 +532,15 @@ fn swap_amounts(route: &api::SwapRoute) -> Result<(u128, u128), AmountError> {
     }
 }
 
+/// The amounts of an add, each at most `MAX_AMOUNT` as swap amounts are: the desired amounts
+/// are what a wallet source deposits.
 fn liquidity_amounts(amounts: &api::LiquidityAmounts) -> Result<LiquidityAmounts, AmountError> {
     use AmountArgument::{Amount0Desired, Amount0Min, Amount1Desired, Amount1Min};
     Ok(LiquidityAmounts {
-        amount0_desired: amount(Amount0Desired, &amounts.amount0_desired, u128::MAX)?,
-        amount1_desired: amount(Amount1Desired, &amounts.amount1_desired, u128::MAX)?,
-        amount0_min: amount(Amount0Min, &amounts.amount0_min, u128::MAX)?,
-        amount1_min: amount(Amount1Min, &amounts.amount1_min, u128::MAX)?,
+        amount0_desired: amount(Amount0Desired, &amounts.amount0_desired, MAX_AMOUNT)?,
+        amount1_desired: amount(Amount1Desired, &amounts.amount1_desired, MAX_AMOUNT)?,
+        amount0_min: amount(Amount0Min, &amounts.amount0_min, MAX_AMOUNT)?,
+        amount1_min: amount(Amount1Min, &amounts.amount1_min, MAX_AMOUNT)?,
     })
 }
 

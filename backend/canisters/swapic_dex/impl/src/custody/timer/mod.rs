@@ -214,7 +214,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     .ledger
                     .icrc2_transfer_from(token.ledger, arg, hold.timeout())
                     .await;
-                let reply = answer(outcome, token.ledger_kind).reply();
+                let reply = answer(outcome).reply();
                 match self.settle(&record, &reply, hold).await {
                     Closing::Executed { refund, .. } => refund,
                     _ => None,
