@@ -982,3 +982,127 @@ fn fix_review_an_exact_output_checks_the_dex_balance_before_the_math() {
         1_000 - swapped.amount_in
     );
 }
+
+/// `pool_store` with both tokens' fee set to `fee` and a swap each way, so the position of
+/// `account(0)` has fees to collect. Returns the store and that position.
+fn owner_store(fee: u128) -> (MemStore, PositionId) {
+    let (mut store, pool) = pool_store();
+    let mut ov = Overlay::new(&store);
+    for token in [TokenId(0), TokenId(1)] {
+        let row = ov.token(token).unwrap();
+        ov.set_token(token, TokenInfo { fee, ..row });
+    }
+    let mut config = ov.config();
+    config.limits.max_swap_steps = 1_000;
+    ov.set_config(config);
+    engine_swap(&mut ov, pool, true, SwapAmount::ExactIn(5_000_000));
+    engine_swap(&mut ov, pool, false, SwapAmount::ExactIn(5_000_000));
+    let changes = ov.into_changes();
+    apply(&mut store, &changes).unwrap();
+    let position = PositionId(0);
+    assert_eq!(store.position(position).unwrap().owner, account(0));
+    (store, position)
+}
+
+/// What alice's deliveries to bob's wallet left: each is a credit to alice, or a withdrawal
+/// to bob that is alice's record, so a ledger refusal gives `amount + fee` back to alice.
+/// Bob's DEX balance gets nothing either way.
+fn assert_owner_keeps<S: Store>(ov: &Overlay<'_, S>, deliveries: &[Delivery], credited: bool) {
+    let (alice, bob) = (account(0), account(2));
+    assert_eq!(deliveries.len(), 2, "{deliveries:?}");
+    for delivery in deliveries {
+        match *delivery {
+            Delivery::DexBalance { account, .. } => {
+                assert!(credited, "{delivery:?}");
+                assert_eq!(account, alice);
+            }
+            Delivery::Wallet {
+                transfer,
+                to,
+                token,
+                amount,
+                fee,
+            } => {
+                assert!(!credited, "{delivery:?}");
+                assert_eq!(to, bob);
+                let record = ov.transfer(transfer).unwrap();
+                let refused = record.closing_credit(false).unwrap().unwrap();
+                let back = crate::journal::Credit {
+                    owner: Owner::Account(alice),
+                    token,
+                    amount: amount + fee,
+                };
+                assert_eq!(refused, back);
+            }
+        }
+    }
+    for token in [TokenId(0), TokenId(1)] {
+        assert_eq!(ov.balance(&bob, token), 0);
+    }
+}
+
+/// Alice removes her position and collects its fees to bob's wallet. Totals at or below a
+/// token's fee are credited to alice, the owner, never to bob; totals above it go out as
+/// withdrawals owned by alice, so a refusal gives them back to her, not to bob.
+#[test]
+fn fix_review_a_position_paid_to_another_wallet_stays_its_owners() {
+    let (alice, bob) = (account(0), account(2));
+    for (fee, credited) in [(u128::from(u64::MAX), true), (10, false)] {
+        let (store, position) = owner_store(fee);
+        let mut ov = Overlay::new(&store);
+        let collect = CollectFeesArgs {
+            caller: alice.owner,
+            position,
+            to: Destination::Wallet(bob),
+        };
+        let collected = collect_fees(&mut ov, &collect, deposit_commit()).unwrap();
+        assert_owner_keeps(&ov, &collected.deliveries, credited);
+        let remove = RemoveLiquidityArgs {
+            caller: alice.owner,
+            position,
+            liquidity: None,
+            amount0_min: 0,
+            amount1_min: 0,
+            to: Destination::Wallet(bob),
+            deadline: None,
+        };
+        let removed = remove_liquidity(&mut ov, &remove, deposit_commit()).unwrap();
+        assert_owner_keeps(&ov, &removed.deliveries, credited);
+    }
+}
+
+/// Alice swaps from her DEX balance to bob's wallet: the output's withdrawal is alice's
+/// record, so a ledger refusal gives `amount + fee` back to alice, not to bob.
+#[test]
+fn fix_review_a_swap_paid_to_another_wallet_is_refunded_to_the_payer() {
+    let (store, _) = owner_store(10);
+    let (route, args) = wallet_swap(&store);
+    let (alice, bob) = (account(1), account(2));
+    let mut ov = Overlay::new(&store);
+    ov.add_balance(&alice, TokenId(0), 1_000).unwrap();
+    let args = SwapArgs {
+        source: Source::DexBalance,
+        to: Destination::Wallet(bob),
+        deposit: None,
+        ..args
+    };
+    let swapped = swap(&mut ov, &route, &args, deposit_commit()).unwrap();
+    let Delivery::Wallet {
+        transfer,
+        to,
+        token,
+        amount,
+        fee,
+    } = swapped.delivery
+    else {
+        panic!("{:?}", swapped.delivery);
+    };
+    assert_eq!(to, bob);
+    let record = ov.transfer(transfer).unwrap();
+    let back = crate::journal::Credit {
+        owner: Owner::Account(alice),
+        token,
+        amount: amount + fee,
+    };
+    assert_eq!(record.closing_credit(false).unwrap(), Some(back));
+}

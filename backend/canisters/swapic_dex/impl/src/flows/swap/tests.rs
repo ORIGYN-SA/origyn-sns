@@ -411,6 +411,31 @@ fn fix_review_an_exact_output_needs_its_maximum_in_the_dex_balance() {
     assert_books();
 }
 
+/// Alice swaps from her DEX balance to bob's wallet and the ledger refuses the transfer: the
+/// output comes back to alice's DEX balance, the payer's, never to bob's.
+#[test]
+fn fix_review_a_refused_output_goes_back_to_the_payer() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let refused = icrc_ledger_types::icrc1::transfer::TransferError::TemporarilyUnavailable;
+    market.icrc.reply_transfer(refusal(refused.clone()));
+    let to_bob = api::Destination::Wallet {
+        account: Some(account_to_wire(&bob())),
+    };
+    let args = exact_input(&[1, 2], 1_000, 0, dex_balance(), to_bob);
+    let ok = swap_now(&market, &args).unwrap();
+    let WireDelivery::Wallet(withdrawal) = &ok.delivery else {
+        panic!("not a withdrawal: {:?}", ok.delivery);
+    };
+    assert_eq!(withdrawal.to, account_to_wire(&bob()));
+    assert_eq!(withdrawal.status, WithdrawalStatus::Failed(refused));
+    let total = amount(&withdrawal.amount) + amount(&withdrawal.fee);
+    assert_eq!(balance(alice(), market.tokens[1]), total);
+    assert_eq!(balance(bob(), market.tokens[1]), 0);
+    assert!(records().is_empty());
+    assert_books();
+}
+
 #[test]
 fn a_refused_deposit_ends_the_swap_with_nothing_saved() {
     let market = market();

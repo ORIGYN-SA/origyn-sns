@@ -3,6 +3,7 @@ use std::time::Duration;
 use alloy_primitives::aliases::U160;
 use alloy_primitives::U256;
 use candid::{Nat, Principal};
+use icrc_ledger_types::icrc1::transfer::TransferError;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister as api;
 use swapic_dex_api_canister::{Credit, Withdrawal, WithdrawalStatus};
@@ -2258,5 +2259,113 @@ fn fix_landed_deposits_that_turn_into_refunds_keep_withdrawals_admitted() {
         );
     }
     assert_eq!(rooms(), (0, 0));
+    assert_books();
+}
+
+/// A fresh market of tokens 1 and 2, each with fee `fee`. Alice opens position 0 with
+/// `DEPTH` of both from her DEX balance, and carol swaps through it both ways, so it owes
+/// fees in both tokens.
+fn alice_position(fee: u128) -> Market {
+    let (custody, env, icrc) = setup();
+    let tokens = [1, 2, 3, 4, 5].map(|byte| {
+        approve_info(
+            &env,
+            TokenInfo {
+                fee,
+                ..token_info(ledger(byte))
+            },
+        )
+    });
+    create_pool(&custody, 1, 2);
+    for owner in [alice(), carol()] {
+        fund(&env, owner, tokens[0], DEPTH);
+        fund(&env, owner, tokens[1], DEPTH);
+    }
+    env.set_caller(alice().owner);
+    let open = open_args((1, 2), DEPTH, DEPTH, dex_balance());
+    run(open_position(&custody, &open)).unwrap();
+    let market = Market {
+        custody,
+        env,
+        icrc,
+        tokens,
+    };
+    swap_in(&market, carol(), 1, 100_000);
+    swap_in(&market, carol(), 2, 100_000);
+    market
+}
+
+/// Bob's wallet, as a destination alice names.
+fn to_bob() -> api::Destination {
+    api::Destination::Wallet {
+        account: Some(account_to_wire(&bob())),
+    }
+}
+
+/// Every delivery of `deliveries` is a credit to alice; bob's DEX balance did not move.
+fn all_credited_to_alice(market: &Market, deliveries: &[WireDelivery]) {
+    assert_eq!(deliveries.len(), 2, "{deliveries:?}");
+    for delivery in deliveries {
+        let WireDelivery::DexBalance(credit) = delivery else {
+            panic!("not a credit: {delivery:?}");
+        };
+        assert_eq!(credit.account, account_to_wire(&alice()));
+    }
+    assert_eq!(dex_balances(market, bob()), [0, 0]);
+}
+
+/// Alice collects and removes her position to bob's wallet. Its totals are at or below each
+/// token's fee, so nothing goes out: alice, the owner, is credited, never bob.
+#[test]
+fn fix_review_totals_at_or_below_the_fee_stay_with_the_owner() {
+    let market = alice_position(2 * DEPTH);
+    let collect = CollectFeesArgs {
+        position_id: 0,
+        to: to_bob(),
+    };
+    let ok = run(collect_fees(&market.custody, &collect)).unwrap();
+    all_credited_to_alice(&market, &ok.deliveries);
+    let ok = run(remove_liquidity(&market.custody, &remove_all(to_bob()))).unwrap();
+    all_credited_to_alice(&market, &ok.deliveries);
+    assert!(market.icrc.calls().is_empty());
+    assert_books();
+}
+
+/// Alice collects and removes her position to bob's wallet, and the ledger refuses every
+/// transfer: the tokens come back to alice's DEX balance, the owner's, never to bob's.
+#[test]
+fn fix_review_a_refused_delivery_goes_back_to_the_owner() {
+    let market = alice_position(10);
+    let refused = TransferError::TemporarilyUnavailable;
+    let before = dex_balances(&market, alice());
+    let collect = CollectFeesArgs {
+        position_id: 0,
+        to: to_bob(),
+    };
+    for _ in 0..2 {
+        market.icrc.reply_transfer(refusal(refused.clone()));
+    }
+    let ok = run(collect_fees(&market.custody, &collect)).unwrap();
+    let fees = [amount(&ok.fees0), amount(&ok.fees1)];
+    assert!(fees.iter().all(|fee| *fee > 10), "{fees:?}");
+    for delivery in &ok.deliveries {
+        let WireDelivery::Wallet(withdrawal) = delivery else {
+            panic!("not a withdrawal: {delivery:?}");
+        };
+        assert_eq!(withdrawal.to, account_to_wire(&bob()));
+        assert_eq!(withdrawal.status, WithdrawalStatus::Failed(refused.clone()));
+    }
+    let collected = dex_balances(&market, alice());
+    assert_eq!(collected, [before[0] + fees[0], before[1] + fees[1]]);
+    assert_eq!(dex_balances(&market, bob()), [0, 0]);
+    for _ in 0..2 {
+        market.icrc.reply_transfer(refusal(refused.clone()));
+    }
+    let ok = run(remove_liquidity(&market.custody, &remove_all(to_bob()))).unwrap();
+    let removed = [amount(&ok.amount0), amount(&ok.amount1)];
+    let after = dex_balances(&market, alice());
+    assert_eq!(after, [collected[0] + removed[0], collected[1] + removed[1]]);
+    assert_eq!(dex_balances(&market, bob()), [0, 0]);
+    assert!(records().is_empty());
     assert_books();
 }
