@@ -7,7 +7,8 @@
 //! Arithmetic that Solidity checks is checked here and returns an error. Arithmetic that Uniswap
 //! leaves unchecked because it cannot overflow is still checked here, so a wrong proof shows up as
 //! an error instead of a wrong number. Wrapping is used only where Uniswap wraps on purpose, and
-//! each place says so.
+//! each place says so. One exception, for speed: the products of the sqrt price at a tick, whose
+//! bound a test checks.
 
 use alloy_primitives::{ruint::Uint, U160};
 

@@ -32,7 +32,12 @@ fn divide(a: U256, b: U256, denominator: U256) -> Result<(U256, bool), MathError
         return Err(MathError::MulDivByZero);
     }
     let product: U512 = a.widening_mul(b);
-    // `div_rem` divides by `denominator`, which is not zero here.
+    // A product below 2^256 divides in 256 bits: the same quotient and remainder as the
+    // 512-bit division, for less work. `div_rem` divides by `denominator`, not zero here.
+    if let Ok(product) = U256::uint_try_from(product) {
+        let (quotient, remainder) = product.div_rem(denominator);
+        return Ok((quotient, remainder.is_zero()));
+    }
     let (quotient, remainder) = product.div_rem(U512::from(denominator));
     let quotient = U256::uint_try_from(quotient).map_err(|_| MathError::MulDivOverflow)?;
     Ok((quotient, remainder.is_zero()))

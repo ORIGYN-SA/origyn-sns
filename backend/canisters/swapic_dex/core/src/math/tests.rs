@@ -3,10 +3,13 @@
 use alloy_primitives::{ruint::UintTryFrom, U160, U256, U512};
 use proptest::prelude::*;
 
+use super::constants::Q128;
+use super::full_math::{mul_div, mul_div_rounding_up};
 use super::tick_math::{
     get_sqrt_price_at_tick, get_tick_at_sqrt_price, MAX_SQRT_PRICE, MAX_TICK, MIN_SQRT_PRICE,
-    MIN_TICK,
+    MIN_TICK, TICK_FACTORS,
 };
+use super::MathError;
 
 /// Cases for every math property test (debug and release).
 pub(crate) const CASES: u32 = 1_000;
@@ -188,5 +191,85 @@ proptest! {
         let tick = get_tick_at_sqrt_price(price).unwrap();
         prop_assert!(get_sqrt_price_at_tick(tick).unwrap() <= price);
         prop_assert!(tick == MAX_TICK || get_sqrt_price_at_tick(tick + 1).unwrap() > price);
+    }
+}
+
+/// `floor(a * b / d)` and whether nothing remained, always divided in 512 bits: `mul_div` as
+/// it was before its 256-bit fast path.
+fn mul_div_in_512_bits(a: U256, b: U256, d: U256) -> Result<(U256, bool), MathError> {
+    if d.is_zero() {
+        return Err(MathError::MulDivByZero);
+    }
+    let (quotient, remainder) = a.widening_mul(b).div_rem(U512::from(d));
+    let quotient = U256::uint_try_from(quotient).map_err(|_| MathError::MulDivOverflow)?;
+    Ok((quotient, remainder.is_zero()))
+}
+
+/// `get_sqrt_price_at_tick` with every product checked, as it was before it multiplied
+/// unchecked; `None` if a product overflowed, which the bound rules out.
+fn sqrt_price_at_tick_checked(tick: i32) -> Option<U160> {
+    let abs_tick = tick.unsigned_abs();
+    let mut price = Q128;
+    for (mask, factor) in TICK_FACTORS {
+        if abs_tick & mask != 0 {
+            price = price.checked_mul(factor)? >> 128;
+        }
+    }
+    if tick > 0 {
+        price = U256::MAX / price;
+    }
+    U160::uint_try_from((price + U256::from(u32::MAX)) >> 32).ok()
+}
+
+/// The bound that lets the sqrt price at a tick multiply unchecked: the price starts at 2^128,
+/// every factor is below 2^128, so a product is below 2^256 and the shifted price stays at
+/// most 2^128.
+#[test]
+fn speed_sqrt_price_products_stay_below_2_256() {
+    assert_eq!(Q128, U256::ONE << 128);
+    for (mask, factor) in TICK_FACTORS {
+        assert!(factor < U256::ONE << 128, "the factor of {mask:#x}");
+        assert!(
+            Q128.checked_mul(factor).is_some(),
+            "the factor of {mask:#x}"
+        );
+    }
+    // Every bit up to the highest tick set at once: the most products one price takes.
+    let all_bits = (1i32 << 19) - 1;
+    for tick in [MIN_TICK, MAX_TICK, all_bits, -all_bits, 0, 1, -1] {
+        assert_eq!(
+            get_sqrt_price_at_tick(tick).ok(),
+            sqrt_price_at_tick_checked(tick),
+            "tick {tick}"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// The fast paths give the results of the checked paths, bit for bit: `mul_div` and
+    /// `mul_div_rounding_up` divide a product below 2^256 in 256 bits, and the sqrt price at a
+    /// tick multiplies unchecked.
+    #[test]
+    fn speed_math_fast_paths_match_checked(
+        a in any_u256(),
+        b in any_u256(),
+        d in any_u256(),
+        tick in pool_tick(),
+    ) {
+        let wide = mul_div_in_512_bits(a, b, d);
+        prop_assert_eq!(mul_div(a, b, d), wide.map(|(quotient, _)| quotient));
+        let rounded_up = wide.and_then(|(quotient, exact)| {
+            if exact {
+                Ok(quotient)
+            } else {
+                quotient.checked_add(U256::ONE).ok_or(MathError::MulDivOverflow)
+            }
+        });
+        prop_assert_eq!(mul_div_rounding_up(a, b, d), rounded_up);
+        let checked = sqrt_price_at_tick_checked(tick);
+        prop_assert!(checked.is_some());
+        prop_assert_eq!(get_sqrt_price_at_tick(tick).ok(), checked);
     }
 }

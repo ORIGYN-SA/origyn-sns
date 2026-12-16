@@ -26,7 +26,7 @@ pub const MAX_SQRT_PRICE_MINUS_MIN_SQRT_PRICE_MINUS_ONE: U160 =
     uint!(1461446703485210103287273052203988822374428841602_U160);
 
 /// Bit masks of the absolute tick and the Q128 factor `1 / sqrt(1.0001)^mask` each one applies.
-const TICK_FACTORS: [(u32, U256); 20] = [
+pub(super) const TICK_FACTORS: [(u32, U256); 20] = [
     (0x1, uint!(0xfffcb933bd6fad37aa2d162d1a594001_U256)),
     (0x2, uint!(0xfff97272373d413259a46990580e213a_U256)),
     (0x4, uint!(0xfff2e50f5f656932ef12357cf3c7fdcc_U256)),
@@ -91,12 +91,15 @@ pub fn get_sqrt_price_at_tick(tick: i32) -> Result<U160, MathError> {
     if abs_tick > MAX_TICK.unsigned_abs() {
         return Err(MathError::InvalidTick(tick));
     }
-    // Starting from one in Q128, each set bit of |tick| multiplies by its factor. The product
-    // of two numbers below 2^129 and 2^128 always fits in 256 bits.
+    // Starting from one in Q128, each set bit of |tick| multiplies by its factor. The price is
+    // at most 2^128 (one, then a factor below 2^128 times a price at most 2^128, shifted down
+    // 128 bits) and every factor is below 2^128, so each product is below 2^256 and the
+    // multiplication never wraps: Uniswap multiplies unchecked here for the same reason.
+    // `tests.rs` checks the bound on every factor and the result against checked products.
     let mut price = Q128;
     for (mask, factor) in TICK_FACTORS {
         if abs_tick & mask != 0 {
-            price = shr(price.checked_mul(factor).ok_or(MathError::Overflow)?, 128);
+            price = shr(price.wrapping_mul(factor), 128);
         }
     }
     // The factors give 1 / sqrt(1.0001^|tick|); a positive tick needs the inverse.
