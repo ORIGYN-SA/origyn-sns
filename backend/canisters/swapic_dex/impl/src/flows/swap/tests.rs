@@ -2024,3 +2024,28 @@ fn fix_events_the_state_keeps_the_crossed_tick_rows_the_event_leaves_out() {
     assert!(diff.is_empty(), "{diff:?}");
     assert_books();
 }
+
+/// Review R1: a DEX balance swap to a wallet is admitted before its route is walked. Its route
+/// refuses it with `TooLittleReceived`; at the in-flight cap it is refused with
+/// `TooManyInFlight` instead, so the route was never built. Nothing is stored, reserved or
+/// sent.
+#[test]
+fn fix_review_a_dex_balance_swap_is_admitted_before_its_route_is_built() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let args = exact_input(&[1, 2, 3], 1_000, 1_000_000, dex_balance(), to_wallet());
+    let refused = refused_moving_nothing(&market, &args);
+    assert!(
+        matches!(refused, SwapFailure::TooLittleReceived { .. }),
+        "{refused:?}"
+    );
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_in_flight_per_caller = 0;
+    });
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::TooManyInFlight
+    );
+    assert_eq!(used_room(market.tokens[2]), 0);
+    assert_eq!(balance(alice(), market.tokens[0]), 1_000);
+}

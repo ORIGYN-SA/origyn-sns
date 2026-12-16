@@ -1,10 +1,10 @@
 //! The `swap` call. A swap starts something new, so it is refused while the event log keeps
-//! its last room for exits. From DEX balances: the checks and the core swap on an overlay,
-//! the caps, and the commit, with no await between them. From a wallet: the checks (pauses,
-//! route shape, amounts, limits) and the caps, the wallet deposit of the route's input, then
-//! the checks and the core swap once, on fresh state, in one commit that also credits the
-//! deposit, or the deposit's refund when the swap cannot run. Then the withdrawals of the
-//! output and of an exact output's unused input, sent together.
+//! its last room for exits. Every swap runs its checks (pauses, route shape, amounts, limits)
+//! and the caps before the route is walked. From DEX balances: then the core swap on an
+//! overlay and the commit, with no await between them. From a wallet: the wallet deposit of
+//! the route's input, then the checks and the core swap once, on fresh state, in one commit
+//! that also credits the deposit, or the deposit's refund when the swap cannot run. Then the
+//! withdrawals of the output and of an exact output's unused input, sent together.
 //!
 //! Once the swap is committed the reply is `Ok`, with each withdrawal's status, so a retry
 //! never swaps twice.
@@ -55,15 +55,15 @@ where
     };
     let checked = check_now().map_err(SwapError::Rejected)?;
     check_entry_room().map_err(SwapError::Rejected)?;
-    if checked.args.source == Source::DexBalance {
-        // Nothing awaits before the commit, so the swap is built at once and admitted as it is.
-        let built = build_now(None).map_err(SwapError::Rejected)?;
-        let _guard = admit(custody, caller, &reached(&built.checked))
-            .map_err(|error| SwapError::Rejected(error.into()))?;
-        return finish(custody, built, None, None).await;
-    }
+    // Admitted before the route is walked, so a refusal of the caps costs no swap math.
     let _guard = admit(custody, caller, &reached(&checked))
         .map_err(|error| SwapError::Rejected(error.into()))?;
+    if checked.args.source == Source::DexBalance {
+        // Nothing awaits before the commit, so the swap is built at once, on the state it was
+        // checked and admitted on.
+        let built = build_now(None).map_err(SwapError::Rejected)?;
+        return finish(custody, built, None, None).await;
+    }
     // A wallet output opens its withdrawal only in finish's commit, after the deposit's await:
     // its room is held from admission, so calls admitted meanwhile count it.
     let output = matches!(checked.args.to, Destination::Wallet(_))
@@ -92,10 +92,9 @@ struct Paid {
     block: DepositBlock,
 }
 
-/// A swap ready to commit: its checks, its event payload, its reply's parts and its changes.
+/// A swap ready to commit: its event payload, its reply's parts and its changes.
 #[derive(Debug)]
 struct Built {
-    checked: CheckedSwap,
     swapped: Swapped,
     hops: Vec<HopResult>,
     delivery: Slot,
@@ -132,7 +131,6 @@ fn build(
     let ((hops, delivery), refund) =
         parts.ok_or_else(|| internal_error::<SwapFailure>(&("no row", &swapped)))?;
     Ok(Built {
-        checked,
         swapped,
         hops,
         delivery,
