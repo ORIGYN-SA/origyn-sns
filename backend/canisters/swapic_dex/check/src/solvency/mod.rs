@@ -185,7 +185,7 @@ pub async fn solvency<S: Source>(
     pins: &Pins,
 ) -> Result<SolvencyOutcome, CommandError> {
     let first = log::download(source, None, max_events, pins.read_at).await?;
-    let failed =
+    let mut failed =
         LogReport::new(source.root_key(), &first, pins.code.clone(), pins.tip).history_failures();
     let stood = |error: CommandError| stand(&failed, error);
     let mut store =
@@ -234,16 +234,23 @@ pub async fn solvency<S: Source>(
         })?;
         window.add(&store, Some(event.time)).map_err(stood)?;
     }
-    let code = pins::read_code_again(source, &pins.code, last.certified_at)
-        .await
-        .map_err(stood)?;
-    let tokens = read
+    let tokens: Vec<TokenSolvency> = read
         .into_iter()
         .filter_map(|(id, ledger, symbol, balance, time)| {
             let bounds = window.seen_by(id, time)?;
             Some(token(ledger, symbol, balance, bounds))
         })
         .collect();
+    // Each shortfall stands even if the code cannot be read again.
+    failed.extend(
+        tokens
+            .iter()
+            .filter(|token| matches!(token.standing, Standing::Shortfall { .. }))
+            .map(TokenSolvency::line),
+    );
+    let code = pins::read_code_again(source, &pins.code, last.certified_at)
+        .await
+        .map_err(|error| stand(&failed, error))?;
     Ok(SolvencyOutcome {
         log: LogReport::new(source.root_key(), &last, code, pins.tip),
         states: window.states.len(),

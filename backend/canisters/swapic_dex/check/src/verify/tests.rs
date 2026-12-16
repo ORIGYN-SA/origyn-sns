@@ -2018,6 +2018,29 @@ fn review_a_resume_or_a_resolution_without_its_cause_fails_verify() {
     assert!(result.passed(), "{:?}", result.lines());
 }
 
+/// Every live token row states another symbol than the log wrote: a difference that stays
+/// the same however many events the DEX writes.
+fn forge_symbols(source: &FakeSource) {
+    source.edits.borrow_mut().tokens = Some(Box::new(|page| {
+        for view in page.iter_mut() {
+            view.symbol = "FORGED".to_owned();
+        }
+    }));
+}
+
+/// The difference lines of `forge_symbols` on a session, as a run with an unchanged log
+/// reports them.
+fn forged_symbol_lines() -> Vec<String> {
+    let source = FakeSource::session();
+    forge_symbols(&source);
+    let lines: Vec<String> = differences(&source)
+        .iter()
+        .map(|difference| format!("difference: {difference}"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    lines
+}
+
 #[test]
 fn review_the_last_page_must_be_certified_after_the_live_queries() {
     // The DEX writes a deposit of an owner the tool compares while it compares the live
@@ -2054,4 +2077,29 @@ fn review_the_last_page_must_be_certified_after_the_live_queries() {
     assert!(outcome.passed(), "{:?}", outcome.differences);
     assert_eq!(outcome.log.events, held + 1);
     assert_eq!(source.count("pause"), 1);
+}
+
+#[test]
+fn review_live_differences_stand_when_the_code_read_after_the_last_page_fails() {
+    // Live rows differ from the log, and the log is unchanged after the comparison; then
+    // the code cannot be read after the last page.
+    let source = FakeSource::session();
+    forge_symbols(&source);
+    let mut compared = false;
+    source.on_call(move |source, method| {
+        compared |= method == "get_config";
+        if method == "get_event_bytes" && compared {
+            source.failing.set(Some("read_state"));
+        }
+    });
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*failed, forged_symbol_lines());
+    assert!(
+        matches!(**then, CommandError::Source(SourceError::Call { ref method, .. }) if method == "read_state"),
+        "{then:?}"
+    );
 }

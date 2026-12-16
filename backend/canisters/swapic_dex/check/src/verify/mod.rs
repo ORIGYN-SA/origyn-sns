@@ -126,6 +126,8 @@ pub async fn verify<S: Source>(
             log = last;
             continue;
         }
+        // The log did not change while the queries were compared: each difference fails.
+        failed.extend(differences.iter().map(difference_line));
         let code = pins::read_code_again(source, &pins.code, last.certified_at)
             .await
             .map_err(|error| stand(&failed, error))?;
@@ -142,6 +144,11 @@ pub async fn verify<S: Source>(
         &failed,
         CommandError::KeptChanging { attempts: ATTEMPTS },
     ))
+}
+
+/// The line of `difference`, as the outcome and a failure that stands print it.
+fn difference_line(difference: &Difference) -> String {
+    format!("difference: {difference}")
 }
 
 /// The checks of the log alone: the re-run of every event, the invariants of the rebuilt
@@ -332,11 +339,7 @@ impl VerifyOutcome {
             compared.transfers,
             self.differences.len()
         ));
-        lines.extend(
-            self.differences
-                .iter()
-                .map(|difference| format!("difference: {difference}")),
-        );
+        lines.extend(self.differences.iter().map(difference_line));
         if let Some(init) = &self.init {
             lines.extend(init.lines());
         }

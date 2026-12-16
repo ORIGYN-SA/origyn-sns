@@ -768,3 +768,31 @@ fn review_a_balance_is_judged_only_against_states_before_its_read() {
     assert_eq!(token.standing, Standing::WithinBounds);
     assert_eq!((token.lower_bound, token.upper_bound), (books - 600, books));
 }
+
+#[test]
+fn review_a_shortfall_stands_when_the_code_read_after_the_last_page_fails() {
+    // Ledger 2 holds one unit less than the books; then the code cannot be read after the
+    // last page.
+    let short = |source: &FakeSource| {
+        let books = source.dex.borrow().books(TokenId(1));
+        set_ledger(source, 2, books - 1);
+    };
+    let clean = FakeSource::session();
+    short(&clean);
+    let line = token_of(&outcome(&clean), 2).line();
+    assert!(line.ends_with("SHORTFALL of 1"), "{line}");
+
+    let source = FakeSource::session();
+    short(&source);
+    source.failing.set(Some("read_state"));
+    let error = run(solvency(&source, DEFAULT_MAX_EVENTS, &pins())).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*failed, vec![line]);
+    assert!(matches!(
+        **then,
+        CommandError::Source(SourceError::Call { .. })
+    ));
+}
