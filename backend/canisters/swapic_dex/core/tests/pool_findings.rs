@@ -300,6 +300,10 @@ fn finding_c8_every_op_emits_changes() {
                     assert_eq!(diverged, vec![id], "event {index}");
                 }
                 Err(ReplayError::Apply { event, .. }) => assert_eq!(event, id),
+                // A swap re-runs from its request, which no row of its record changes.
+                Err(error @ ReplayError::SwapRefused { .. }) => {
+                    panic!("event {index}: {error:?}")
+                }
             }
             checked += 1;
         }

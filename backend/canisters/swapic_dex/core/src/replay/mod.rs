@@ -2,17 +2,27 @@
 //!
 //! The check tool and the tests use these to prove that the stored state is exactly what
 //! the event log says: rebuilding from the events must give the live state, row for row.
+//!
+//! A swap's event stores every row it wrote but the tick rows of the ticks it crossed
+//! (`events::recorded_changes`). Every path here that applies an event's changes runs a
+//! swap again on the state just before it and applies the tick rows that run writes, so
+//! no path applies a swap's stored rows as if they were all its rows. Old swaps are rebuilt
+//! by running the math, so a released version's swap math must never change its results.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::events::{self, DecodeError, Event};
 use crate::invariants::{self, Scan};
-use crate::store::{apply, ApplyError, MemStore, StoreScan};
-use crate::types::{Account, EventId, PoolId, PositionId, TokenId, TransferId};
+use crate::store::{apply, ApplyError, Changes, MemStore, StoreScan};
+use crate::types::{Account, EventId, PoolId, PositionId, TickInfo, TokenId, TransferId};
 
 mod rerun;
 
 pub use rerun::{rerun, rerun_all, Divergence, RerunFailure, RerunReport};
+
+/// Tick rows as a commit writes them: pool, tick, and the row after (`None` deletes it).
+type TickRows = Vec<(PoolId, i32, Option<TickInfo>)>;
 
 /// Why stored event bytes are not a valid chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,9 +36,19 @@ pub enum ChainError {
 }
 
 /// Why the events do not rebuild a state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayError {
-    Apply { event: EventId, error: ApplyError },
+    Apply {
+        event: EventId,
+        error: ApplyError,
+    },
+    /// The swap of `event` does not run again on the state before it, for `failure`. Its
+    /// event stores no crossed tick rows, and only that run can write them, so the state
+    /// after the event is unknown.
+    SwapRefused {
+        event: EventId,
+        failure: Box<RerunFailure>,
+    },
 }
 
 /// Checks that `blocks` are consecutive stored events: the first names `first_parent` as its
@@ -56,17 +76,47 @@ pub fn verify_chain(
     }
 }
 
-/// The state that the events build when their changes are applied in order to an empty
-/// store, starting with event 0.
+/// The state that the events build when they are applied in order to an empty store,
+/// starting with event 0, each by `apply_event`.
 pub fn rebuild(events: impl IntoIterator<Item = Event>) -> Result<MemStore, ReplayError> {
     let mut store = MemStore::default();
     for (event, id) in events.into_iter().zip(0u64..) {
-        apply(&mut store, &event.changes).map_err(|error| ReplayError::Apply {
-            event: EventId(id),
-            error,
-        })?;
+        apply_event(&mut store, &event, EventId(id))?;
     }
     Ok(store)
+}
+
+/// Applies `event`, number `id` of the log, to `store`, the state just before it: its stored
+/// changes, and for a swap the crossed tick rows its event leaves out, which the swap run
+/// again on `store` writes. A swap that does not run again stops with `SwapRefused`. Every
+/// other kind stores all its rows. This only fills in what a swap leaves out: it checks
+/// nothing else of the event, which `rerun` does.
+pub fn apply_event(store: &mut MemStore, event: &Event, id: EventId) -> Result<(), ReplayError> {
+    let derived = rerun::swap_ticks(store, event, id)
+        .transpose()
+        .map_err(|failure| ReplayError::SwapRefused {
+            event: id,
+            failure: Box::new(failure),
+        })?;
+    apply_completed(store, event, id, derived)
+}
+
+/// Applies the stored changes of `event` with `derived` in place of its tick rows: the rows
+/// its swap wrote again, or `None` for a kind that stores them all.
+fn apply_completed(
+    store: &mut MemStore,
+    event: &Event,
+    id: EventId,
+    derived: Option<TickRows>,
+) -> Result<(), ReplayError> {
+    let changes = match derived {
+        Some(ticks) => Cow::Owned(Changes {
+            ticks,
+            ..event.changes.clone()
+        }),
+        None => Cow::Borrowed(&event.changes),
+    };
+    apply(store, &changes).map_err(|error| ReplayError::Apply { event: id, error })
 }
 
 /// A balance that differs between two states. A missing row counts as zero. When a side

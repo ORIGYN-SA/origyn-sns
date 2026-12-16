@@ -28,13 +28,22 @@ use crate::types::{
 };
 use candid::Principal;
 
+/// The sample kinds whose events store every row they write: all but `Swapped`, whose event
+/// leaves out the tick rows only a real swap's re-run writes again.
+fn whole_kinds() -> Vec<EventKind> {
+    sample_kinds()
+        .into_iter()
+        .filter(|kind| !matches!(kind, EventKind::Swapped(_)))
+        .collect()
+}
+
 /// Commits `ops` one by one as the canister does: apply, then append an event that holds
 /// the changes and the hash of the event before. Returns the live state and the log.
 fn run(ops: &[Op]) -> (MemStore, Vec<Vec<u8>>, [u8; 32]) {
     let mut live = MemStore::default();
     let mut blocks = Vec::new();
     let mut tip = GENESIS_PARENT;
-    let kinds = sample_kinds();
+    let kinds = whole_kinds();
     for (n, op) in ops.iter().enumerate() {
         let mut ov = Overlay::new(&live);
         testing::run_op(&mut ov, op);
@@ -474,8 +483,9 @@ fn every_kind_is_used_by_the_sample_log() {
         .iter()
         .map(|event| event.kind.number())
         .collect();
-    // The sample kinds in order; number 11 is retired, so it is skipped.
-    let expected: Vec<u8> = sample_kinds()
+    // The sample kinds in order; number 11 is retired, and a swap's event cannot hold the
+    // rows of another operation, so both are skipped.
+    let expected: Vec<u8> = whole_kinds()
         .iter()
         .take(blocks.len())
         .map(EventKind::number)
@@ -560,7 +570,8 @@ impl Log {
         let bytes = encode(&event).unwrap();
         apply(&mut self.live, &event.changes).unwrap();
         self.tip = hash(&bytes);
-        self.events.push(event);
+        // The log keeps the stored form: a swap's crossed tick rows are left out.
+        self.events.push(events::decode(&bytes).unwrap());
         out
     }
 }

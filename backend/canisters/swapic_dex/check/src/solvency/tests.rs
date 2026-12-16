@@ -1,4 +1,5 @@
 use candid::Nat;
+use swapic_dex_core::replay::ReplayError;
 use swapic_dex_core::store::Store;
 
 use super::*;
