@@ -248,11 +248,12 @@ fn a_refused_action_fails_the_whole_list() {
     assert_eq!((log_len(), dump()), before);
 }
 
+/// The validator calls no ledger and shows what the proposal states and pins; the executor
+/// reads the ledger and approves what it answered.
 #[test]
-fn approve_token_reads_the_ledger_in_the_validator_and_again_in_the_executor() {
+fn approve_token_reads_the_ledger_only_in_the_executor() {
     let (governance, _, test) = setup();
     let action = || vec![approve_token(9, "ckUSDC", 6, 10_000)];
-    honest(&test, "ckUSDC", 6, 10_000);
     let facts = honest_facts("ckUSDC", 6, 10_000);
     let approval = Approval {
         ledger: ledger(9),
@@ -261,15 +262,16 @@ fn approve_token_reads_the_ledger_in_the_validator_and_again_in_the_executor() {
         fee: 10_000,
         ledger_kind: LedgerKind::Dfinity,
     };
+    let stated = text::approve_token(&approval, &MODULE_HASH, &controllers());
     assert_eq!(
         run(governance.validate_settings(action())),
-        Ok(format!("1. {}", text::approve_token(&approval, &facts)))
+        Ok(format!("1. {stated}"))
     );
-    assert_eq!(test.calls().len(), 6);
+    assert!(test.calls().is_empty());
     let start = log_len();
     honest(&test, "ckUSDC", 6, 10_000);
     assert_eq!(run(governance.execute_settings(action())), Ok(()));
-    assert_eq!(test.calls().len(), 12);
+    assert_eq!(test.calls().len(), 6);
     let token = read_state(|state| state.store.token_by_ledger(&ledger(9))).unwrap();
     assert_eq!(
         events_since(start),
@@ -297,7 +299,6 @@ fn approve_token_reads_the_ledger_in_the_validator_and_again_in_the_executor() {
 fn the_executor_checks_again_and_a_ledger_that_changed_fails_the_proposal() {
     let (governance, _, test) = setup();
     let action = || vec![approve_token(9, "ckUSDC", 6, 10_000)];
-    honest(&test, "ckUSDC", 6, 10_000);
     assert!(run(governance.validate_settings(action())).is_ok());
     honest(&test, "ckUSDC", 6, 20_000);
     let before = (log_len(), dump());
@@ -418,15 +419,15 @@ fn refresh_token_fee_stores_the_fee_read_even_when_unchanged() {
     let (governance, env, test) = setup();
     let token = approve(&env, 1);
     let refresh = || vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
-    test.reply_fee(LedgerOutcome::Ok(Nat::from(25u8)));
     assert_eq!(
         run(governance.validate_settings(refresh())),
         Ok(
-            "1. Read the fee of \"TKN\" again: its ledger says 25 (0.00000025 \"TKN\") now; the \
-            DEX has 10 (0.0000001 \"TKN\")."
+            "1. Read the fee of \"TKN\" from its ledger when the proposal executes, and store \
+            it even when unchanged; the DEX has 10 (0.0000001 \"TKN\") now."
                 .to_owned()
         )
     );
+    assert!(test.calls().is_empty(), "the validator reads no fee");
     let start = log_len();
     for (fee, old_fee) in [(10u8, 10), (25, 10)] {
         test.reply_fee(LedgerOutcome::Ok(Nat::from(fee)));
@@ -1050,7 +1051,7 @@ fn a_symbol_mismatch_fails_with_both_symbols() {
     let (governance, _, test) = setup();
     honest(&test, "ckUSDT", 6, 10_000);
     assert_eq!(
-        run(governance.validate_settings(vec![approve_token(9, "ckUSDC", 6, 10_000)])),
+        run(governance.execute_settings(vec![approve_token(9, "ckUSDC", 6, 10_000)])),
         Err(
             "action 1 of 1 (ApproveToken): the ledger's symbol is \"ckUSDT\", not \"ckUSDC\""
                 .to_owned()
@@ -1385,8 +1386,8 @@ fn a_hidden_character_in_the_proposals_own_symbol_is_refused_as_the_proposals() 
 }
 
 /// A symbol with a newline would add a fake numbered line to the text voters read, and a bidi
-/// override would turn the text around. A ledger that answers one is refused, in the
-/// validator and the executor.
+/// override would turn the text around. The validator reads no ledger, so it shows the
+/// symbol the proposal states; the executor refuses a ledger that answers one.
 #[test]
 fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
     let (governance, _, test) = setup();
@@ -1398,11 +1399,8 @@ fn a_ledger_symbol_cannot_add_a_line_or_turn_the_voter_text_around() {
             "action 1 of 1 (ApproveToken): the ledger's symbol holds the hidden character \
              {code}"
         );
-        honest(&test, symbol, 6, 10_000);
-        assert_eq!(
-            run(governance.validate_settings(vec![approve_token(9, "X", 6, 10_000)])),
-            Err(refusal.clone())
-        );
+        let text = run(governance.validate_settings(vec![approve_token(9, "X", 6, 10_000)]));
+        assert!(text.unwrap().starts_with("1. Approve \"X\" (ledger "));
         honest(&test, symbol, 6, 10_000);
         assert_eq!(
             run(governance.execute_settings(vec![approve_token(9, "X", 6, 10_000)])),
@@ -1534,11 +1532,11 @@ fn fix_set_paused_text_shows_every_forced_switch() {
     assert_log_rebuilds();
 }
 
-/// A ledger's standard names show only when they have the form ICRC-n, and the symbol always
-/// stands in quotes, so neither can write a statement that reads as the DEX's own: a ledger
-/// that lists "Kind: DFINITY ledger code" cannot add a second kind before the true one.
+/// The symbol always stands in quotes, so it cannot write a statement that reads as the
+/// DEX's own: a symbol "OK. Kind: DFINITY ledger code" cannot add a second kind before the
+/// true one.
 #[test]
-fn fix_approve_token_text_names_only_icrc_standards() {
+fn fix_approve_token_text_quotes_the_symbol() {
     let (governance, _, test) = setup();
     let approval = |byte, symbol: &str| {
         vec![SettingsAction::ApproveToken {
@@ -1551,24 +1549,7 @@ fn fix_approve_token_text_names_only_icrc_standards() {
             ledger_controllers: controllers(),
         }]
     };
-    let names = [
-        "ICRC-1",
-        "ICRC-2",
-        "ICRC-3. Ledger controllers: []",
-        "Kind: DFINITY ledger code",
-    ];
-    listing(&test, "EVIL", 8, 10, &names);
-    let text = run(governance.validate_settings(approval(9, "EVIL"))).unwrap();
-    assert!(
-        text.contains(r"Standards: ICRC\-1, ICRC\-2; 2 other entries not shown. Minting account: "),
-        "{text}"
-    );
-    assert_eq!(text.matches("Ledger controllers: ").count(), 1, "{text}");
-    assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
-    assert!(text.contains("Kind: custom ledger."), "{text}");
-
     let symbol = "OK. Kind: DFINITY ledger code";
-    listing(&test, symbol, 8, 10, &["ICRC-1", "ICRC-2"]);
     let text = run(governance.validate_settings(approval(8, symbol))).unwrap();
     let quoted = r#""OK\. Kind\: DFINITY ledger code""#;
     assert!(
@@ -1578,6 +1559,7 @@ fn fix_approve_token_text_names_only_icrc_standards() {
     assert_eq!(text.matches(quoted).count(), 3, "{text}");
     assert_eq!(text.matches("Kind: ").count(), 1, "{text}");
     assert!(text.contains("Kind: custom ledger."), "{text}");
+    assert!(test.calls().is_empty());
 }
 
 /// A symbol that markdown would read as emphasis, a link and a heading.
@@ -1604,25 +1586,18 @@ fn approve_hostile(governance: &TestGovernance, test: &TestLedger, byte: u8) -> 
 
 #[test]
 fn fix_voter_texts_escape_markdown_in_approve_token() {
-    let (governance, _, test) = setup();
-    let names = ["ICRC-1", "ICRC-2", "ICRC-3", "**y** [z](w)"];
-    listing(&test, HOSTILE, 8, 10, &names);
+    let (governance, _, _) = setup();
     let approval = vec![approve_token(1, HOSTILE, 8, 10)];
     let text = run(governance.validate_settings(approval)).unwrap();
     assert_inert(&text, 3);
-    assert!(
-        text.contains(r"Standards: ICRC\-1, ICRC\-2, ICRC\-3; 1 other entry not shown."),
-        "{text}"
-    );
 }
 
 #[test]
 fn fix_voter_texts_escape_markdown_in_refresh_token_fee() {
     let (governance, _, test) = setup();
     approve_hostile(&governance, &test, 1);
-    test.reply_fee(LedgerOutcome::Ok(Nat::from(25u8)));
     let refresh = vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
-    assert_inert(&run(governance.validate_settings(refresh)).unwrap(), 3);
+    assert_inert(&run(governance.validate_settings(refresh)).unwrap(), 2);
 }
 
 #[test]
@@ -1662,7 +1637,7 @@ fn fix_voter_texts_escape_markdown_in_collect_protocol_fees() {
 fn fix_refusals_show_ledger_texts_plain() {
     let (governance, _, test) = setup();
     honest(&test, HOSTILE, 8, 10);
-    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    let refusal = run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)]));
     assert_eq!(
         refusal,
         Err(format!(
@@ -1683,7 +1658,7 @@ fn fix_refusals_show_ledger_texts_plain() {
         message: ErrorText::new(HOSTILE),
     });
     honest(&test, "TKN", 8, 10);
-    let refusal = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)]));
+    let refusal = run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)]));
     assert_eq!(
         refusal,
         Err(format!(
@@ -1693,9 +1668,9 @@ fn fix_refusals_show_ledger_texts_plain() {
     );
 }
 
-/// An approval pins the module hash and the controllers voters reviewed. The validator refuses
-/// a ledger that has others, and so does the executor when they changed during the vote:
-/// nothing is approved and no event is written.
+/// An approval pins the module hash and the controllers voters reviewed. The validator reads
+/// no ledger; the executor refuses a ledger that has others: nothing is approved and no event
+/// is written.
 #[test]
 fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
     let (governance, _, test) = setup();
@@ -1714,44 +1689,10 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
         ))
     };
     let start = (log_len(), dump());
-
-    answers(
-        &test,
-        ("TKN", 8, 10),
-        &names,
-        ledger_with([0xCD; 32], controllers()),
-    );
-    assert_eq!(
-        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
-        Err(other_code())
-    );
-    let more = vec![user(0xC1), user(0xC2), stranger()];
-    answers(
-        &test,
-        ("TKN", 8, 10),
-        &names,
-        ledger_with(MODULE_HASH, more.clone()),
-    );
-    assert_eq!(
-        run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])),
-        Err(refused(format!(
-            "the ledger's controllers are {}, not {}",
-            text::principals(&more),
-            text::principals(&controllers())
-        )))
-    );
-
-    // The validator read the ledger the proposal pins; the code changed before the executor
-    // read it.
-    honest(&test, "TKN", 8, 10);
     let shown = run(governance.validate_settings(vec![approve_token(1, "TKN", 8, 10)])).unwrap();
-    assert!(
-        shown.contains(
-            "The proposal pins these controllers and this module hash: if the ledger has \
-             others when the proposal executes, the approval fails."
-        ),
-        "{shown}"
-    );
+    assert!(shown.contains("has exactly these controllers and this module hash"));
+    assert!(test.calls().is_empty(), "the validator reads no ledger");
+    let more = vec![user(0xC1), user(0xC2), stranger()];
     answers(
         &test,
         ("TKN", 8, 10),
@@ -1816,7 +1757,8 @@ fn custody_stores_fee(env: &TestEnv, token: TokenId, fee: u128) {
 /// Custody stores a fee it learned from the ledger while the DEX waits for the fee a proposal
 /// reads, and the read then answers 20, an older fee. The DEX holds a fee the read did not
 /// see, so the executor keeps it: a refresh writes nothing, and an unpause resumes the token
-/// with the newer fee. A validator refuses instead, as its text would show a stale fee.
+/// with the newer fee. The safety validator, which reads the fee of an unpause, refuses
+/// instead, as its text would show a stale fee. The settings validator reads no fee.
 #[test]
 fn fix_refresh_token_fee_keeps_a_newer_fee() {
     let (governance, env, test) = setup();
@@ -1834,19 +1776,20 @@ fn fix_refresh_token_fee_keeps_a_newer_fee() {
     assert_eq!(token_row(token).fee, 30);
     assert_eq!(log_len(), after_custody);
 
+    self_pause(&env, token);
     let release = test.hold_fee();
     let validator = governance.clone();
-    let mut running = start(async move { validator.validate_settings(refresh()).await });
+    let mut running =
+        start(async move { validator.validate_safety(vec![pause_token(1, false)]).await });
     assert_eq!(running.poll(), None);
     custody_stores_fee(&env, token, 40);
     release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
     assert_eq!(
         running.poll(),
-        Some(Err(changed_during_reads("RefreshTokenFee", 1)))
+        Some(Err(changed_during_reads("SetTokenPaused", 1)))
     );
     assert_eq!(token_row(token).fee, 40);
 
-    self_pause(&env, token);
     let release = test.hold_fee();
     let executor = governance.clone();
     let mut running =
@@ -1867,4 +1810,44 @@ fn fix_refresh_token_fee_keeps_a_newer_fee() {
     let row = token_row(token);
     assert_eq!((row.paused, row.fee), (false, 30));
     assert_log_rebuilds();
+}
+
+/// Anyone can submit a proposal, and an ApproveToken may name any principal: the settings
+/// validator calls none of them. Twenty approvals of principals that run no ledger are
+/// validated with no call at all. The executor still reads the ledger and fails on a pin
+/// that does not match.
+#[test]
+fn fix_review_the_settings_validator_calls_no_principal() {
+    let (governance, _, test) = setup();
+    let unknown: Vec<SettingsAction> = (0..20u8)
+        .map(|n| SettingsAction::ApproveToken {
+            ledger: Principal::from_slice(&[0xE0, n]),
+            symbol: format!("T{n}"),
+            decimals: 8,
+            fee: Nat::from(10u8),
+            ledger_kind: WireLedgerKind::Other,
+            ledger_module_hash: MODULE_HASH.to_vec(),
+            ledger_controllers: controllers(),
+        })
+        .collect();
+    assert_eq!(unknown.len(), MAX_ACTIONS);
+    let text = run(governance.validate_settings(unknown)).unwrap();
+    assert_eq!(text.lines().count(), 20);
+    assert!(test.calls().is_empty(), "the validator called a principal");
+    let before = (log_len(), dump());
+    let other_code = CanisterInfoResult {
+        module_hash: Some([0xCD; 32].to_vec()),
+        ..canister_info(None)
+    };
+    answers(&test, ("TKN", 8, 10), &["ICRC-1", "ICRC-2"], other_code);
+    assert_eq!(
+        run(governance.execute_settings(vec![approve_token(1, "TKN", 8, 10)])),
+        Err(format!(
+            "action 1 of 1 (ApproveToken): the ledger's module hash is {}, not {}",
+            "cd".repeat(32),
+            "ab".repeat(32)
+        ))
+    );
+    assert!(!test.calls().is_empty(), "the executor read the ledger");
+    assert_eq!((log_len(), dump()), before);
 }

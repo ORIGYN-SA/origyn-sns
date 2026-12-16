@@ -267,7 +267,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     ) -> Closing {
         let old_fee = record.fee.unwrap_or_default();
         hold.renew(self.env.now());
-        let new_fee = match self.ledger.icrc1_fee(token.ledger, hold.timeout()).await {
+        let outcome = self.ledger.icrc1_fee(token.ledger, hold.timeout()).await;
+        self.note_outcome(record.token, token.ledger, &outcome);
+        let new_fee = match outcome {
             LedgerOutcome::Ok(fee) => u128_from_nat(&fee),
             _ => None,
         };

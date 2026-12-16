@@ -34,10 +34,10 @@ use swapic_dex_core::types::{Account, EventId, Limits, TokenId, TokenInfo};
 
 use crate::env::{Env, IcEnv};
 use crate::guards::{entry_room, InFlightGuard};
-use crate::ledger::{CallTimeout, LedgerClient};
+use crate::ledger::{CallTimeout, LedgerClient, LedgerOutcome};
 use crate::memory;
 use crate::state::{self, read_state, CommitError};
-use heap::Counted;
+use heap::{Counted, RecordCount};
 
 pub use answer::{answer, Answer, IcrcError};
 pub use deposits::credit_view;
@@ -51,6 +51,29 @@ pub use waiting::{DepositRequest, WaitingDeposit, WaitingList};
 pub use withdrawals::{
     add_withdrawal, check_withdraw, withdrawal_view, CheckedWithdraw, NewWithdrawal, SaveError,
 };
+
+/// The largest amount a call may name for a deposit, a swap or a liquidity add: `i128::MAX`,
+/// as Uniswap's signed amounts. So an amount plus a ledger fee of up to 2^127 always fits 128
+/// bits, and a ledger that refuses such a deposit for its allowance has no reason to name an
+/// allowance beyond 128 bits.
+pub const MAX_AMOUNT: u128 = i128::MAX.unsigned_abs();
+
+/// The most Stuck records one user may have in one token. A user at this cap makes no new
+/// transfer of the token until an SNS upgrade settles some (`TooManyStuckTransfers`); other
+/// users are not held back. Stuck records hold no place in their token's room, so this cap
+/// is what bounds them: a stopped ledger makes every call to it Stuck on ledgers of another
+/// kind, and anyone could otherwise pile them up.
+pub const MAX_STUCK_PER_USER: u32 = 32;
+
+/// The most Stuck records of one token in all, every user's and the protocol's. Principals
+/// cost nothing, so `MAX_STUCK_PER_USER` alone does not bound them. At this cap no new
+/// transfer of the token starts until an SNS upgrade settles some (`TooManyStuckTransfers`
+/// with this `max`); the executors of SNS governance are not held back. Transfers that hold a
+/// place in the token's room when the cap is reached may still go Stuck after it, so a token
+/// holds at most this many Stuck records, its room more and what SNS executors leave. With
+/// the room, this bounds the journal records of each token, and so what `restore` and each
+/// settle run read.
+pub const MAX_STUCK_PER_TOKEN: u32 = 10_000;
 
 /// How long after a call's bounded wait surely ended the DEX treats its answer as lost: 60
 /// seconds, in nanoseconds.
@@ -144,18 +167,22 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// The caps of a call that reaches a ledger, checked after every other check and before
-    /// anything moves, in order: the room of each token (`TokenBusy`), the open deposits of
-    /// `caller` in each token it deposits, and the calls in flight of `caller` and in total
-    /// (`TooManyInFlight`). `openings` names each transfer the call opens. A call that opens a
-    /// deposit is an entry: it may use only the entry part of each room (`entry_room`), so the
-    /// exit share stays free for calls that only withdraw. The guard counts the call until it
-    /// drops.
+    /// anything moves, in order: the ledger of each token is up (`LedgerDown`), `caller` has
+    /// fewer than `MAX_STUCK_PER_USER` Stuck records of each token and each token has fewer
+    /// than `MAX_STUCK_PER_TOKEN` in all (`TooManyStuckTransfers`), the room of each token
+    /// (`TokenBusy`), the open deposits of `caller` in each token it deposits, and the calls
+    /// in flight of `caller` and in total (`TooManyInFlight`). `openings` names each transfer
+    /// the call opens. A call that opens a deposit is an entry for all its tokens: it may use
+    /// only the entry part of each room (`entry_room`), so the exit share stays free for calls
+    /// that only withdraw. The guard counts the call until it drops.
     pub fn admit(
         &self,
         caller: Principal,
         openings: &[Opening],
     ) -> Result<InFlightGuard, CommonError> {
         let limits = self.limits();
+        check_ledgers_up(openings)?;
+        check_stuck(caller, openings)?;
         check_room(openings, &limits)?;
         check_open_deposits(caller, openings, &limits)?;
         if openings.iter().any(Opening::is_deposit) {
@@ -166,7 +193,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// `admit` for the executors of SNS governance, whose `tokens` each open one withdrawal:
-    /// only the rooms of the tokens refuse them. SNS never retries a failed proposal, so the
+    /// only a down ledger and the rooms of the tokens refuse them. SNS never retries a failed proposal, so the
     /// caps on calls in flight never refuse an executor; the guard still counts it, so other
     /// callers' caps see it.
     pub fn admit_sns(
@@ -178,6 +205,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             .iter()
             .map(|&(token, ledger)| Opening::Withdrawal { token, ledger })
             .collect();
+        check_ledgers_up(&openings)?;
         check_room(&openings, &self.limits())?;
         Ok(InFlightGuard::counted(caller))
     }
@@ -200,8 +228,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     pub fn commit(&self, kind: EventKind, changes: Changes) -> Result<EventId, CommitError> {
         let moves = read_state(|state| record_moves(&state.store, &changes));
         let id = fail_point().map_or_else(|| state::commit(&self.env, kind, changes), Err)?;
-        moves.opened.iter().copied().for_each(heap::opened);
-        moves.closed.iter().copied().for_each(heap::closed);
+        moves.opened.iter().copied().for_each(heap::record_opened);
+        moves.closed.iter().copied().for_each(heap::record_closed);
         if moves.new_record {
             self.ensure_timer();
         }
@@ -236,19 +264,83 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
         Ok(id)
     }
+
+    /// After a call to `ledger`, the ledger of `token`, answered `outcome`. Any lost answer
+    /// closes the token's switch: a CanisterError or a CanisterReject (the ledger may be
+    /// stopped), and a wait that ran out or a lost reply (the ledger may not answer). A ledger
+    /// that does not answer is down: every new transfer of the token is refused at once
+    /// (`LedgerDown`) until it answers again. The settle timer asks it for its fee in each run
+    /// meanwhile (`ping`), so it makes sure a run is scheduled. A reply that does not decode is
+    /// an answer: the ledger runs.
+    fn note_outcome<T, X>(&self, token: TokenId, ledger: Principal, outcome: &LedgerOutcome<T, X>) {
+        if matches!(
+            outcome,
+            LedgerOutcome::CalleeFailed { .. } | LedgerOutcome::Unknown { .. }
+        ) {
+            heap::close_switch(token, ledger);
+            self.ensure_timer();
+        }
+    }
+}
+
+/// Refuses `LedgerDown` for the first token of `openings` whose ledger is down. Nothing is
+/// admitted or written before it.
+fn check_ledgers_up(openings: &[Opening]) -> Result<(), CommonError> {
+    match openings
+        .iter()
+        .find(|opening| heap::is_down(opening.token()))
+    {
+        Some(opening) => Err(CommonError::LedgerDown {
+            token: opening.ledger(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `TooManyStuckTransfers` for the first token of `openings` of which `caller` has
+/// `MAX_STUCK_PER_USER` Stuck records (the payer of a Stuck deposit, the owner of a Stuck
+/// withdrawal), or that has `MAX_STUCK_PER_TOKEN` Stuck records in all. The user's cap is
+/// checked first, so a user at both learns its own. Two counts per token, never the journal.
+fn check_stuck(caller: Principal, openings: &[Opening]) -> Result<(), CommonError> {
+    let capped = |opening: &Opening| {
+        let token = opening.token();
+        if heap::stuck(caller, token) >= MAX_STUCK_PER_USER {
+            Some(MAX_STUCK_PER_USER)
+        } else if heap::stuck_in_token(token) >= MAX_STUCK_PER_TOKEN {
+            Some(MAX_STUCK_PER_TOKEN)
+        } else {
+            None
+        }
+    };
+    match openings
+        .iter()
+        .find_map(|opening| Some((opening, capped(opening)?)))
+    {
+        Some((opening, max)) => Err(CommonError::TooManyStuckTransfers {
+            token: opening.ledger(),
+            max,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Refuses `TokenBusy` for the first token of `openings` without room: what its room holds
-/// plus every transfer `openings` opens of it would pass the room. A call that deposits the
-/// token may use only the entry part of `max_open_transfers_per_token`, and counts the landed
-/// deposits that wait for another leg (`heap::used_room`); a call that only withdraws it may
-/// use all of it, and does not count them (`heap::used_room_for_exits`).
+/// plus every transfer `openings` opens of it would pass the room. A call that opens any
+/// deposit is an entry for all its tokens, as `InFlightGuard::entry` judges it: each may use
+/// only the entry part of `max_open_transfers_per_token`, and counts the landed deposits that
+/// wait for another leg (`heap::used_room`). So the places a wallet swap holds for its output
+/// cannot take the exit share of the output token. A call that only withdraws may use all of
+/// each room, and does not count them (`heap::used_room_for_exits`).
 fn check_room(openings: &[Opening], limits: &Limits) -> Result<(), CommonError> {
+    let entry = openings.iter().any(Opening::is_deposit);
     let busy = openings.iter().find(|opening| {
         let token = opening.token();
-        let same = || openings.iter().filter(move |other| other.token() == token);
-        let count = u32::try_from(same().count()).unwrap_or(u32::MAX);
-        let (room, used) = if same().any(Opening::is_deposit) {
+        let count = openings
+            .iter()
+            .filter(|other| other.token() == token)
+            .count();
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let (room, used) = if entry {
             (
                 entry_room(limits.max_open_transfers_per_token),
                 heap::used_room(token),
@@ -281,8 +373,7 @@ fn open_deposits_cap(limits: &Limits) -> u32 {
 /// Refuses `TooManyInFlight` when `payer`, the caller whose wallet pays the deposits of
 /// `openings`, would have more open deposits of a token than `open_deposits_cap`. Reads one
 /// count per token, never the waiting list. Stuck records are left out by the owner's
-/// decision (2026-12-11), so no user is blocked by stuck deposits; they still count in their
-/// token's room (`check_room`), as open transfers.
+/// decision (2026-12-11); they count among the payer's Stuck records (`check_stuck`).
 fn check_open_deposits(
     payer: Principal,
     openings: &[Opening],
@@ -350,7 +441,8 @@ fn remove_waiting(attempt: u64) -> bool {
 pub struct Snapshot {
     /// When the settle timer runs next, if it is scheduled.
     pub timer_at: Option<u64>,
-    /// The open transfers of each token: journal records and waiting deposit calls.
+    /// The open transfers of each token: journal records that are not Stuck, and waiting
+    /// deposit calls.
     pub open: BTreeMap<TokenId, u32>,
     /// The deposit calls whose answers are not saved yet, by attempt number.
     pub waiting: Vec<(u64, WaitingDeposit)>,
@@ -383,21 +475,22 @@ pub fn used_room_for_exits(token: TokenId) -> u32 {
 #[derive(Debug, Default)]
 struct RecordMoves {
     /// What the records it writes count against, where that changes.
-    opened: Vec<Counted>,
+    opened: Vec<RecordCount>,
     /// What the records it deletes or changes counted against before, where that changes.
-    closed: Vec<Counted>,
+    closed: Vec<RecordCount>,
     /// Whether it writes a record that was not there.
     new_record: bool,
 }
 
-/// How the records `changes` writes move the open counts. A record counts against its token
-/// while it exists; a deposit record counts against its payer too until it is Stuck
-/// (`Counted::record`), so one that goes Stuck closes its old count and opens its new one.
+/// How the records `changes` writes move the open counts. A record holds a place in its
+/// token's room until it is Stuck, and a deposit record counts against its payer too; a Stuck
+/// record counts only against its user (`RecordCount::of`). So one that goes Stuck closes its
+/// old count and opens its new one.
 fn record_moves(store: &impl Store, changes: &Changes) -> RecordMoves {
     let mut moves = RecordMoves::default();
     for (id, row) in &changes.transfers {
-        let before = store.transfer(*id).map(|record| Counted::record(&record));
-        let after = row.as_ref().map(Counted::record);
+        let before = store.transfer(*id).map(|record| RecordCount::of(&record));
+        let after = row.as_ref().map(RecordCount::of);
         moves.new_record |= before.is_none() && after.is_some();
         if before != after {
             moves.closed.extend(before);

@@ -591,23 +591,43 @@ fn one_of_two_deposits_failing_sends_the_other_back() {
         sent_back(&refunds, first, owner, amount);
         assert_eq!(wallets(), [before[0] - 2 * first.fee, before[1]]);
 
-        // The DFINITY ledger is stopped: its deposit surely did not run, and the other one
-        // goes back.
+        // The DFINITY ledger is stopped: the DEX cannot tell that its deposit did not run, so
+        // the deposit waits as after a lost answer and the token closes; the other one goes
+        // back at once. Once the ledger runs again, the settle timer's fee read opens the
+        // token, the resend lands the deposit, and it goes back too.
         fund(c, &pool, owner, true, [amount; 2]);
         let before = wallets();
         let (stopped, other) = (c.fake, pool.other(c.fake));
         c.stop_ledger(stopped);
         let reply = c.open_position(owner.owner, &args);
         c.start_ledger(stopped);
-        let Err(AddLiquidityError::LedgerCallFailed { token, refunds, .. }) = reply else {
-            panic!("not LedgerCallFailed: {reply:?}");
+        let Err(AddLiquidityError::DepositPending {
+            transfer_ids,
+            refunds,
+            error: None,
+        }) = reply
+        else {
+            panic!("not DepositPending of an add that never ran: {reply:?}");
         };
-        assert_eq!(token, stopped.ledger);
+        let [pending] = transfer_ids[..] else {
+            panic!("not one pending deposit: {transfer_ids:?}");
+        };
+        let record = c.transfer(pending).expect("the deposit is open");
+        assert_eq!(record.token, stopped.ledger);
         sent_back(&refunds, other, owner, amount);
         let paid = |token: Token| if token == other { 2 * token.fee } else { 0 };
         assert_eq!(
             wallets(),
             [before[0] - paid(first), before[1] - paid(second)]
+        );
+        c.run_settle_timer();
+        assert!(c.transfer(pending).is_some());
+        c.run_settle_timer();
+        c.run_settle_timer();
+        assert!(c.transfers().is_empty());
+        assert_eq!(
+            wallets(),
+            [before[0] - 2 * first.fee, before[1] - 2 * second.fee]
         );
 
         // One answer is lost after its ledger took the deposit: the other deposit goes back at

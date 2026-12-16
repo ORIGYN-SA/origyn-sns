@@ -163,7 +163,7 @@ fn every_operation() -> Dex {
         balance_swap(trader, E18, 0),
     )
     .unwrap();
-    let mut to_wallet = balance_swap(trader, E18 / 3, u128::MAX);
+    let mut to_wallet = balance_swap(trader, E18 / 3, dex.balance(trader, dex.token(3)));
     to_wallet.to = Destination::Wallet(trader);
     dex.swap(&exact_output(&[(3, MEDIUM), (2, MEDIUM)], 1), to_wallet)
         .unwrap();

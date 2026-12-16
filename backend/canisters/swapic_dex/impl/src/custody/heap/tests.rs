@@ -202,3 +202,80 @@ fn a_takeover_is_noted_only_for_a_held_call_and_only_while_it_holds() {
     drop(guard);
     assert_eq!(taken(1), None);
 }
+
+/// A record holds a place in its token's room until it is Stuck; a Stuck record counts only
+/// against its user: the payer of a deposit, the owner of a withdrawal, never its recipient.
+/// A Stuck collection of protocol fees counts against no user. Every Stuck record counts among
+/// its token's Stuck records in all, the collection's included.
+#[test]
+fn fix_review_stuck_records_count_against_their_user_only() {
+    let deposit = saved(1);
+    let payer = candid::Principal::anonymous();
+    let owner = Account::new(candid::Principal::from_slice(&[4; 29]), None);
+    let recipient = Account::new(candid::Principal::from_slice(&[5; 29]), None);
+    let withdrawal = TransferRecord {
+        kind: TransferKind::Withdrawal { to: recipient },
+        owner: Owner::Account(owner),
+        ..deposit.clone()
+    };
+    let protocol = TransferRecord {
+        owner: Owner::Protocol,
+        ..withdrawal.clone()
+    };
+    let token = TokenId(0);
+    let made_stuck = |record: &TransferRecord| RecordCount::of(&record.after_stuck(None, NOW));
+    assert_eq!(
+        RecordCount::of(&deposit),
+        RecordCount::Open(Counted::deposit(token, payer))
+    );
+    assert_eq!(
+        RecordCount::of(&withdrawal),
+        RecordCount::Open(Counted::withdrawal(token))
+    );
+    let counts = [
+        (made_stuck(&deposit), Some(payer)),
+        (made_stuck(&withdrawal), Some(owner.owner)),
+        (made_stuck(&protocol), None),
+    ];
+    for (count, user) in counts {
+        assert_eq!(count, RecordCount::Stuck { token, user });
+        record_opened(count);
+    }
+    let mut rebuilt = Counts::default();
+    counts
+        .iter()
+        .for_each(|(count, _)| rebuilt.add_record(*count));
+    assert_eq!(open_count(token), 0);
+    assert!(rebuilt.open.is_empty());
+    for user in [payer, owner.owner] {
+        assert_eq!(stuck(user, token), 1);
+        assert_eq!(rebuilt.stuck.get(&(user, token)), Some(&1));
+    }
+    assert_eq!(stuck(recipient.owner, token), 0);
+    assert_eq!(rebuilt.stuck.len(), 2);
+    assert_eq!(stuck_in_token(token), 3);
+    assert_eq!(rebuilt.stuck_tokens, BTreeMap::from([(token, 3)]));
+    assert_eq!(stuck_in_token(TokenId(1)), 0);
+    counts.iter().for_each(|(count, _)| record_closed(*count));
+    assert_eq!((stuck(payer, token), stuck(owner.owner, token)), (0, 0));
+    assert_eq!(stuck_in_token(token), 0);
+    reset();
+}
+
+/// A ledger's switch closes and reopens, and one fee read of it runs at a time.
+#[test]
+fn fix_review_a_switch_closes_reopens_and_pings_once_at_a_time() {
+    let (token, ledger) = (TokenId(3), candid::Principal::from_slice(&[3; 10]));
+    assert!(!is_down(token));
+    close_switch(token, ledger);
+    assert!(is_down(token));
+    assert_eq!(down_ledgers(), vec![(token, ledger)]);
+    let first = ping(token);
+    assert!(first.is_some());
+    assert_eq!(ping(token), None, "one read at a time");
+    drop(first);
+    assert!(ping(token).is_some());
+    reopen_switch(token);
+    assert!(!is_down(token) && down_ledgers().is_empty());
+    reset();
+}

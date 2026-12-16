@@ -10,7 +10,7 @@ use crate::client::icrc1_icrc2_token::icrc1_transfer;
 use crate::swapic_dex_suite::setup::check_tool::with_custom_section;
 use crate::swapic_dex_suite::setup::fake_ledger::{self, FakeLedger};
 use crate::swapic_dex_suite::setup::governance::{
-    approve_token, assert_executed, assert_failed, assert_refused, voter_text, FakeSpec, SETTINGS,
+    approve_token, assert_executed, assert_failed, voter_text, FakeSpec, SETTINGS,
 };
 use crate::swapic_dex_suite::setup::ledgers::{self, LedgerCode};
 use crate::swapic_dex_suite::setup::{with_installed_dex_and_two_neurons, DexEnv};
@@ -51,9 +51,9 @@ fn code(env: &DexEnv, fake: &FakeLedger, controller: Principal) -> Vec<u8> {
     status.unwrap().module_hash.unwrap()
 }
 
-/// An approval pins the code and the controllers voters reviewed. The validator refuses a
-/// ledger with others, and a proposal whose ledger changed its code or its controllers during
-/// the vote fails when it executes: nothing is approved.
+/// An approval pins the code and the controllers voters reviewed. The executor fails a
+/// proposal whose ledger has others, whether it had them before the vote or changed its code
+/// or its controllers during the vote: nothing is approved. The validator reads no ledger.
 #[test]
 fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
     with_installed_dex_and_two_neurons(|env| {
@@ -63,7 +63,7 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
         let reviewed = code(env, &fake, minter);
         let other = random_principal();
 
-        assert_refused(
+        assert_failed(
             &env.propose_settings(vec![pinned(fake.id, &[0; 32], &[minter])]),
             &format!(
                 "action 1 of 1 (ApproveToken): the ledger's module hash is {}, not {}",
@@ -71,7 +71,7 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
                 "00".repeat(32)
             ),
         );
-        assert_refused(
+        assert_failed(
             &env.propose_settings(vec![pinned(fake.id, &reviewed, &[other])]),
             &format!(
                 "action 1 of 1 (ApproveToken): the ledger's controllers are [{minter}], not \
@@ -131,16 +131,18 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
         assert!(env.tokens().is_empty());
 
         // Pins that match, the controllers in any order: the ledger is approved, and voters
-        // read that the proposal pins its code and its controllers.
+        // read that the proposal pins its code and its controllers, as the proposal states
+        // them: the validator reads no ledger.
         let reversed: Vec<Principal> = controllers.iter().rev().copied().collect();
         let proposal = env.propose_settings(vec![pinned(fake.id, &installed, &reversed)]);
         assert_executed(&proposal);
         let text = voter_text(&proposal.unwrap());
         for part in [
-            format!("Ledger controllers: {}.", listed(&controllers)),
+            format!("Ledger controllers: {}.", listed(&reversed)),
             format!("Module hash: {}.", hex(&installed)),
-            "The proposal pins these controllers and this module hash: if the ledger has \
-             others when the proposal executes, the approval fails."
+            "The DEX reads the ledger only when the proposal executes, and the approval fails \
+             unless the ledger then answers this symbol, these decimals and this fee, lists \
+             ICRC-1 and ICRC-2, and has exactly these controllers and this module hash"
                 .to_string(),
         ] {
             assert!(text.contains(&part), "{part} is not in {text}");
@@ -155,7 +157,7 @@ fn fix_approve_token_refuses_changed_ledger_code_or_controllers() {
 
 /// An empty list of controllers is a real pin: it approves a ledger with no controllers. The
 /// DEX reads such a ledger's module hash all the same, so the module hash stays pinned: a
-/// wrong one is refused, and the token keeps the right one.
+/// wrong one fails the proposal, and the token keeps the right one.
 #[test]
 fn a_ledger_with_no_controllers_is_approved_with_an_empty_pin_and_its_module_hash() {
     with_installed_dex_and_two_neurons(|env| {
@@ -169,7 +171,7 @@ fn a_ledger_with_no_controllers_is_approved_with_an_empty_pin_and_its_module_has
             .unwrap();
         assert!(env.pic.borrow().get_controllers(fake.id).is_empty());
 
-        assert_refused(
+        assert_failed(
             &env.propose_settings(vec![pinned(fake.id, &[0; 32], &[])]),
             &format!(
                 "action 1 of 1 (ApproveToken): the ledger's module hash is {}, not {}",
@@ -194,8 +196,8 @@ fn a_ledger_with_no_controllers_is_approved_with_an_empty_pin_and_its_module_has
     });
 }
 
-/// An empty list of controllers pins a ledger with none, so the validator refuses it for a
-/// ledger that has controllers.
+/// An empty list of controllers pins a ledger with none, so the executor fails the proposal for
+/// a ledger that has controllers.
 #[test]
 fn an_empty_controller_pin_refuses_a_ledger_that_has_controllers() {
     with_installed_dex_and_two_neurons(|env| {
@@ -204,7 +206,7 @@ fn an_empty_controller_pin_refuses_a_ledger_that_has_controllers() {
         let fake = env.install_fake(minter, &TOKEN);
         let reviewed = code(env, &fake, minter);
 
-        assert_refused(
+        assert_failed(
             &env.propose_settings(vec![pinned(fake.id, &reviewed, &[])]),
             &format!(
                 "action 1 of 1 (ApproveToken): the ledger's controllers are [{minter}], not []"

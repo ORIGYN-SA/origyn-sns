@@ -1,11 +1,13 @@
 //! The trading calls: `create_pool`, `swap`, `quote`, `quote_many` and the liquidity calls,
 //! built on custody's deposits and withdrawals and on core's operations.
 //!
-//! A call that changes state runs its checks and its core operation on a throwaway overlay
-//! before anything moves, then the caps, then its wallet deposits, all at once. Then, with no
-//! await in between, it runs the operation again on fresh state and makes one commit, which
-//! also credits the landed deposits. Its withdrawals go out after that commit. Landed
-//! deposits a call cannot use go back in one refund commit.
+//! A call that changes state runs its checks before anything moves, then the caps, then its
+//! wallet deposits, all at once. Then, with no await in between, it runs its core operation on
+//! fresh state and makes one commit, which also credits the landed deposits. Its withdrawals
+//! go out after that commit. Landed deposits a call cannot use go back in one refund commit.
+//! The liquidity add also runs its core operation on a throwaway overlay before its deposits,
+//! as the deposit amounts follow from it; a wallet swap deposits what its arguments name and
+//! runs the swap only once the deposit landed.
 
 pub mod checks;
 mod deliveries;

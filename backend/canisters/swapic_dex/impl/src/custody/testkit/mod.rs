@@ -306,6 +306,17 @@ pub fn lost<T, E>() -> LedgerOutcome<T, E> {
     }
 }
 
+/// A lost answer closed the switch of `ledger`'s token, as any answer a ledger does not give
+/// does. Reopens it as a fee read that answered would, for a test about something else: the
+/// settle timer then resends at once instead of one run later.
+pub fn reopen(ledger: Principal) {
+    let token = super::heap::down_ledgers()
+        .into_iter()
+        .find_map(|(token, down)| (down == ledger).then_some(token))
+        .unwrap_or_else(|| panic!("{ledger} is not down: a lost answer closes its switch"));
+    super::heap::reopen_switch(token);
+}
+
 /// The IC refused the call before the ledger ran any code.
 pub fn not_run<T, E>() -> LedgerOutcome<T, E> {
     LedgerOutcome::Rejected {

@@ -4,16 +4,24 @@ use icrc_ledger_types::icrc1::account::Account as IcrcAccount;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use swapic_dex_api_canister::{Account as WireAccount, PauseSwitch as WirePauseSwitch};
 use swapic_dex_core::events::EventKind;
-use swapic_dex_core::journal::{deposit_memo, memo, DepositCall, ErrorText, TransferState};
+use swapic_dex_core::journal::{
+    deposit_memo, memo, DepositCall, ErrorText, Owner, Purpose, TransferKind, TransferRecord,
+    TransferState,
+};
+use swapic_dex_core::store::StoreMut;
 use swapic_dex_core::types::{PauseState, TransferId};
 
 use super::*;
-use crate::custody::fail_commits;
 use crate::custody::testkit::*;
+use crate::custody::{fail_commits, MAX_STUCK_PER_TOKEN, MAX_STUCK_PER_USER};
 use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
-use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
+use crate::state::mutate_state;
+use crate::testing::{
+    ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, GOVERNANCE, START,
+};
+use swapic_dex_api_canister::deposit::DepositError;
 
 const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
@@ -378,6 +386,23 @@ fn a_lost_answer_is_a_pending_withdrawal_and_the_balance_stays_paid() {
     assert_eq!(balance(alice(), token), 490);
 }
 
+/// Dustin's finding: a DFINITY ledger writes the block, then awaits the archiving of old
+/// blocks before it replies, so a trap after that await rejects a transfer that happened. A
+/// CanisterError used to read as "nothing ran" and gave `amount + fee` back, so the payer
+/// could withdraw again out of other users' funds. Now it is a lost answer: the balance stays
+/// paid and the record waits for the settle timer's identical resend.
+#[test]
+fn fix_review_a_trapped_dfinity_ledger_leaves_the_withdrawal_pending() {
+    let (custody, _, icrc, token) = funded();
+    icrc.reply_transfer(callee_failed());
+    let reply = run(custody.withdraw(withdraw_args(ledger(1), 500))).unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    let record = only_record();
+    assert_eq!(record.state, TransferState::Unknown { since: START });
+    assert!(record.any_unknown);
+    assert_eq!(balance(alice(), token), 490, "nothing credited back");
+}
+
 #[test]
 fn finding_10_badfee_rereads_fee_and_the_withdraw_reply_names_both_fees() {
     let (custody, _, icrc, token) = funded();
@@ -678,4 +703,189 @@ fn a_withdrawal_record_needs_an_amount_whose_total_fits() {
             }))
         );
     });
+}
+
+/// A user has at most `MAX_STUCK_PER_USER`, 32, Stuck records of a token. Stuck records hold
+/// no place in the token's room, so this cap is what bounds them: at 32, alice's new
+/// transfers of the token are refused at once with nothing written, while bob's still start,
+/// and so do alice's transfers of another token. An upgrade counts them again.
+#[test]
+fn fix_review_a_user_has_at_most_32_stuck_records_of_a_token() {
+    let (custody, env, icrc) = setup();
+    let token = approve_other(&env, 1);
+    let other = approve(&env, 2);
+    fund(&env, alice(), token, 1_000);
+    fund(&env, alice(), other, 1_000);
+    fund(&env, bob(), token, 1_000);
+    assert_eq!(MAX_STUCK_PER_USER, 32);
+    for count in 1..=32 {
+        icrc.reply_transfer(lost());
+        let reply = run(custody.withdraw(withdraw_args(ledger(1), 1))).unwrap();
+        assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+        assert_eq!(heap::stuck(alice().owner, token), count);
+        reopen(ledger(1));
+    }
+    assert_eq!(heap::used_room(token), 0);
+    let capped = CommonError::TooManyStuckTransfers {
+        token: ledger(1),
+        max: 32,
+    };
+    let before = (dump(), log_len());
+    let withdraw = |byte| run(custody.withdraw(withdraw_args(ledger(byte), 1)));
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped.clone())));
+    let deposit = run(custody.deposit(deposit_args(ledger(1), 300)));
+    assert_eq!(deposit, Err(DepositError::Rejected(capped.clone())));
+    assert_eq!(
+        (dump(), log_len()),
+        before,
+        "a refused call commits nothing"
+    );
+    assert_eq!(icrc.calls().len(), 32);
+    heap::reset();
+    custody.restore(Vec::new());
+    assert_eq!(
+        heap::stuck(alice().owner, token),
+        32,
+        "an upgrade counts them again"
+    );
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped)));
+    icrc.reply_transfer(executed_at(1));
+    assert!(withdraw(2).is_ok(), "another token is not held back");
+    env.set_caller(bob().owner);
+    icrc.reply_transfer(executed_at(2));
+    assert!(withdraw(1).is_ok(), "other users are not held back");
+}
+
+/// The first id of the records `fix_review_a_token_has_at_most_10000_stuck_records_in_all`
+/// writes, far above any id a call of the test allocates.
+const WRITTEN: u64 = 1_000_000;
+
+/// A Stuck deposit of 5 of `token` by `payer`, saved as journal record `id`.
+fn stuck_deposit(token: TokenId, id: u64, payer: Principal) -> TransferRecord {
+    let call = DepositCall {
+        token,
+        from: Account::new(payer, None),
+        amount: 5,
+        purpose: Purpose::Deposit,
+        memo: deposit_memo(id),
+        created_at_time: START,
+    };
+    call.record(TransferId(id), EventId(0))
+        .after_stuck(None, START)
+}
+
+/// A token has at most `MAX_STUCK_PER_TOKEN`, 10,000, Stuck records in all, whoever's they
+/// are: principals cost nothing, so the cap per user alone does not bound the journal. The
+/// test writes 9,999 Stuck records straight into the journal, as an upgrade finds them: 32 of
+/// carol's, a protocol fee collection and 9,966 of as many other users. An upgrade counts
+/// them; Stuck records keep no settle run going. At 9,999 calls still start (carol, at her
+/// own cap, excepted): dave's withdrawal starts and waits. Alice's withdrawal, whose answer is
+/// lost, makes the 10,000th, and from then on every user's new transfers of the token,
+/// deposits and withdrawals, are refused at once with nothing written and no ledger call;
+/// carol is told her own cap first. Dave's call, admitted before the cap, makes the 10,001st
+/// and the refusals stand. Another token and the executors of SNS governance go on. An
+/// upgrade counts all 10,001 again, and one settle run over them sends nothing and stops.
+/// Restore and each run read each record at most once (see `counts` and
+/// `any_record_to_settle`), so this cap bounds what they read for the token.
+#[test]
+fn fix_review_a_token_has_at_most_10000_stuck_records_in_all() {
+    let (custody, env, icrc) = setup();
+    let token = approve_other(&env, 1);
+    let other = approve(&env, 2);
+    assert_eq!(MAX_STUCK_PER_TOKEN, 10_000);
+    let (carol, dave) = (user(3), user(4));
+    for owner in [alice().owner, bob().owner, carol, dave, user(5)] {
+        fund(&env, Account::new(owner, None), token, 1_000);
+    }
+    fund(&env, bob(), other, 1_000);
+    mutate_state(|state| {
+        for n in 0..9_999u64 {
+            let id = WRITTEN + n;
+            let record = match n {
+                0..32 => stuck_deposit(token, id, carol),
+                32 => TransferRecord {
+                    kind: TransferKind::Withdrawal { to: alice() },
+                    owner: Owner::Protocol,
+                    ..stuck_deposit(token, id, carol)
+                },
+                _ => stuck_deposit(token, id, Principal::from_slice(&n.to_be_bytes())),
+            };
+            state.store.write_transfer(TransferId(id), Some(record));
+        }
+    });
+    heap::reset();
+    custody.restore(Vec::new());
+    assert_eq!(heap::stuck_in_token(token), 9_999);
+    assert_eq!(heap::stuck(carol, token), 32);
+    assert!(
+        env.timer_times().is_empty(),
+        "Stuck records keep no run going"
+    );
+    let capped = |max| CommonError::TooManyStuckTransfers {
+        token: ledger(1),
+        max,
+    };
+    let withdraw = |caller, byte| {
+        env.set_caller(caller);
+        run(custody.withdraw(withdraw_args(ledger(byte), 1)))
+    };
+    assert_eq!(withdraw(carol, 1), Err(WithdrawError::Rejected(capped(32))));
+    let dave_answer = icrc.hold_transfer();
+    env.set_caller(dave);
+    let mut dave_call = {
+        let custody = custody.clone();
+        start(async move { custody.withdraw(withdraw_args(ledger(1), 1)).await })
+    };
+    assert!(dave_call.poll().is_none(), "dave's call waits");
+    icrc.reply_transfer(lost());
+    let reply = withdraw(alice().owner, 1).unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    reopen(ledger(1));
+    assert_eq!(heap::stuck_in_token(token), 10_000);
+    let calls = icrc.calls().len();
+    let before = (dump(), log_len());
+    for caller in [bob().owner, alice().owner, user(5)] {
+        let reply = withdraw(caller, 1);
+        assert_eq!(reply, Err(WithdrawError::Rejected(capped(10_000))));
+    }
+    env.set_caller(bob().owner);
+    let deposit = run(custody.deposit(deposit_args(ledger(1), 300)));
+    assert_eq!(deposit, Err(DepositError::Rejected(capped(10_000))));
+    let own_cap = withdraw(carol, 1);
+    assert_eq!(
+        own_cap,
+        Err(WithdrawError::Rejected(capped(32))),
+        "hers first"
+    );
+    assert_eq!(
+        (dump(), log_len()),
+        before,
+        "a refused call commits nothing"
+    );
+    assert_eq!(icrc.calls().len(), calls, "and calls no ledger");
+    dave_answer.send(lost()).unwrap();
+    let reply = dave_call.poll().unwrap().unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    reopen(ledger(1));
+    assert_eq!(heap::stuck_in_token(token), 10_001);
+    let reply = withdraw(bob().owner, 1);
+    assert_eq!(reply, Err(WithdrawError::Rejected(capped(10_000))));
+    icrc.reply_transfer(executed_at(1));
+    assert!(withdraw(bob().owner, 2).is_ok(), "another token goes on");
+    assert!(custody.admit_sns(GOVERNANCE, &[(token, ledger(1))]).is_ok());
+    heap::reset();
+    custody.restore(Vec::new());
+    assert_eq!(heap::stuck_in_token(token), 10_001, "an upgrade counts all");
+    let users = [carol, alice().owner, dave, bob().owner];
+    let counted = users.map(|owner| heap::stuck(owner, token));
+    assert_eq!(counted, [32, 1, 1, 0]);
+    let reply = withdraw(bob().owner, 1);
+    assert_eq!(reply, Err(WithdrawError::Rejected(capped(10_000))));
+    assert_eq!(withdraw(carol, 1), Err(WithdrawError::Rejected(capped(32))));
+    let calls = icrc.calls().len();
+    custody.ensure_timer();
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
+    assert_eq!(icrc.calls().len(), calls, "a run sends no Stuck record");
+    assert!(env.timer_times().is_empty());
 }

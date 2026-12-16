@@ -257,17 +257,16 @@ fn a_wallet_swap_deposits_the_input_and_withdraws_what_lands() {
 fn the_minimum_out_counts_what_lands_after_the_fee() {
     let market = market();
     let route_out = amount(&quote_in(&[1, 2], 1_000).amount_out);
-    let args = exact_input(&[1, 2], 1_000, route_out - 9, wallet(), to_wallet());
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let args = exact_input(&[1, 2], 1_000, route_out - 9, dex_balance(), to_wallet());
     assert_eq!(
-        swap_now(&market, &args),
-        Err(SwapError::Rejected(SwapFailure::TooLittleReceived {
+        refused_moving_nothing(&market, &args),
+        SwapFailure::TooLittleReceived {
             amount_out: nat(route_out - 10),
             amount_out_minimum: nat(route_out - 9),
-        }))
+        }
     );
-    assert!(market.icrc.calls().is_empty(), "refused before any deposit");
     let args = exact_input(&[1, 2], 1_000, route_out, dex_balance(), to_dex());
-    fund(&market.env, alice(), market.tokens[0], 1_000);
     let ok = swap_now(&market, &args).unwrap();
     assert_eq!(ok.amount_out, nat(route_out), "a DEX balance pays no fee");
     assert_books();
@@ -352,19 +351,29 @@ fn an_unused_input_at_or_below_the_fee_stays_in_the_dex_balance() {
     assert_books();
 }
 
+/// A wallet swap deposits before the swap's math runs, so an output that nothing would land
+/// of after the fee is found once the deposit landed: the deposit goes back, here to the DEX
+/// balance, as 8 is below the fee of a withdrawal. From a DEX balance the same swap is refused
+/// with nothing moved.
 #[test]
-fn nothing_landing_after_the_fee_is_refused_before_any_deposit() {
+fn nothing_landing_after_the_fee_gives_the_deposit_back() {
     let market = market();
     let route_out = amount(&quote_in(&[1, 2], 8).amount_out);
+    let below_fee = SwapFailure::AmountOutBelowFee {
+        amount_out: nat(route_out),
+        fee: nat(10),
+    };
+    market.icrc.reply_transfer_from(executed_at(3));
     let args = exact_input(&[1, 2], 8, 0, wallet(), to_wallet());
-    assert_eq!(
-        swap_now(&market, &args),
-        Err(SwapError::Rejected(SwapFailure::AmountOutBelowFee {
-            amount_out: nat(route_out),
-            fee: nat(10),
-        }))
-    );
-    assert!(market.icrc.calls().is_empty());
+    let reply = swap_now(&market, &args);
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, below_fee);
+    assert_eq!(*refund, credit(alice(), 1, 8, 8));
+    let args = exact_input(&[1, 2], 8, 0, dex_balance(), to_wallet());
+    assert_eq!(refused_moving_nothing(&market, &args), below_fee);
+    assert_books();
 }
 
 #[test]
@@ -380,6 +389,92 @@ fn a_dex_balance_without_the_input_refuses_the_swap() {
             required: nat(1_000),
         }))
     );
+}
+
+/// An exact output from a DEX balance is refused for that balance when it holds less than
+/// the maximum input, before the route is walked, even when the route would take less.
+#[test]
+fn fix_review_an_exact_output_needs_its_maximum_in_the_dex_balance() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 999);
+    let args = exact_output(&[1, 2], 10, 1_000, dex_balance(), to_dex());
+    assert_eq!(
+        refused_moving_nothing(&market, &args),
+        SwapFailure::InsufficientDexBalance {
+            token: ledger(1),
+            balance: nat(999),
+            required: nat(1_000),
+        }
+    );
+    let args = exact_output(&[1, 2], 10, 999, dex_balance(), to_dex());
+    assert!(swap_now(&market, &args).is_ok());
+    assert_books();
+}
+
+/// An exact output takes at least 1 of its input, so one whose maximum input is 0 is refused
+/// in the checks, with `TooMuchRequested` for that least input: before admission, before any
+/// deposit and before the route is walked, from a wallet as from a DEX balance, on one hop and
+/// on two. Admission refuses every call that reaches a ledger here, so the reply shows the
+/// checks came first. Nothing is reserved or stored, no ledger is called and no line is
+/// logged. With a maximum of 1 the checks pass, and admission refuses.
+#[test]
+fn fix_review_an_exact_output_with_a_zero_maximum_is_refused_before_admission() {
+    let market = market();
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_in_flight_per_caller = 0;
+    });
+    let refusal = SwapFailure::TooMuchRequested {
+        amount_in: nat(1),
+        amount_in_maximum: nat(0),
+    };
+    let ends = [
+        (wallet(), to_dex()),
+        (wallet(), to_wallet()),
+        (dex_balance(), to_dex()),
+        (dex_balance(), to_wallet()),
+    ];
+    for ledgers in [&[1, 2][..], &[1, 2, 3]] {
+        for (from, to) in ends.clone() {
+            let args = exact_output(ledgers, 10, 0, from, to);
+            let (failure, lines) = error_lines(|| refused_moving_nothing(&market, &args));
+            assert_eq!(failure, refusal, "{ledgers:?}");
+            assert!(lines.is_empty(), "{lines:?}");
+            let rooms = market.tokens[..3].iter().map(|token| used_room(*token));
+            assert!(rooms.into_iter().all(|room| room == 0));
+            assert_eq!(waiting(), 0);
+        }
+    }
+    let args = exact_output(&[1, 2], 10, 1, wallet(), to_dex());
+    assert_eq!(
+        swap_now(&market, &args),
+        Err(SwapError::Rejected(SwapFailure::TooManyInFlight))
+    );
+    assert!(market.icrc.calls().is_empty());
+}
+
+/// Alice swaps from her DEX balance to bob's wallet and the ledger refuses the transfer: the
+/// output comes back to alice's DEX balance, the payer's, never to bob's.
+#[test]
+fn fix_review_a_refused_output_goes_back_to_the_payer() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let refused = icrc_ledger_types::icrc1::transfer::TransferError::TemporarilyUnavailable;
+    market.icrc.reply_transfer(refusal(refused.clone()));
+    let to_bob = api::Destination::Wallet {
+        account: Some(account_to_wire(&bob())),
+    };
+    let args = exact_input(&[1, 2], 1_000, 0, dex_balance(), to_bob);
+    let ok = swap_now(&market, &args).unwrap();
+    let WireDelivery::Wallet(withdrawal) = &ok.delivery else {
+        panic!("not a withdrawal: {:?}", ok.delivery);
+    };
+    assert_eq!(withdrawal.to, account_to_wire(&bob()));
+    assert_eq!(withdrawal.status, WithdrawalStatus::Failed(refused));
+    let total = amount(&withdrawal.amount) + amount(&withdrawal.fee);
+    assert_eq!(balance(alice(), market.tokens[1]), total);
+    assert_eq!(balance(bob(), market.tokens[1]), 0);
+    assert!(records().is_empty());
+    assert_books();
 }
 
 #[test]
@@ -777,7 +872,12 @@ fn a_swap_deposit_whose_lost_answer_the_dex_cannot_save_may_land() {
     );
     assert_eq!((waiting(), records()), (1, Vec::new()));
     assert_eq!(log_len(), start);
-    // It had landed: the settle timer saves the call and sends the deposit back once.
+    // It had landed: the settle timer saves the call and sends the deposit back once. The lost
+    // answer closed the token's switch, so the run that saves the call reads the ledger's fee,
+    // which opens it again, and the next run sends the call again.
+    market
+        .icrc
+        .reply_fee(crate::ledger::LedgerOutcome::Ok(nat(10)));
     market
         .icrc
         .reply_transfer_from(refusal(TransferFromError::Duplicate {
@@ -785,6 +885,9 @@ fn a_swap_deposit_whose_lost_answer_the_dex_cannot_save_may_land() {
         }));
     market.icrc.reply_transfer(executed_at(8));
     market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!(records().len(), 1);
+    market.env.advance(Duration::from_secs(60));
     market.env.run_due_timers();
     assert_eq!((waiting(), records()), (0, Vec::new()));
     assert_eq!(refunds_since(start).len(), 1);
@@ -1115,11 +1218,18 @@ fn icpswap_2026_12_02_zero_output_swap_changes_nothing_from_a_wallet() {
         "{reasons:?}"
     );
     assert!(records().is_empty() && waiting() == 0);
-    // Tried again, the swap is refused before its deposit is asked for.
-    assert_eq!(
-        refused_moving_nothing(&market, &args),
-        SwapFailure::ZeroOutput { pool: key(1, 2) }
-    );
+    // Tried again, the deposit comes first and goes back again: no dry run guesses the
+    // output before it.
+    market.icrc.reply_transfer_from(executed_at(9));
+    market.icrc.reply_transfer(executed_at(10));
+    let reply = swap_now(&market, &args);
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, SwapFailure::ZeroOutput { pool: key(1, 2) });
+    assert_eq!(*refund, withdrawal(1, 1, 10, 10));
+    assert_eq!(swaps_since(start), 0);
+    assert!(records().is_empty() && waiting() == 0);
     assert_books();
 }
 
@@ -1144,7 +1254,6 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
     for token in market.tokens {
         fund(&market.env, alice(), token, 10 * DEPTH);
     }
-    let max = 10 * DEPTH;
     let cases: [(&[u8], bool, u128); 10] = [
         (&[1, 2], true, 3),
         (&[2, 1], true, 50_000),
@@ -1158,6 +1267,9 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
         (&[2, 3], true, 2 * DEPTH),
     ];
     for (ledgers, exact_in, amount_given) in cases {
+        // An exact output's maximum is all alice holds of the input: her DEX balance must
+        // hold it before the math runs.
+        let max = balance(alice(), market.tokens[usize::from(ledgers[0]) - 1]);
         let args = match exact_in {
             true => exact_input(ledgers, amount_given, 0, dex_balance(), to_dex()),
             false => exact_output(ledgers, amount_given, max, dex_balance(), to_dex()),
@@ -1215,6 +1327,7 @@ fn icpswap_2026_12_02_no_price_move_without_payment() {
     run(crate::flows::open_position(&market.custody, &above)).unwrap();
     market.env.set_caller(alice().owner);
     let gap = key(1, 3);
+    let max = balance(alice(), market.tokens[0]).min(balance(alice(), market.tokens[2]));
     for amount_given in [1, 2, 3, 10, 1_000, 1_000_000] {
         for exact_in in [true, false] {
             let args = match exact_in {
@@ -1653,6 +1766,123 @@ fn fix_wallet_swap_output_reserves_room() {
         (used_room(token1), used_room(token2), used_room(token3)),
         (0, 0, 0)
     );
+    assert_books();
+}
+
+/// Dustin's flood at the default limits: 32 principals try to keep 1,000 wallet swaps from
+/// tokens 1 and 3 into token 2 in flight, each with no approval, so its deposit is held and
+/// then refused. Each swap deposits, so it is an entry for token 2 as well: the places held
+/// for their outputs fill only the entry part of token 2's room (750 of 1,000), and the last
+/// 250 are refused. Bob's withdrawal of token 2 and his DEX balance swap into token 2, both
+/// exits, still go through. Once the deposits are refused, no attacker holds anything.
+#[test]
+fn fix_review_held_wallet_swaps_cannot_take_the_exit_share_of_their_output() {
+    let market = market();
+    let [token1, token2, token3, ..] = market.tokens;
+    let releases: Vec<_> = (0..1_000)
+        .map(|_| market.icrc.hold_transfer_from())
+        .collect();
+    let mut held = Vec::new();
+    let mut refused = 0;
+    for index in 0..1_000u32 {
+        let attacker = user(10 + u8::try_from(index / 32).unwrap());
+        market.env.set_caller(attacker);
+        let input = if index % 2 == 0 { 1 } else { 3 };
+        let args = exact_input(&[input, 2], 1_000, 0, wallet(), to_wallet());
+        let custody = market.custody.clone();
+        let mut call = start(async move { swap(&custody, &args).await });
+        match call.poll() {
+            None => held.push(call),
+            Some(reply) => {
+                assert_eq!(
+                    reply,
+                    Err(SwapError::Rejected(SwapFailure::TokenBusy {
+                        token: ledger(2)
+                    }))
+                );
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!((held.len(), refused), (750, 250));
+    assert_eq!(used_room(token2), 750);
+    market.env.set_caller(bob().owner);
+    fund(&market.env, bob(), token2, 1_000);
+    market.icrc.reply_transfer(executed_at(1));
+    let withdraw = api::withdraw::WithdrawArgs {
+        token: ledger(2),
+        amount: nat(500),
+        subaccount: None,
+        to: None,
+    };
+    assert!(run(market.custody.withdraw(withdraw)).is_ok());
+    fund(&market.env, bob(), token1, 1_000);
+    market.icrc.reply_transfer(executed_at(2));
+    let into_2 = exact_input(&[1, 2], 1_000, 0, dex_balance(), to_wallet());
+    assert!(swap_now(&market, &into_2).is_ok());
+    for release in releases {
+        let _ = release.send(refusal(TransferFromError::InsufficientAllowance {
+            allowance: nat(0),
+        }));
+    }
+    for mut call in held {
+        assert!(matches!(
+            call.poll().unwrap(),
+            Err(SwapError::DepositFailed(_))
+        ));
+    }
+    for index in 0..32u8 {
+        let attacker = Account::new(user(10 + index), None);
+        for token in [token1, token2, token3] {
+            assert_eq!(balance(attacker, token), 0);
+        }
+    }
+    assert_eq!(
+        (used_room(token1), used_room(token2), used_room(token3)),
+        (0, 0, 0)
+    );
+    assert_books();
+}
+
+/// While the ledger of token 2 is down, swaps on DEX balances go on, into token 2 too, and a
+/// swap that would deposit or withdraw token 2 is refused at once with nothing written.
+#[test]
+fn fix_review_dex_balance_trading_goes_on_while_a_ledger_is_down() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 10_000);
+    fund(&market.env, alice(), market.tokens[1], 10_000);
+    market
+        .icrc
+        .reply_transfer(crate::ledger::LedgerOutcome::CalleeFailed {
+            reject_code: 5,
+            message: swapic_dex_core::journal::ErrorText::new("the ledger is stopped"),
+        });
+    let withdraw = api::withdraw::WithdrawArgs {
+        token: ledger(2),
+        amount: nat(100),
+        subaccount: None,
+        to: None,
+    };
+    assert!(run(market.custody.withdraw(withdraw)).is_ok());
+    let down = Err(SwapError::Rejected(SwapFailure::LedgerDown {
+        token: ledger(2),
+    }));
+    let before = log_len();
+    for args in [
+        exact_input(&[1, 2], 1_000, 0, dex_balance(), to_wallet()),
+        exact_input(&[2, 1], 1_000, 0, wallet(), to_dex()),
+    ] {
+        assert_eq!(swap_now(&market, &args), down);
+    }
+    assert_eq!(log_len(), before, "a refused swap commits nothing");
+    let calls = market.icrc.calls().len();
+    for args in [
+        exact_input(&[1, 2], 1_000, 0, dex_balance(), to_dex()),
+        exact_input(&[2, 1], 1_000, 0, dex_balance(), to_dex()),
+    ] {
+        assert!(swap_now(&market, &args).is_ok());
+    }
+    assert_eq!(market.icrc.calls().len(), calls, "no ledger call");
     assert_books();
 }
 

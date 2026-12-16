@@ -1,16 +1,19 @@
 //! Ledger outcomes of transfer calls as the journal reads them.
 //!
 //! A ledger refusal keeps the ledger's own error for the caller's reply, with a long message
-//! cut. A number the ledger sends that does not fit 128 bits (a block index, a fee, a
-//! balance) makes no answer the DEX can use, so the answer counts as unknown, as a reply that
-//! does not decode does. CanisterReject and CanisterError prove nothing ran only on a DFINITY
-//! ledger; another ledger may have moved the tokens before it failed.
+//! cut. A refusal is a refusal whatever its numbers: a number the DEX only reports (an
+//! allowance, a balance, a minimum burn amount, an error code) that does not fit 128 bits
+//! reads as `u128::MAX` in the journal form. A number the DEX acts on (a block index, a
+//! duplicate's block, an expected fee) that does not fit makes no answer the DEX can use, so
+//! the answer counts as unknown, as a reply that does not decode does. CanisterReject and CanisterError prove nothing on any ledger: even
+//! DFINITY's ledgers write the block and then await the archiving of old blocks before they
+//! reply, so a trap after that await rejects a transfer that happened. The DEX treats such
+//! an answer as lost, and the settle timer sends the identical call again.
 
 use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_core::journal::{ErrorText, LedgerError, LedgerReply};
-use swapic_dex_core::types::LedgerKind;
 
 use crate::ledger::LedgerOutcome;
 use crate::wire::u128_from_nat;
@@ -67,14 +70,15 @@ impl<E> Answer<E> {
 /// A ledger refusal the DEX reads: the ICRC-1 `TransferError` or the ICRC-2
 /// `TransferFromError`.
 pub trait IcrcError: Clone {
-    /// The refusal as the journal stores it; `None` when a number in it does not fit 128 bits.
+    /// The refusal as the journal stores it: a number the DEX only reports saturates at
+    /// `u128::MAX`; `None` when a number the DEX acts on does not fit 128 bits.
     fn to_journal(&self) -> Option<LedgerError>;
     /// The same refusal with a long message cut to the error text limit.
     fn cut(self) -> Self;
 }
 
-/// What `outcome`, the outcome of a transfer call to a ledger of `kind`, means.
-pub fn answer<E: IcrcError>(outcome: LedgerOutcome<Nat, E>, kind: LedgerKind) -> Answer<E> {
+/// What `outcome`, the outcome of a transfer call to a ledger of any kind, means.
+pub fn answer<E: IcrcError>(outcome: LedgerOutcome<Nat, E>) -> Answer<E> {
     match outcome {
         LedgerOutcome::Ok(block) => match u128_from_nat(&block) {
             Some(block_index) => Answer::Executed { block_index },
@@ -87,14 +91,10 @@ pub fn answer<E: IcrcError>(outcome: LedgerOutcome<Nat, E>, kind: LedgerKind) ->
             },
             None => beyond_128_bits("error"),
         },
-        LedgerOutcome::CalleeFailed { message, .. } => match kind {
-            LedgerKind::Dfinity => Answer::Rejected { message },
-            LedgerKind::Other => Answer::Unknown { message },
-        },
         LedgerOutcome::Rejected { message, .. } => Answer::Rejected { message },
-        LedgerOutcome::Unknown { message, .. } | LedgerOutcome::DecodeFailed { message } => {
-            Answer::Unknown { message }
-        }
+        LedgerOutcome::CalleeFailed { message, .. }
+        | LedgerOutcome::Unknown { message, .. }
+        | LedgerOutcome::DecodeFailed { message } => Answer::Unknown { message },
     }
 }
 
@@ -106,8 +106,17 @@ fn beyond_128_bits<E>(what: &str) -> Answer<E> {
     }
 }
 
-fn amount(value: &Nat) -> Option<u128> {
+/// A number the DEX acts on: a block index, a duplicate's block or an expected fee. `None`
+/// when it does not fit 128 bits.
+fn acted_on(value: &Nat) -> Option<u128> {
     u128_from_nat(value)
+}
+
+/// A number the DEX only reports: an allowance, a balance, a minimum burn amount or an error
+/// code. One that does not fit 128 bits reads as `u128::MAX`; the caller's reply keeps the
+/// ledger's exact number.
+fn reported(value: &Nat) -> u128 {
+    u128_from_nat(value).unwrap_or(u128::MAX)
 }
 
 fn cut_message(message: &str) -> String {
@@ -118,13 +127,13 @@ impl IcrcError for TransferError {
     fn to_journal(&self) -> Option<LedgerError> {
         Some(match self {
             Self::BadFee { expected_fee } => LedgerError::BadFee {
-                expected_fee: amount(expected_fee)?,
+                expected_fee: acted_on(expected_fee)?,
             },
             Self::BadBurn { min_burn_amount } => LedgerError::BadBurn {
-                min_burn_amount: amount(min_burn_amount)?,
+                min_burn_amount: reported(min_burn_amount),
             },
             Self::InsufficientFunds { balance } => LedgerError::InsufficientFunds {
-                balance: amount(balance)?,
+                balance: reported(balance),
             },
             Self::TooOld => LedgerError::TooOld,
             Self::CreatedInFuture { ledger_time } => LedgerError::CreatedInFuture {
@@ -132,13 +141,13 @@ impl IcrcError for TransferError {
             },
             Self::TemporarilyUnavailable => LedgerError::TemporarilyUnavailable,
             Self::Duplicate { duplicate_of } => LedgerError::Duplicate {
-                duplicate_of: amount(duplicate_of)?,
+                duplicate_of: acted_on(duplicate_of)?,
             },
             Self::GenericError {
                 error_code,
                 message,
             } => LedgerError::GenericError {
-                error_code: amount(error_code)?,
+                error_code: reported(error_code),
                 message: ErrorText::new(message),
             },
         })
@@ -162,30 +171,30 @@ impl IcrcError for TransferFromError {
     fn to_journal(&self) -> Option<LedgerError> {
         Some(match self {
             Self::BadFee { expected_fee } => LedgerError::BadFee {
-                expected_fee: amount(expected_fee)?,
+                expected_fee: acted_on(expected_fee)?,
             },
             Self::BadBurn { min_burn_amount } => LedgerError::BadBurn {
-                min_burn_amount: amount(min_burn_amount)?,
+                min_burn_amount: reported(min_burn_amount),
             },
             Self::InsufficientFunds { balance } => LedgerError::InsufficientFunds {
-                balance: amount(balance)?,
+                balance: reported(balance),
             },
             Self::InsufficientAllowance { allowance } => LedgerError::InsufficientAllowance {
-                allowance: amount(allowance)?,
+                allowance: reported(allowance),
             },
             Self::TooOld => LedgerError::TooOld,
             Self::CreatedInFuture { ledger_time } => LedgerError::CreatedInFuture {
                 ledger_time: *ledger_time,
             },
             Self::Duplicate { duplicate_of } => LedgerError::Duplicate {
-                duplicate_of: amount(duplicate_of)?,
+                duplicate_of: acted_on(duplicate_of)?,
             },
             Self::TemporarilyUnavailable => LedgerError::TemporarilyUnavailable,
             Self::GenericError {
                 error_code,
                 message,
             } => LedgerError::GenericError {
-                error_code: amount(error_code)?,
+                error_code: reported(error_code),
                 message: ErrorText::new(message),
             },
         })

@@ -1,7 +1,9 @@
-//! The `swap` call: the checks and the core swap on a throwaway overlay, the caps, the
-//! wallet deposit of the route's input, the core swap again on fresh state in one commit
-//! that also credits the deposit, then the withdrawals of the output and of an exact
-//! output's unused input, sent together.
+//! The `swap` call. From DEX balances: the checks and the core swap on an overlay, the caps,
+//! and the commit, with no await between them. From a wallet: the checks (pauses, route
+//! shape, amounts, limits) and the caps, the wallet deposit of the route's input, then the
+//! checks and the core swap once, on fresh state, in one commit that also credits the
+//! deposit, or the deposit's refund when the swap cannot run. Then the withdrawals of the
+//! output and of an exact output's unused input, sent together.
 //!
 //! Once the swap is committed the reply is `Ok`, with each withdrawal's status, so a retry
 //! never swaps twice.
@@ -18,7 +20,7 @@ use swapic_dex_core::ops::{self, Commit, Destination};
 use swapic_dex_core::store::{Changes, Overlay, Store};
 use swapic_dex_core::types::EventId;
 
-use super::checks::{check_swap, provisional_receipt, CheckedSwap, Refusal};
+use super::checks::{check_swap, CheckedSwap, Refusal};
 use super::deliveries::{self, Slot};
 use super::{
     admit, deposit_requests, give_back, next_commit, operation_failed, unsaved_failure, GivenBack,
@@ -41,49 +43,43 @@ where
     let caller = custody.env().caller();
     reject_anonymous(caller).map_err(|error| SwapError::Rejected(error.into()))?;
     let dex = custody.env().canister_id();
-    let build_now = |paying| {
+    let build_now = |deposit| {
         let commit = next_commit(custody);
-        read_state(|state| build(&state.store, caller, dex, commit, args, paying))
+        read_state(|state| build(&state.store, caller, dex, commit, args, deposit))
     };
-    let dry = build_now(Paying::Provisional).map_err(SwapError::Rejected)?;
-    let _guard = admit(custody, caller, &reached(&dry.checked))
-        .map_err(|error| SwapError::Rejected(error.into()))?;
-    if dry.checked.args.source == Source::DexBalance {
-        // Nothing was awaited since the build, so it commits as it is.
-        return finish(custody, dry, None, None).await;
-    }
-    // A wallet output opens its withdrawal only in finish's commit, after the deposit's await:
-    // its room is held from admission, so calls admitted meanwhile count it.
-    let output = matches!(dry.checked.args.to, Destination::Wallet(_))
-        .then(|| custody.reserve_withdrawal(dry.checked.route.token_out()));
-    // A deposit that awaits an allowance read runs the swap's checks again before it is sent.
-    let still_admitted = || {
+    let check_now = || {
         read_state(|state| check_swap(&state.store, caller, dex, custody.env().now(), args))
-            .map(drop)
             .map_err(Refusal::into_failure)
     };
-    let landed = deposit(custody, &dry.checked, &still_admitted).await?;
+    let checked = check_now().map_err(SwapError::Rejected)?;
+    if checked.args.source == Source::DexBalance {
+        // Nothing awaits before the commit, so the swap is built at once and admitted as it is.
+        let built = build_now(None).map_err(SwapError::Rejected)?;
+        let _guard = admit(custody, caller, &reached(&built.checked))
+            .map_err(|error| SwapError::Rejected(error.into()))?;
+        return finish(custody, built, None, None).await;
+    }
+    let _guard = admit(custody, caller, &reached(&checked))
+        .map_err(|error| SwapError::Rejected(error.into()))?;
+    // A wallet output opens its withdrawal only in finish's commit, after the deposit's await:
+    // its room is held from admission, so calls admitted meanwhile count it.
+    let output = matches!(checked.args.to, Destination::Wallet(_))
+        .then(|| custody.reserve_withdrawal(checked.route.token_out()));
+    // A deposit that awaits an allowance read runs the swap's checks again before it is sent.
+    let still_admitted = || check_now().map(drop);
+    let landed = deposit(custody, &checked, &still_admitted).await?;
     let block = DepositBlock {
-        token: dry.checked.ledger_in,
+        token: checked.ledger_in,
         block_index: nat_from_u128(landed.block_index()),
     };
     let paid = Paid { landed, block };
-    match build_now(Paying::Landed(paid.landed.receipt())) {
+    match build_now(Some(paid.landed.receipt())) {
         Ok(built) => finish(custody, built, Some(paid), output).await,
         Err(failure) => {
             drop(output);
             Err(refund(custody, failure, paid).await)
         }
     }
-}
-
-/// How a build pays for a wallet source.
-#[derive(Clone, Copy, Debug)]
-enum Paying {
-    /// The dry run before the deposit: a stand-in receipt for it.
-    Provisional,
-    /// The landed deposit.
-    Landed(DepositReceipt),
 }
 
 /// The landed deposit of a wallet source, and how a reply names it.
@@ -104,26 +100,17 @@ struct Built {
 }
 
 /// The checks, then the core swap on an overlay of `store`, and everything the reply needs,
-/// read before the commit.
+/// read before the commit. `deposit` is the landed deposit of a wallet source.
 fn build(
     store: &impl Store,
     caller: Principal,
     dex: Principal,
     commit: Commit,
     args: &SwapArgs,
-    paying: Paying,
+    deposit: Option<DepositReceipt>,
 ) -> Result<Built, SwapFailure> {
     let checked =
         check_swap(store, caller, dex, commit.now, args).map_err(Refusal::into_failure)?;
-    let deposit = match (checked.args.source, paying) {
-        (Source::DexBalance, _) => None,
-        (Source::Wallet, Paying::Provisional) => Some(provisional_receipt(
-            checked.route.token_in(),
-            checked.args.from,
-            checked.deposit_amount(),
-        )),
-        (Source::Wallet, Paying::Landed(receipt)) => Some(receipt),
-    };
     let swap_args = ops::SwapArgs {
         deposit,
         ..checked.args

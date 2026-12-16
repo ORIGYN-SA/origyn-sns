@@ -10,6 +10,7 @@ mod fix_build;
 mod fix_check;
 mod fix_governance;
 mod fix_money;
+mod fix_review;
 mod governance;
 mod install;
 mod limits;

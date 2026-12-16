@@ -1,17 +1,19 @@
-//! What custody keeps on the heap: the open transfers of each token (journal records and
-//! waiting deposits) and the open deposits of each payer and token, the room running calls
-//! hold for transfers they open after an await, the landed deposits that wait only for their
-//! call's commit, the waiting entries whose bytes do not decode, the holds of running calls on
+//! What custody keeps on the heap: the open transfers of each token (journal records that are
+//! not Stuck, and waiting deposits), the open deposits of each payer and token, the Stuck
+//! records of each user and token and of each token in all, the room running calls hold for
+//! transfers they open after an await, the landed deposits that wait only for their call's
+//! commit, the waiting entries whose bytes do not decode, the holds of running calls on
 //! records and waiting entries, the waiting deposits the settle timer took over from calls
-//! that still run, and the settle timer's state. All of it starts empty after an upgrade,
-//! when no call is in flight; `restore` counts the open transfers, the open deposits and the
-//! damaged entries again from stable memory.
+//! that still run, the tokens whose ledger is down, and the settle timer's state. All of it starts empty after an upgrade, when
+//! no call is in flight and every ledger counts as up; `restore` counts the open transfers,
+//! the open deposits, both counts of Stuck records and the damaged entries again from stable
+//! memory.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
-use swapic_dex_core::journal::{DepositCall, TransferKind, TransferRecord, TransferState};
+use swapic_dex_core::journal::{DepositCall, Owner, TransferKind, TransferRecord, TransferState};
 use swapic_dex_core::types::{TokenId, TransferId};
 
 use super::lost_after;
@@ -23,6 +25,10 @@ struct Heap {
     /// The open deposits of each payer and token: deposit records that are not Stuck and
     /// waiting deposit calls.
     deposits: BTreeMap<(Principal, TokenId), u32>,
+    /// The Stuck records of each user and token (`RecordCount::Stuck`).
+    stuck: BTreeMap<(Principal, TokenId), u32>,
+    /// The Stuck records of each token in all, a protocol fee collection's included.
+    stuck_tokens: BTreeMap<TokenId, u32>,
     /// Room running calls hold for transfers they open only after an await. Kept apart from
     /// the open counts, which a recount from stable memory replaces.
     reserved: BTreeMap<TokenId, u32>,
@@ -37,6 +43,12 @@ struct Heap {
     taken: BTreeMap<u64, Taken>,
     timer_at: Option<u64>,
     cursor: Option<TransferId>,
+    /// The tokens whose ledger is down, with that ledger: a call to it got no answer (a
+    /// CanisterError, a CanisterReject, a wait that ran out or a lost reply), and no fee read
+    /// answered since.
+    down: BTreeMap<TokenId, Principal>,
+    /// The tokens whose ledger the settle timer is asking for its fee now.
+    pinging: BTreeSet<TokenId>,
 }
 
 thread_local! {
@@ -204,12 +216,12 @@ pub fn taken(attempt: u64) -> Option<Taken> {
     HEAP.with_borrow(|heap| heap.taken.get(&attempt).cloned())
 }
 
-/// What one open transfer counts against: the room of its token and, for a deposit that is
-/// not Stuck, the open deposits of its payer in that token.
+/// What one open transfer counts against: the room of its token and, for a deposit, the open
+/// deposits of its payer in that token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Counted {
     pub token: TokenId,
-    /// The principal whose wallet pays, for a deposit that is not Stuck.
+    /// The principal whose wallet pays, for a deposit.
     pub payer: Option<Principal>,
 }
 
@@ -225,23 +237,48 @@ impl Counted {
         Self { token, payer: None }
     }
 
-    /// A journal record: a deposit counts against its payer too, until it is Stuck. By the
-    /// owner's decision (2026-12-11) no payer is blocked by its own Stuck deposits; they
-    /// still count in their token's room.
-    pub fn record(record: &TransferRecord) -> Self {
-        let payer = match (&record.kind, &record.state) {
-            (_, TransferState::Stuck { .. }) | (TransferKind::Withdrawal { .. }, _) => None,
-            (TransferKind::Deposit { from }, _) => Some(from.owner),
-        };
-        Self {
-            token: record.token,
-            payer,
-        }
-    }
-
     /// A waiting deposit call.
     pub fn call(call: &DepositCall) -> Self {
         Self::deposit(call.token, call.from.owner)
+    }
+}
+
+/// What one journal record counts against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordCount {
+    /// A record that is not Stuck holds a place in its token's room, as any open transfer.
+    Open(Counted),
+    /// A Stuck record waits for an SNS upgrade, so it holds no place in its token's room: a
+    /// stopped ledger must not let anyone fill that room for everyone. It counts against the
+    /// user whose call made it instead: the payer of a deposit, the owner of a withdrawal,
+    /// who gets its tokens back if it failed. A collection of protocol fees names no user.
+    /// Every Stuck record also counts among its token's Stuck records in all.
+    Stuck {
+        token: TokenId,
+        user: Option<Principal>,
+    },
+}
+
+impl RecordCount {
+    /// What `record` counts against. By the owner's decision (2026-12-11) no payer's open
+    /// deposits count its own Stuck deposits; they count among its Stuck records.
+    pub fn of(record: &TransferRecord) -> Self {
+        let token = record.token;
+        match (&record.kind, &record.state) {
+            (TransferKind::Deposit { from }, TransferState::Stuck { .. }) => Self::Stuck {
+                token,
+                user: Some(from.owner),
+            },
+            (TransferKind::Withdrawal { .. }, TransferState::Stuck { .. }) => Self::Stuck {
+                token,
+                user: match record.owner {
+                    Owner::Account(account) => Some(account.owner),
+                    Owner::Protocol => None,
+                },
+            },
+            (TransferKind::Deposit { from }, _) => Self::Open(Counted::deposit(token, from.owner)),
+            (TransferKind::Withdrawal { .. }, _) => Self::Open(Counted::withdrawal(token)),
+        }
     }
 }
 
@@ -250,6 +287,8 @@ impl Counted {
 pub struct Counts {
     pub open: BTreeMap<TokenId, u32>,
     pub deposits: BTreeMap<(Principal, TokenId), u32>,
+    pub stuck: BTreeMap<(Principal, TokenId), u32>,
+    pub stuck_tokens: BTreeMap<TokenId, u32>,
     pub damaged: u64,
 }
 
@@ -259,6 +298,19 @@ impl Counts {
         count_up(&mut self.open, counted.token);
         if let Some(payer) = counted.payer {
             count_up(&mut self.deposits, (payer, counted.token));
+        }
+    }
+
+    /// Counts one more journal record.
+    pub fn add_record(&mut self, count: RecordCount) {
+        match count {
+            RecordCount::Open(counted) => self.add(counted),
+            RecordCount::Stuck { token, user } => {
+                count_up(&mut self.stuck_tokens, token);
+                if let Some(user) = user {
+                    count_up(&mut self.stuck, (user, token));
+                }
+            }
         }
     }
 }
@@ -339,11 +391,49 @@ pub fn closed(counted: Counted) {
     });
 }
 
+/// One more journal record.
+pub fn record_opened(count: RecordCount) {
+    match count {
+        RecordCount::Open(counted) => opened(counted),
+        RecordCount::Stuck { token, user } => HEAP.with_borrow_mut(|heap| {
+            count_up(&mut heap.stuck_tokens, token);
+            if let Some(user) = user {
+                count_up(&mut heap.stuck, (user, token));
+            }
+        }),
+    }
+}
+
+/// One journal record fewer.
+pub fn record_closed(count: RecordCount) {
+    match count {
+        RecordCount::Open(counted) => closed(counted),
+        RecordCount::Stuck { token, user } => HEAP.with_borrow_mut(|heap| {
+            count_down(&mut heap.stuck_tokens, token);
+            if let Some(user) = user {
+                count_down(&mut heap.stuck, (user, token));
+            }
+        }),
+    }
+}
+
+/// The Stuck records of `token` that count against `user`. One map read.
+pub fn stuck(user: Principal, token: TokenId) -> u32 {
+    HEAP.with_borrow(|heap| count_of(&heap.stuck, &(user, token)))
+}
+
+/// The Stuck records of `token` in all. One map read.
+pub fn stuck_in_token(token: TokenId) -> u32 {
+    HEAP.with_borrow(|heap| count_of(&heap.stuck_tokens, &token))
+}
+
 /// Replaces every count `restore` rebuilds, after an upgrade.
 pub fn set_counts(counts: Counts) {
     HEAP.with_borrow_mut(|heap| {
         heap.open = counts.open;
         heap.deposits = counts.deposits;
+        heap.stuck = counts.stuck;
+        heap.stuck_tokens = counts.stuck_tokens;
         heap.damaged = counts.damaged;
     });
 }
@@ -429,6 +519,49 @@ pub fn cursor() -> Option<TransferId> {
 
 pub fn set_cursor(cursor: Option<TransferId>) {
     HEAP.with_borrow_mut(|heap| heap.cursor = cursor);
+}
+
+/// Marks `ledger`, the ledger of `token`, as down.
+pub fn close_switch(token: TokenId, ledger: Principal) {
+    HEAP.with_borrow_mut(|heap| heap.down.insert(token, ledger));
+}
+
+/// Marks the ledger of `token` as up again.
+pub fn reopen_switch(token: TokenId) {
+    HEAP.with_borrow_mut(|heap| heap.down.remove(&token));
+}
+
+/// Whether the ledger of `token` is down. One map lookup.
+pub fn is_down(token: TokenId) -> bool {
+    HEAP.with_borrow(|heap| heap.down.contains_key(&token))
+}
+
+/// Every token whose ledger is down, with that ledger.
+pub fn down_ledgers() -> Vec<(TokenId, Principal)> {
+    HEAP.with_borrow(|heap| {
+        heap.down
+            .iter()
+            .map(|(token, ledger)| (*token, *ledger))
+            .collect()
+    })
+}
+
+/// One fee read of a down ledger at a time: the settle timer's ask of `token`'s ledger, until
+/// the guard drops, also when a callback traps and ic-cdk drops the timer's future.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct PingGuard(TokenId);
+
+/// Starts a fee read of `token`'s ledger, unless one is under way.
+pub fn ping(token: TokenId) -> Option<PingGuard> {
+    let started = HEAP.with_borrow_mut(|heap| heap.pinging.insert(token));
+    started.then(|| PingGuard(token))
+}
+
+impl Drop for PingGuard {
+    fn drop(&mut self) {
+        HEAP.with_borrow_mut(|heap| heap.pinging.remove(&self.0));
+    }
 }
 
 /// Forgets everything, as an upgrade does.
