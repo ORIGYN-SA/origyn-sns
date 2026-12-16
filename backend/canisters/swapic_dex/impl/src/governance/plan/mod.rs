@@ -570,7 +570,7 @@ impl<S: Store> Planner<'_, S> {
                     fee,
                     by: TokenFeeBy::Sns,
                 };
-                self.change(change, text::refresh_token_fee(&info, fee))
+                self.change(change, text::refresh_token_fee(&info))
             }
             SettingsAction::SetLimits(update) => self.set_limits(update),
             SettingsAction::SetProtocolFee { divisor } => {
@@ -603,7 +603,7 @@ impl<S: Store> Planner<'_, S> {
             Read::Skip => return Err(Problem::ChangedDuringReads),
         };
         pins.check(&facts)?;
-        let text = text::approve_token(&approval, &facts);
+        let text = text::approve_token(&approval, &pins.module_hash, &pins.controllers);
         let facts = Box::new(facts);
         self.change(Change::ApproveToken { approval, facts }, text)
     }

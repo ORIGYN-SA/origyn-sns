@@ -1,13 +1,13 @@
 //! The texts voters read before they vote. Amounts show the raw nat first and whole tokens in
 //! brackets after it ("10000 (0.01 "ckUSDC")"), fee tiers show percent and pips, accounts use
-//! the ICRC-1 text form. A symbol always stands in double quotes and a ledger's standards show
-//! only names of the form ICRC-n, so neither can pass for the DEX's own words.
+//! the ICRC-1 text form. A symbol always stands in double quotes, so it cannot pass for the
+//! DEX's own words.
 //!
 //! SNS governance puts these texts into a markdown document, which the NNS dapp renders. So
-//! every free text a ledger or a proposal supplied (symbols, standard names) is escaped for
-//! markdown too, as the consent texts escape their values: it can add no line, turn no text
-//! around, and start no heading, link, emphasis or HTML, and it is cut short, so a hostile
-//! ledger cannot fill the proposal. Principals, accounts, hashes and numbers show as they are:
+//! every free text a ledger or a proposal supplied (symbols) is escaped for markdown too, as
+//! the consent texts escape their values: it can add no line, turn no text around, and start
+//! no heading, link, emphasis or HTML, and it is cut short, so a hostile ledger cannot fill
+//! the proposal. Principals, accounts, hashes and numbers show as they are:
 //! their text forms use only letters, digits, `-` and `.`, which mean nothing to markdown
 //! there, and voters copy them to check them.
 //!
@@ -17,7 +17,7 @@
 
 use candid::Principal;
 use swapic_dex_core::governance::{
-    is_hidden, Approval, LedgerFacts, PauseUpdate, MAX_SYMBOL_BYTES,
+    is_hidden, Approval, PauseUpdate, MAX_SYMBOL_BYTES,
 };
 use swapic_dex_core::journal::WithdrawalAmounts;
 use swapic_dex_core::types::{
@@ -28,8 +28,6 @@ use crate::custody::MAX_STUCK_PER_USER;
 use crate::consent::escape;
 use crate::state::config::limit_ranges;
 
-/// The most standards an approval text names.
-const MAX_STANDARDS_SHOWN: usize = 10;
 /// Pips in one percent.
 const PIPS_PER_PERCENT: u32 = 10_000;
 
@@ -163,67 +161,30 @@ pub fn plain_symbol(symbol: &str) -> String {
     format!("\"{}\"", plain(symbol, MAX_SHOWN_SYMBOL_BYTES))
 }
 
-/// Whether `name` has the form of an ICRC standard's name: "ICRC-" and one to five digits.
-fn is_icrc_name(name: &str) -> bool {
-    name.strip_prefix("ICRC-").is_some_and(|number| {
-        (1..=5).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
-    })
-}
-
-/// The ICRC standards a ledger lists, at most `MAX_STANDARDS_SHOWN` of them. Entries of any
-/// other form are only counted, so a ledger cannot write a sentence of its own into the text.
-fn standards(names: &[String]) -> String {
-    let icrc: Vec<&String> = names.iter().filter(|name| is_icrc_name(name)).collect();
-    let mut parts = Vec::new();
-    if !icrc.is_empty() {
-        let mut shown = icrc
-            .iter()
-            .take(MAX_STANDARDS_SHOWN)
-            .map(|name| escaped(name, usize::MAX))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let more = icrc.len().saturating_sub(MAX_STANDARDS_SHOWN);
-        if more > 0 {
-            shown.push_str(&format!(" and {more} more"));
-        }
-        parts.push(shown);
-    }
-    match names.len().saturating_sub(icrc.len()) {
-        0 => {}
-        1 => parts.push("1 other entry not shown".to_owned()),
-        other => parts.push(format!("{other} other entries not shown")),
-    }
-    if parts.is_empty() {
-        "none".to_owned()
-    } else {
-        parts.join("; ")
-    }
-}
-
-/// ApproveToken: what the ledger answered, for voters to check before the vote. Its
-/// controllers and module hash are the ones the proposal pins; a plan refuses any others.
-pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
-    let symbol = shown_symbol(&facts.symbol);
-    let minting = facts
-        .minting_account
-        .as_ref()
-        .map_or_else(|| "none".to_owned(), account);
-    let hash = facts
-        .module_hash
-        .as_ref()
-        .map_or_else(|| "none".to_owned(), |hash| hex(hash));
+/// ApproveToken: what the proposal states and pins. The settings validator calls no ledger,
+/// so the text says what the executor reads and checks: the ledger must answer these values,
+/// list ICRC-1 and ICRC-2, and have exactly these controllers and this module hash, or the
+/// approval fails. Voters check the ledger against them before the vote.
+pub fn approve_token(
+    approval: &Approval,
+    module_hash: &[u8; 32],
+    controllers: &[Principal],
+) -> String {
+    let symbol = shown_symbol(&approval.symbol);
     let kind = kind_text(approval.ledger_kind);
     format!(
-        "Approve {symbol} (ledger {}). Decimals {}, fee {}. Standards: {}. Minting account: \
-         {minting}. Ledger controllers: {}. Module hash: {hash}. The proposal pins these \
-         controllers and this module hash: if the ledger has others when the proposal \
-         executes, the approval fails. Kind: {kind}. After approval anyone can create pools \
-         pairing {symbol} with any other approved token.",
+        "Approve {symbol} (ledger {}). Decimals {}, fee {}. Ledger controllers: {}. Module \
+         hash: {}. The DEX reads the ledger only when the proposal executes, and the approval \
+         fails unless the ledger then answers this symbol, these decimals and this fee, lists \
+         ICRC-1 and ICRC-2, and has exactly these controllers and this module hash; it \
+         stores the minting account the ledger answers. Check the ledger against these \
+         values before voting. Kind: {kind}. After approval anyone can create pools pairing \
+         {symbol} with any other approved token.",
         approval.ledger,
-        facts.decimals,
-        amount(facts.fee, &facts.symbol, facts.decimals),
-        standards(&facts.standards),
-        principals(&facts.controllers),
+        approval.decimals,
+        amount(approval.fee, &approval.symbol, approval.decimals),
+        principals(controllers),
+        hex(module_hash),
     )
 }
 
@@ -254,12 +215,12 @@ pub fn add_fee_tier(tier: FeeTier) -> String {
     )
 }
 
-/// RefreshTokenFee: the fee the ledger has now, and the fee the DEX holds.
-pub fn refresh_token_fee(token: &TokenInfo, fee: u128) -> String {
+/// RefreshTokenFee: the executor reads the ledger's fee; the text names the fee the DEX holds.
+pub fn refresh_token_fee(token: &TokenInfo) -> String {
     format!(
-        "Read the fee of {} again: its ledger says {} now; the DEX has {}.",
+        "Read the fee of {} from its ledger when the proposal executes, and store it even when \
+         unchanged; the DEX has {} now.",
         shown_symbol(&token.symbol),
-        token_amount(fee, token),
         token_amount(token.fee, token)
     )
 }

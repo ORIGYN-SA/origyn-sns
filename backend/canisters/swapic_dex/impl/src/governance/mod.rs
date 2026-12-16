@@ -6,9 +6,12 @@
 //! its event, in one synchronous block. A refused executor rejects its call before anything
 //! is written, so SNS governance shows the proposal as failed.
 //!
-//! An action that reads a ledger is planned twice: once on the values its proposal states,
-//! so every check that needs no ledger refuses before the DEX calls one, and once more after
-//! the last read, on the state the commit then writes to.
+//! The settings validator calls no ledger: anyone can submit a proposal, and its actions may
+//! name any principal. It plans the list on the values the proposal states and pins, and its
+//! text says what the executor will read and check. An executor plans an action that reads a
+//! ledger twice: once on the values its proposal states, so every check that needs no ledger
+//! refuses before the DEX calls one, and once more after the last read, on the state the
+//! commit then writes to. The safety and treasury validators read as their executors do.
 //!
 //! An action that would change nothing, because the DEX already has its target state, is
 //! refused by a validator. An executor skips it, with no event and no ledger read: a guardian
@@ -115,6 +118,11 @@ pub fn reply(result: Result<(), String>) {
     }
 }
 
+/// The texts of the planned actions, as voters read them.
+fn proposal_text(planned: &[Planned]) -> String {
+    text::proposal(planned.iter().map(|planned| planned.text.as_str()))
+}
+
 fn pause_target_from_wire(target: &WirePauseTarget) -> PauseTarget {
     match target {
         WirePauseTarget::Switch(switch) => PauseTarget::Switch(pause_switch_from_wire(*switch)),
@@ -134,9 +142,14 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
         self.custody.env()
     }
 
+    /// The text voters read, or why the proposal cannot pass, with no ledger call: the list is
+    /// planned on the values the proposal states and pins (`Read::Unread`).
     pub async fn validate_settings(&self, actions: Vec<SettingsAction>) -> Result<String, String> {
-        self.validate(&actions.iter().map(Action::Settings).collect::<Vec<_>>())
-            .await
+        let actions: Vec<Action<'_>> = actions.iter().map(Action::Settings).collect();
+        let planned = self
+            .plan_stated(&actions, Stage::Validation)
+            .map_err(|refusal| refusal.text())?;
+        Ok(proposal_text(&planned))
     }
 
     pub async fn execute_settings(&self, actions: Vec<SettingsAction>) -> Result<(), String> {
@@ -170,9 +183,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
             .prepare(actions, Stage::Validation)
             .await
             .map_err(|refusal| refusal.text())?;
-        Ok(text::proposal(
-            planned.iter().map(|planned| planned.text.as_str()),
-        ))
+        Ok(proposal_text(&planned))
     }
 
     /// Plans the list on the state now and commits every step, then sends the withdrawals
@@ -202,21 +213,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
     /// done stays skipped, one done only now is skipped, and one no longer done is planned
     /// when it needs no read and fails the proposal when it needs the read it skipped.
     async fn prepare(&self, actions: &[Action<'_>], stage: Stage) -> Result<Vec<Planned>, Refusal> {
-        let caller = self.env().caller();
-        read_state(|state| check_sns_governance(caller, &state.store.config()))
-            .map_err(Refusal::Caller)?;
-        let count = actions.len();
-        if count == 0 {
-            return Err(Refusal::NoActions);
-        }
-        if count > MAX_ACTIONS {
-            return Err(Refusal::TooManyActions { count });
-        }
-        let unread: Vec<(Action<'_>, Read)> = actions
-            .iter()
-            .map(|action| (*action, Read::Unread))
-            .collect();
-        let planned = self.plan(&unread, stage)?;
+        let planned = self.plan_stated(actions, stage)?;
         let skipped: Vec<bool> = planned.iter().map(Planned::is_skipped).collect();
         if actions
             .iter()
@@ -240,6 +237,26 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
         )
         .await;
         self.plan(&reads, stage)
+    }
+
+    /// Checks the caller and the list, and plans it on the values the proposal states, with no
+    /// ledger read.
+    fn plan_stated(&self, actions: &[Action<'_>], stage: Stage) -> Result<Vec<Planned>, Refusal> {
+        let caller = self.env().caller();
+        read_state(|state| check_sns_governance(caller, &state.store.config()))
+            .map_err(Refusal::Caller)?;
+        let count = actions.len();
+        if count == 0 {
+            return Err(Refusal::NoActions);
+        }
+        if count > MAX_ACTIONS {
+            return Err(Refusal::TooManyActions { count });
+        }
+        let unread: Vec<(Action<'_>, Read)> = actions
+            .iter()
+            .map(|action| (*action, Read::Unread))
+            .collect();
+        self.plan(&unread, stage)
     }
 
     fn plan(&self, actions: &[(Action<'_>, Read)], stage: Stage) -> Result<Vec<Planned>, Refusal> {
