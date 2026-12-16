@@ -468,9 +468,9 @@ fn the_sns_alone_unpauses_a_token_the_dex_paused_itself() {
         assert!(
             text.ends_with(&format!(
                 "\n1. Unpause \"FAKE\" (paused by the DEX itself when its ledger answered \
-                 withdrawal {transfer} with InsufficientFunds). Its ledger's fee is 10 (0.0000001 \
-                 \"FAKE\") now; the DEX has 10 (0.0000001 \"FAKE\") and stores the ledger's fee \
-                 first."
+                 withdrawal {transfer} with InsufficientFunds). When the proposal executes, the \
+                 DEX first reads the fee of \"FAKE\" from its ledger and stores it if it \
+                 changed; the DEX has 10 (0.0000001 \"FAKE\") now."
             )),
             "{text}"
         );
@@ -505,8 +505,9 @@ fn a_withdrawal_sent_before_an_sns_pause_still_settles() {
     });
 }
 
-/// Every SNS unpause reads the token's fee and stores it first, RefreshTokenFee reads and
-/// stores it on its own, and a fee that cannot be read keeps the token paused.
+/// Every SNS unpause reads the token's fee when it executes and stores it first,
+/// RefreshTokenFee reads and stores it on its own, and a fee that cannot be read fails the
+/// unpause and keeps the token paused.
 #[test]
 fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
     with_custody(|c| {
@@ -536,7 +537,7 @@ fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
         fake.set_fee(15);
         let unpause = vec![set_token_paused(token.ledger, false)];
         c.stop_ledger(token);
-        assert_refused(
+        assert_failed(
             &c.dex.propose_safety(unpause.clone()),
             "action 1 of 1 (SetTokenPaused): icrc1_fee: the canister failed the call (reject code \
              5)",
@@ -550,9 +551,9 @@ fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
         let text = voter_text(&proposal.unwrap());
         assert!(
             text.ends_with(
-                "\n1. Unpause \"FAKE\" (paused by a guardian key). Its ledger's fee is 15 \
-                 (0.00000015 \"FAKE\") now; the DEX has 12 (0.00000012 \"FAKE\") and stores the \
-                 ledger's fee first."
+                "\n1. Unpause \"FAKE\" (paused by a guardian key). When the proposal executes, \
+                 the DEX first reads the fee of \"FAKE\" from its ledger and stores it if it \
+                 changed; the DEX has 12 (0.00000012 \"FAKE\") now."
             ),
             "{text}"
         );
