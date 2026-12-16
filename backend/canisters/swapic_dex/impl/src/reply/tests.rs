@@ -77,6 +77,8 @@ fn failures() -> Vec<SwapFailure> {
         },
         SwapFailure::TooManyInFlight,
         SwapFailure::TokenBusy { token },
+        SwapFailure::LedgerDown { token },
+        SwapFailure::TooManyStuckTransfers { token, max: 3 },
         SwapFailure::InternalError {
             message: "a bug".to_owned(),
         },
