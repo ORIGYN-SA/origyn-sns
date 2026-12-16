@@ -213,21 +213,19 @@ fn the_door_refuses_what_the_swap_refuses() {
 }
 
 /// From a DEX balance, an exact output swap needs its maximum there, not only what it would
-/// take: the door refuses one whose maximum the balance does not hold.
+/// take: the door refuses one whose maximum the balance does not hold, as the swap does.
 #[test]
 fn the_door_refuses_an_exact_output_swap_whose_maximum_the_balance_lacks() {
     let market = market();
     fund(&market.env, alice(), market.tokens[0], 600);
     let args = |maximum| exact_output(&[1, 2], 500, maximum, dex_balance(), to_dex());
-    assert_eq!(
-        door(&market, &args(601)),
-        Err(SwapFailure::InsufficientDexBalance {
-            token: ledger(1),
-            balance: nat(600),
-            required: nat(601),
-        })
-    );
-    assert_eq!(door(&market, &args(600)), Ok(()));
+    let short = SwapFailure::InsufficientDexBalance {
+        token: ledger(1),
+        balance: nat(600),
+        required: nat(601),
+    };
+    refused_as_by_the_method(&market, &args(601), &short);
+    let_through(&market, &args(600));
 }
 
 #[test]

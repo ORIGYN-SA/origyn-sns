@@ -4,8 +4,11 @@
 //! fail is refused here, so its refusal costs the DEX nothing; a swap the door lets through
 //! still runs every check again inside the method.
 //!
-//! The door also refuses a swap from a DEX balance that does not hold what the swap may take:
-//! the input of an exact input swap, the most an exact output swap may take.
+//! A wallet swap deposits first and runs its route only once the deposit landed, so the door
+//! runs the route on a stand-in for that deposit: a swap that would fail is refused before
+//! any deposit. As the swap itself does, the door refuses a swap from a DEX balance that does
+//! not hold what the swap may take: the input of an exact input swap, the most an exact output
+//! swap may take.
 //!
 //! The check runs the whole route, up to `max_swap_steps` steps, within `DOOR_BUDGET`
 //! instructions. A meter asked before each step of the route stops the check when the budget
@@ -22,12 +25,13 @@ use std::fmt;
 use candid::Principal;
 use swapic_dex_api_canister::swap::SwapArgs;
 use swapic_dex_api_canister::SwapFailure;
-use swapic_dex_core::events::Source;
+use swapic_dex_core::events::{DepositReceipt, Source};
 use swapic_dex_core::ops::{self, Commit};
 use swapic_dex_core::store::{Overlay, Store};
+use swapic_dex_core::types::{Account, TokenId};
 
 use super::{decode, ArgRefusal};
-use crate::flows::checks::{check_swap, provisional_receipt};
+use crate::flows::checks::check_swap;
 use crate::wire::swap_failure;
 
 /// The most instructions the door's check may run. `canister_inspect_message` traps at 200 M
@@ -82,9 +86,8 @@ pub fn refusal(
     check(store, caller, dex, commit, &args, meter).err()
 }
 
-/// The swap's checks, the DEX balance it may take, then its route on a throwaway overlay of
-/// `store`, metered by `meter`: what the swap's build runs before it commits, with a stand-in
-/// for a wallet deposit.
+/// The swap's checks, then its route on a throwaway overlay of `store`, metered by `meter`:
+/// what the swap runs before it commits, with a stand-in for a wallet deposit.
 pub fn check(
     store: &impl Store,
     caller: Principal,
@@ -93,25 +96,15 @@ pub fn check(
     args: &SwapArgs,
     meter: fn() -> bool,
 ) -> Result<(), DoorRefusal> {
-    let failure = |failure| DoorRefusal::Failure(swap_failure(failure, store));
     let checked = check_swap(store, caller, dex, commit.now, args)
         .map_err(|refusal| DoorRefusal::Failure(refusal.into_failure()))?;
-    let token_in = checked.route.token_in();
-    let required = checked.deposit_amount();
-    let deposit = match checked.args.source {
-        Source::DexBalance => {
-            let balance = store.balance(&checked.args.from, token_in);
-            if balance < required {
-                return Err(failure(ops::SwapFailure::InsufficientDexBalance {
-                    token: token_in,
-                    balance,
-                    required,
-                }));
-            }
-            None
-        }
-        Source::Wallet => Some(provisional_receipt(token_in, checked.args.from, required)),
-    };
+    let deposit = (checked.args.source == Source::Wallet).then(|| {
+        stand_in_deposit(
+            checked.route.token_in(),
+            checked.args.from,
+            checked.deposit_amount(),
+        )
+    });
     let swap_args = ops::SwapArgs {
         deposit,
         ..checked.args
@@ -127,7 +120,20 @@ pub fn check(
         Ok(_) => Ok(()),
         // The meter stopped the route if it still says stop: a meter never changes its mind.
         Err(ops::SwapFailure::TooManySteps { .. }) if !meter() => Err(DoorRefusal::OverBudget),
-        Err(other) => Err(failure(other)),
+        Err(other) => Err(DoorRefusal::Failure(swap_failure(other, store))),
+    }
+}
+
+/// A stand-in for the wallet deposit a swap makes before its route runs, so that the route
+/// runs on what the deposit will credit. The door asks no ledger: a deposit that fails is
+/// refused inside the method, after the door let the swap through.
+fn stand_in_deposit(token: TokenId, from: Account, amount: u128) -> DepositReceipt {
+    DepositReceipt {
+        token,
+        from,
+        amount,
+        memo: [0; 16],
+        block_index: 0,
     }
 }
 
