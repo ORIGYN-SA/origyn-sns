@@ -1,8 +1,8 @@
 //! Swapic DEX check tool: checks a live DEX against its own certified event log.
 //!
 //! `verify` downloads the whole event log, checks it against the tip hash the IC certifies,
-//! rebuilds the state from it, runs every user operation again, and compares the rebuilt
-//! state with every live query. `solvency` compares each approved token's ledger balance with
+//! rebuilds the state from it, runs every event again with the authority of its recorded
+//! caller, and compares the rebuilt state with every live query. `solvency` compares each approved token's ledger balance with
 //! the DEX's books. `ledgers` checks that each approved ledger still runs the code and has the
 //! controllers it was approved with, or that a person reviewed.
 //!

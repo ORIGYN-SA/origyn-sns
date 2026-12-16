@@ -17,12 +17,13 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use candid::utils::ArgumentEncoder;
-use candid::{CandidType, Nat, Principal};
+use candid::{CandidType, DecoderConfig, Nat, Principal};
+use ciborium::Value;
 use ic_agent::agent_error::AgentError;
 use ic_agent::export::reqwest::{self, Url};
-use ic_agent::hash_tree::{Label, LookupResult};
+use ic_agent::hash_tree::{self, HashTree, Label, LookupResult};
 use ic_agent::{Agent, Certificate};
-use ic_cbor::{CborValue, CertificateToCbor};
+use ic_cbor::CborValue;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use swapic_dex_api_canister::get_balances::{BalanceView, GetBalancesArgs};
@@ -37,7 +38,9 @@ use swapic_dex_api_canister::{
 };
 
 use crate::hash::Hash256;
-use crate::source::{CanisterInfo, DeployedSns, RootKey, SnsVersion, Source, SourceError};
+use crate::source::{
+    CanisterInfo, CertTime, Certified, DeployedSns, RootKey, SnsVersion, Source, SourceError,
+};
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +62,174 @@ pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// SNS-W, the NNS canister that deploys SNSes and keeps their blessed wasms:
 /// `qaa6y-5yaaa-aaaaa-aaafa-cai`.
 pub const SNS_W: Principal = Principal::from_slice(&[0, 0, 0, 0, 0, 0, 0, 10, 1, 1]);
+
+/// How long the tool waits before it asks again a read that a node answered from behind:
+/// about two rounds of a subnet.
+pub const PAUSE: Duration = Duration::from_secs(1);
+
+/// The largest certificate the tool decodes: 1 MiB. A real one is a few KiB: its tree holds
+/// the paths asked for and pruned hashes, and its delegation one subnet's key.
+pub const MAX_CERTIFICATE_BYTES: usize = 1024 * 1024;
+
+/// The deepest nesting of arrays, maps and tags the tool decodes in a certificate: the limit
+/// ic-agent's own decoder sets for the certificates it reads itself. A real certificate's
+/// tree is a few dozen levels deep.
+pub const MAX_CERTIFICATE_DEPTH: usize = 128;
+
+/// The self-describing CBOR tag the IC puts before a certificate.
+const SELF_DESCRIBED: u64 = 55_799;
+
+/// How a reply is decoded. Without a quota, candid skips a trailing `vec null` one element
+/// at a time, so a reply of 20 bytes can name 2^62 elements and keep the tool busy after
+/// `within` has returned: neither `CALL_TIMEOUT` nor `MAX_REPLY_BYTES` bounds that work.
+/// Every honest reply of at most `MAX_REPLY_BYTES` decodes well inside these quotas.
+fn reply_decoder() -> DecoderConfig {
+    let mut config = DecoderConfig::new();
+    config
+        .set_skipping_quota(MAX_REPLY_BYTES)
+        .set_decoding_quota(MAX_REPLY_BYTES.saturating_mul(64))
+        .set_full_error_message(false);
+    config
+}
+
+/// `reply` as `R`, within the quotas of `reply_decoder`.
+fn decode_reply<R: CandidType + DeserializeOwned>(reply: &[u8]) -> Result<R, candid::Error> {
+    candid::decode_one_with_config(reply, &reply_decoder())
+}
+
+/// A certificate the DEX sent, and the certificate its delegation holds, decoded before
+/// anything verifies them, so within bounds: at most `MAX_CERTIFICATE_BYTES` and
+/// `MAX_CERTIFICATE_DEPTH` levels, and no allocation sized from a length a header states
+/// (ciborium reads a stated length piece by piece, so a header that states more than the
+/// bytes hold ends at their end). ic-agent then decodes the delegation's certificate again,
+/// and the canister ranges it reads in its tree, with serde_cbor; it decodes the certificates
+/// of state tree reads and update calls only that way, within serde_cbor's limit of 128
+/// levels, from a reply of at most `MAX_REPLY_BYTES`.
+fn decode_certificate(bytes: &[u8]) -> Result<Certificate, String> {
+    if bytes.len() > MAX_CERTIFICATE_BYTES {
+        return Err(format!(
+            "it has {} bytes, more than {MAX_CERTIFICATE_BYTES}",
+            bytes.len()
+        ));
+    }
+    let value = bounded_cbor(bytes).map_err(|error| format!("it does not decode: {error}"))?;
+    certificate_from(value).map_err(|error| format!("it does not decode: {error}"))
+}
+
+/// `bytes` as one CBOR value of at most `MAX_CERTIFICATE_DEPTH` levels, with nothing after
+/// it.
+fn bounded_cbor(bytes: &[u8]) -> Result<Value, String> {
+    let mut rest = bytes;
+    let value: Value =
+        ciborium::de::from_reader_with_recursion_limit(&mut rest, MAX_CERTIFICATE_DEPTH)
+            .map_err(|error| error.to_string())?;
+    if !rest.is_empty() {
+        return Err(format!("{} bytes follow the certificate", rest.len()));
+    }
+    Ok(value)
+}
+
+/// The certificate a CBOR value holds: a map of its tree, its signature and, for a subnet
+/// other than the root's, its delegation, behind the self-describing tag.
+fn certificate_from(value: Value) -> Result<Certificate, String> {
+    let value = match value {
+        Value::Tag(SELF_DESCRIBED, inner) => *inner,
+        value => value,
+    };
+    let Value::Map(fields) = value else {
+        return Err("it is not a map".to_owned());
+    };
+    let (mut tree, mut signature, mut delegation) = (None, None, None);
+    for (key, value) in fields {
+        match key.as_text() {
+            Some("tree") if tree.is_none() => tree = Some(tree_from(value)?),
+            Some("signature") if signature.is_none() => {
+                let bytes = value
+                    .into_bytes()
+                    .map_err(|_| "its signature is not bytes".to_owned())?;
+                signature = Some(bytes);
+            }
+            Some("delegation") if delegation.is_none() => delegation = Some(value),
+            _ => return Err("it has a field twice or a field it does not know".to_owned()),
+        }
+    }
+    let delegation = match delegation {
+        None => None,
+        Some(value) => Some(
+            value
+                .deserialized()
+                .map_err(|error| format!("its delegation: {error}"))?,
+        ),
+    };
+    let certificate = Certificate {
+        tree: tree.ok_or_else(|| "it has no tree".to_owned())?,
+        signature: signature.ok_or_else(|| "it has no signature".to_owned())?,
+        delegation,
+    };
+    if let Some(delegation) = &certificate.delegation {
+        bounded_cbor(&delegation.certificate)
+            .map_err(|error| format!("its delegation's certificate: {error}"))?;
+    }
+    Ok(certificate)
+}
+
+/// A hash tree node in the IC's CBOR form: `[0]`, `[1, left, right]`, `[2, label, tree]`,
+/// `[3, leaf]` or `[4, hash]`. The nesting is bounded by the decode already.
+fn tree_from(value: Value) -> Result<HashTree<Vec<u8>>, String> {
+    let Value::Array(items) = value else {
+        return Err("a node of its tree is not an array".to_owned());
+    };
+    let mut items = items.into_iter();
+    let kind = items
+        .next()
+        .and_then(|kind| kind.as_integer())
+        .and_then(|kind| u8::try_from(kind).ok());
+    let node = match (kind, items.next(), items.next()) {
+        (Some(0), None, None) => hash_tree::empty(),
+        (Some(1), Some(left), Some(right)) => hash_tree::fork(tree_from(left)?, tree_from(right)?),
+        (Some(2), Some(Value::Bytes(name)), Some(child)) => {
+            hash_tree::label(name, tree_from(child)?)
+        }
+        (Some(3), Some(Value::Bytes(data)), None) => hash_tree::leaf(data),
+        (Some(4), Some(Value::Bytes(digest)), None) => hash_tree::pruned(
+            <[u8; 32]>::try_from(digest)
+                .map_err(|_| "a pruned node of its tree is not 32 bytes".to_owned())?,
+        ),
+        _ => return Err("a node of its tree is none of the five kinds".to_owned()),
+    };
+    if items.next().is_some() {
+        return Err("a node of its tree has more items than its kind".to_owned());
+    }
+    Ok(node)
+}
+
+/// The time a certificate states at its `time` path: nanoseconds, as unsigned LEB128.
+fn certificate_time(certificate: &Certificate) -> Result<CertTime, String> {
+    match certificate.tree.lookup_path([b"time".as_slice()]) {
+        LookupResult::Found(bytes) => leb128(bytes)
+            .map(CertTime)
+            .ok_or_else(|| "its time is not a number of nanoseconds".to_owned()),
+        _ => Err("it holds no time".to_owned()),
+    }
+}
+
+/// The unsigned LEB128 number that fills `bytes` exactly, if it fits 64 bits.
+fn leb128(bytes: &[u8]) -> Option<u64> {
+    let mut value: u64 = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        let shift = u32::try_from(index).ok()?.checked_mul(7)?;
+        let part = u64::from(byte & 0x7f);
+        let shifted = part.checked_shl(shift)?;
+        if shifted.checked_shr(shift)? != part {
+            return None;
+        }
+        value |= shifted;
+        if byte & 0x80 == 0 {
+            return (index.checked_add(1)? == bytes.len()).then_some(value);
+        }
+    }
+    None
+}
 
 /// Where the tool reads from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,16 +503,17 @@ impl AgentSource {
                     call_error,
                 )
             })?;
-        candid::decode_one(&reply).map_err(|error| call_error(error.to_string()))
+        decode_reply(&reply).map_err(|error| call_error(error.to_string()))
     }
 
-    /// An update call: the subnet runs it and certifies the reply.
+    /// An update call: the subnet runs it and certifies the reply, at the time of the
+    /// certificate.
     async fn update<A: ArgumentEncoder, R: CandidType + DeserializeOwned>(
         &self,
         canister: Principal,
         method: &str,
         args: A,
-    ) -> Result<R, SourceError> {
+    ) -> Result<Certified<R>, SourceError> {
         let call_error = |message: String| SourceError::Call {
             canister,
             method: method.to_owned(),
@@ -352,8 +524,9 @@ impl AgentSource {
             .agent
             .update(&canister, method)
             .with_arg(args)
-            .call_and_wait();
-        let reply = within(self.timeout, call)
+            .call()
+            .and_wait();
+        let (reply, certificate) = within(self.timeout, call)
             .await
             .map_err(call_error)?
             .map_err(|error| {
@@ -363,7 +536,12 @@ impl AgentSource {
                     call_error,
                 )
             })?;
-        certified_reply(canister, method, &reply)
+        let value = certified_reply(canister, method, &reply)?;
+        let time = certificate_time(&certificate).map_err(|reason| SourceError::Untrusted {
+            answer: format!("the reply of {method} from {canister}"),
+            reason,
+        })?;
+        Ok(Certified { value, time })
     }
 }
 
@@ -385,7 +563,7 @@ fn certified_reply<R: CandidType + DeserializeOwned>(
     method: &str,
     reply: &[u8],
 ) -> Result<R, SourceError> {
-    candid::decode_one(reply).map_err(|error| SourceError::Untrusted {
+    decode_reply(reply).map_err(|error| SourceError::Untrusted {
         answer: format!("the reply of {method} from {canister}"),
         reason: format!("it does not decode: {error}"),
     })
@@ -444,23 +622,26 @@ impl Source for AgentSource {
         self.query(self.dex, "get_event_bytes", (args,)).await
     }
 
-    fn certified_data(&self, certificate: &[u8]) -> Result<Vec<u8>, SourceError> {
+    fn certified_data(&self, certificate: &[u8]) -> Result<Certified<Vec<u8>>, SourceError> {
         let untrusted = |reason: String| SourceError::Untrusted {
             answer: format!("the certificate of the tip hash of {}", self.dex),
             reason,
         };
-        let certificate = Certificate::from_cbor(certificate)
-            .map_err(|error| untrusted(format!("it does not decode: {error}")))?;
+        let certificate = decode_certificate(certificate).map_err(untrusted)?;
         self.agent.verify(&certificate, self.dex).map_err(|error| {
             untrusted(untrusted_reason(&error).unwrap_or_else(|| error.to_string()))
         })?;
+        let time = certificate_time(&certificate).map_err(untrusted)?;
         let path = [
             b"canister".as_slice(),
             self.dex.as_slice(),
             b"certified_data",
         ];
         match certificate.tree.lookup_path(path) {
-            LookupResult::Found(data) => Ok(data.to_vec()),
+            LookupResult::Found(data) => Ok(Certified {
+                value: data.to_vec(),
+                time,
+            }),
             _ => Err(untrusted(format!(
                 "it holds no certified data of {}",
                 self.dex
@@ -512,14 +693,14 @@ impl Source for AgentSource {
         &self,
         ledger: Principal,
         account: Account,
-    ) -> Result<Nat, SourceError> {
+    ) -> Result<Certified<Nat>, SourceError> {
         self.update(ledger, "icrc1_balance_of", (account,)).await
     }
 
     async fn canister_info(
         &self,
         canister: Principal,
-    ) -> Result<Option<CanisterInfo>, SourceError> {
+    ) -> Result<Certified<Option<CanisterInfo>>, SourceError> {
         let tree_error = |message: String| SourceError::StateTree { canister, message };
         let paths = ["module_hash", "controllers"]
             .map(|name| canister_path(canister, name).map(Label::from).to_vec())
@@ -535,13 +716,25 @@ impl Source for AgentSource {
                     tree_error,
                 )
             })?;
-        canister_info_from(&certificate, canister)
+        let time = certificate_time(&certificate).map_err(|reason| SourceError::Untrusted {
+            answer: format!("the state tree read of {canister}"),
+            reason,
+        })?;
+        Ok(Certified {
+            value: canister_info_from(&certificate, canister)?,
+            time,
+        })
+    }
+
+    async fn pause(&self) {
+        tokio::time::sleep(PAUSE).await;
     }
 
     async fn deployed_snses(&self) -> Result<Vec<DeployedSns>, SourceError> {
         let reply: DeployedSnses = self
             .update(SNS_W, "list_deployed_snses", (ListDeployedSnses {},))
-            .await?;
+            .await?
+            .value;
         Ok(reply
             .instances
             .into_iter()
@@ -563,7 +756,10 @@ impl Source for AgentSource {
             starting_at,
             sns_governance_canister_id: Some(governance),
         };
-        let reply: UpgradeSteps = self.update(SNS_W, "list_upgrade_steps", (args,)).await?;
+        let reply: UpgradeSteps = self
+            .update(SNS_W, "list_upgrade_steps", (args,))
+            .await?
+            .value;
         Ok(reply
             .steps
             .into_iter()

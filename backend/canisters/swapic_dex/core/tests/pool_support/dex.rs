@@ -75,6 +75,9 @@ impl Dex {
                 max_quote_steps: STEPS,
                 ..Limits::default()
             },
+            // The principal every governance event here is recorded as sent by: the re-run
+            // holds each one to the SNS governance the install names.
+            sns_governance: governance(),
             ..Config::default()
         };
         dex.record(

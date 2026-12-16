@@ -267,6 +267,10 @@ fn each_resolution_settles_its_record_by_whether_it_executed() {
         resolution(missed.id.0, false, None),
     ];
     let resolved = check(&resolutions).unwrap();
+    // Only an upgrade's message resolves a transfer: post_upgrade records the upgrade first,
+    // in the same message.
+    let upgraded = mutate_state(|state| upgrade(state, &env, resolving(Vec::new())));
+    assert!(upgraded.is_ok());
     let start = log_len();
     let refunds = mutate_state(|state| resolve_transfers(state, &env, resolved, VERSION));
     assert_eq!(refunds, Ok(Vec::new()));

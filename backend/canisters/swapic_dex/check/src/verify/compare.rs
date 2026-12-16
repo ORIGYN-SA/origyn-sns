@@ -63,9 +63,15 @@ pub struct Asked<'a> {
     pub position_owners: &'a BTreeSet<Account>,
 }
 
+/// The most rows the DEX's own code lets one page hold: it keeps `max_page_size` within
+/// 1..=1000. A log that certifies a page size outside that range comes from other code, and
+/// the listing caps do not follow it.
+pub const MAX_LISTING_PAGE: u32 = 1_000;
+
 /// Compares the rebuilt state of a log of `event_count` events with every live query. Every
 /// listing is capped at the rows the rebuilt state expects plus one page of `max_page_size`
-/// rows.
+/// rows, kept within 1..=`MAX_LISTING_PAGE`; a certified page size outside that range is a
+/// difference.
 pub async fn live_state<S: Source>(
     source: &S,
     rebuilt: &MemStore,
@@ -77,8 +83,19 @@ pub async fn live_state<S: Source>(
         .into_iter()
         .map(|(id, info)| (id, info.ledger))
         .collect();
-    let page = rebuilt.config().limits.max_page_size;
+    let certified = rebuilt.config().limits.max_page_size;
+    let page = certified.clamp(1, MAX_LISTING_PAGE);
     let mut out = Vec::new();
+    if page != certified {
+        out.push(Difference {
+            object: "config".to_owned(),
+            field: "limits.max_page_size".to_owned(),
+            rebuilt: format!(
+                "{certified}, outside the range 1..={MAX_LISTING_PAGE} of the DEX's code"
+            ),
+            live: format!("listings capped with pages of {page}"),
+        });
+    }
     let keyed = keyed_pools(rebuilt, &ledgers, &mut out);
     config(source, rebuilt, event_count, &mut out).await?;
     tokens(source, rebuilt, page, &mut out).await?;
@@ -578,7 +595,7 @@ impl<T> Listing<T> {
             Some(Stop::Capped(cap)) => (
                 format!("{} rows", cap.expected),
                 format!(
-                    "more than {} rows ({} rebuilt rows plus max_page_size {}), so the listing stopped there",
+                    "more than {} rows ({} rebuilt rows plus one page of {}), so the listing stopped there",
                     cap.rows(),
                     cap.expected,
                     cap.page

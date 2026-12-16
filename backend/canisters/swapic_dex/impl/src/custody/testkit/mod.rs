@@ -29,10 +29,11 @@ use swapic_dex_core::types::{
 };
 
 use super::{with_waiting, Custody, WaitingDeposit};
+use crate::env::Env;
 use crate::ledger::{CallTimeout, CanisterInfoResult, LedgerClient, LedgerOutcome, StandardRecord};
 use crate::lifecycle::install;
 use crate::state::{mutate_state, read_state};
-use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger, DEX};
+use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger, DEX, GOVERNANCE};
 
 pub type TestCustody = Custody<TestEnv, TestLedger>;
 
@@ -47,6 +48,15 @@ pub fn setup() -> (TestCustody, TestEnv, TestLedger) {
 /// Commits `changes` with `kind` straight to the state, past custody's counts.
 fn commit_direct(env: &TestEnv, kind: EventKind, changes: Changes) {
     mutate_state(|state| state.commit(env, kind, changes)).unwrap();
+}
+
+/// Commits `changes` with `kind` as SNS governance, the only caller that may send it; the
+/// env's caller is the same afterwards.
+fn commit_as_governance(env: &TestEnv, kind: EventKind, changes: Changes) {
+    let caller = env.caller();
+    env.set_caller(GOVERNANCE);
+    commit_direct(env, kind, changes);
+    env.set_caller(caller);
 }
 
 /// Approves `info` as a token, as the SNS approval would.
@@ -72,7 +82,7 @@ pub fn approve_info(env: &TestEnv, info: TokenInfo) -> TokenId {
         ledger_controllers: token.ledger_controllers,
         ledger_module_hash: token.ledger_module_hash,
     };
-    commit_direct(env, kind, changes);
+    commit_as_governance(env, kind, changes);
     id
 }
 
@@ -119,7 +129,7 @@ pub fn set_limits(env: &TestEnv, change: impl FnOnce(&mut Limits)) {
     change(&mut config.limits);
     let limits = config.limits;
     if limits != read_state(|state| state.store.config().limits) {
-        commit_direct(env, EventKind::LimitsSet { limits }, config_changes(config));
+        commit_as_governance(env, EventKind::LimitsSet { limits }, config_changes(config));
     }
 }
 
@@ -134,7 +144,7 @@ pub fn set_paused(env: &TestEnv, paused: PauseState) {
         by: PauseBy::Sns,
         paused,
     };
-    commit_direct(env, kind, config_changes(Config { paused, ..config }));
+    commit_as_governance(env, kind, config_changes(Config { paused, ..config }));
 }
 
 fn config_changes(config: Config) -> Changes {
@@ -162,7 +172,7 @@ pub fn pause_token(env: &TestEnv, token: TokenId, paused: bool) {
         paused,
         by: TokenPauseBy::Sns,
     };
-    commit_direct(env, kind, changes);
+    commit_as_governance(env, kind, changes);
 }
 
 /// `user(1)`'s default account: the caller of every `TestEnv`.

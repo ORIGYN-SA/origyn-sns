@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use crate::agent::{AgentSource, Network, NetworkError, MAINNET_URL};
-use crate::command::{CommandError, EXIT_ERROR, EXIT_FAILED, EXIT_OK};
+use crate::command::{stand, CommandError, EXIT_ERROR, EXIT_FAILED, EXIT_OK};
 use crate::hash::{Hash256, HashError};
 use crate::init_arg::{self, InitArgError};
 use crate::ledgers::{self, Ack};
@@ -31,12 +31,23 @@ It reads mainnet by default, through https://icp-api.io, and checks every answer
 IC's signature and mainnet's root key.
 
 The DEX certifies its own log, so a log that checks out proves only that the code running
-now stands behind it. Every command prints the DEX's module hash and its event log's tip:
---expect-module-hash ties a run to known code, and --expect-tip with an earlier run's tip
-proves the log only grew since.
+now stands behind it. Every command prints the DEX's module hash, its controllers and its
+event log's tip: --expect-module-hash and --expect-controllers tie a run to known code, and
+--expect-tip with an earlier run's tip proves the log only grew since. The code and the
+controllers are read before the first page and again after the last one; a change between
+the two fails the run.
 
-Exit status: 0 when every check passes; 1 when a check fails, an answer whose certificate or
-signature does not verify included; 2 for a usage error or a network that does not answer.";
+Exit status:
+  0  every check passed and everything was checked;
+  1  a check failed: a pin, the history, a divergence, a broken invariant, a live
+     difference (on a log that did not change while compared, or the same on every
+     attempt), --expect-init, a shortfall, a ledger changed and not explained, code or
+     controllers that changed during the run, or an answer whose certificate or signature
+     does not verify. A check that failed stands when a later read stops the run;
+  2  no check failed, but the run could not finish or check everything: a usage error, a
+     network or a call that does not answer, a log longer than --max-events, a DEX that
+     kept writing while verify compared, nodes that kept answering an older state, or a
+     ledger that was not read or not checked.";
 
 #[derive(Debug, Parser)]
 #[command(name = "swapic_dex_check", version, about = ABOUT, long_about = LONG_ABOUT)]
@@ -59,13 +70,17 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "HEX")]
     pub expect_module_hash: Option<String>,
 
+    /// The controllers the DEX must have, comma separated, or none
+    #[arg(long, global = true, value_name = "LIST", value_delimiter = ',')]
+    pub expect_controllers: Option<Vec<String>>,
+
     /// The events and the tip of an earlier run's "event log" line: the log must start with
     /// exactly those events, which proves it only grew since
     #[arg(long, global = true, value_name = "N:HASH")]
     pub expect_tip: Option<String>,
 
     /// The longest event log the tool reads. The whole log is kept in memory, a few hundred
-    /// bytes per event; a DEX that states a longer log fails the check
+    /// bytes per event; a DEX that states a longer log stops the run with exit 2
     #[arg(long, global = true, value_name = "COUNT", default_value_t = DEFAULT_MAX_EVENTS)]
     pub max_events: u64,
 
@@ -82,8 +97,12 @@ pub enum Command {
     /// Check the event log, the state it builds, and every live query
     ///
     /// Downloads the whole event log and checks it against the tip hash the IC certifies,
-    /// rebuilds the state from it, runs every user operation again, and compares the rebuilt
-    /// state with every live query of the DEX.
+    /// rebuilds the state from it, and runs every event again, each with the authority its
+    /// recorded caller needs. Pool creations, swaps, liquidity, collected fees and deposits
+    /// (credited, settled or refunded) run through the engine; every other kind (the
+    /// install, upgrades, settings, token rows and pauses, protocol fee collections,
+    /// withdrawals and every step of a transfer's record) runs by the rule of the code that
+    /// wrote it. Then it compares the rebuilt state with every live query of the DEX.
     Verify {
         /// A file with the install argument in candid text, such as
         /// (variant { Init = record { ... } }): the installed config must equal it
@@ -97,7 +116,10 @@ pub enum Command {
     /// withdrawals. With no transfer open, the ledger must hold exactly the books. While
     /// transfers are open, it may hold anything from the books less the open withdrawals to
     /// the books plus the open deposits. Less is a shortfall, which fails the check; more is a
-    /// surplus, shown for information only.
+    /// surplus, shown for information only. Each balance is judged against the DEX's state
+    /// on the first page and every state it wrote up to that balance's read, as a page
+    /// certified after the last balance read shows them. A ledger that cannot be read is
+    /// named and not checked.
     Solvency,
 
     /// Check each approved ledger's code and controllers
@@ -106,7 +128,8 @@ pub enum Command {
     /// approved with; when only its code changed, to a ledger wasm that comes after the
     /// approved one on SNS-W's upgrade path for its SNS; or when a person reviewed exactly its
     /// current code and controllers and recorded them with --ack. Anything else fails the
-    /// check: it is a reason to pause the token.
+    /// check: it is a reason to pause the token. A ledger whose state tree cannot be read,
+    /// or whose code change SNS-W does not answer about, is not checked.
     Ledgers {
         /// The file of reviewed ledger values [default: reviewed-ledgers.json in the
         /// swapic_dex_check folder of your config directory]
@@ -152,6 +175,8 @@ pub struct Settings {
     pub max_events: u64,
     /// `--expect-module-hash`.
     pub expect_module_hash: Option<Hash256>,
+    /// `--expect-controllers`.
+    pub expect_controllers: Option<Vec<Principal>>,
     /// `--expect-tip`.
     pub expect_tip: Option<TipPin>,
     pub task: Task,
@@ -211,16 +236,14 @@ fn hash(flag: &'static str, text: &str) -> Result<Hash256, UsageError> {
         .map_err(|error| UsageError::Hash { flag, error })
 }
 
-/// The principals of `--controllers`; `none` is the empty set.
-fn controllers(list: &[String]) -> Result<Vec<Principal>, UsageError> {
+/// The principals of a list of controllers such as `flag` takes; `none` is the empty set.
+fn controllers(flag: &'static str, list: &[String]) -> Result<Vec<Principal>, UsageError> {
     if let [only] = list {
         if only == "none" {
             return Ok(Vec::new());
         }
     }
-    list.iter()
-        .map(|text| principal("--controllers", text))
-        .collect()
+    list.iter().map(|text| principal(flag, text)).collect()
 }
 
 impl Settings {
@@ -236,6 +259,10 @@ impl Settings {
         let expect_module_hash = cli
             .expect_module_hash
             .map(|text| hash("--expect-module-hash", &text))
+            .transpose()?;
+        let expect_controllers = cli
+            .expect_controllers
+            .map(|list| controllers("--expect-controllers", &list))
             .transpose()?;
         let expect_tip = cli
             .expect_tip
@@ -262,7 +289,7 @@ impl Settings {
                     (Some([ledger, text]), Some(named)) => Some(Ack {
                         ledger: principal("--ack", ledger)?,
                         hash: hash("--ack", text)?,
-                        controllers: controllers(named)?,
+                        controllers: controllers("--controllers", named)?,
                     }),
                     _ => None,
                 },
@@ -274,6 +301,7 @@ impl Settings {
             json: cli.json,
             max_events: cli.max_events,
             expect_module_hash,
+            expect_controllers,
             expect_tip,
             task,
         })
@@ -304,7 +332,7 @@ struct JsonResult<'a, T> {
 }
 
 /// What a result names once the tool has connected, besides its own lines: the root key that
-/// checks the answers, and the DEX's module hash once it was read.
+/// checks the answers, and the DEX's module hash and controllers once they were read.
 #[derive(Clone, Copy, Serialize)]
 struct Checked<'a> {
     root_key: &'a RootKey,
@@ -313,9 +341,10 @@ struct Checked<'a> {
 }
 
 impl Checked<'_> {
+    /// The root key and the module hash; the JSON names the controllers too.
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!("answers are checked as {}", self.root_key)];
-        lines.extend(self.module_hash.map(CodeCheck::line));
+        lines.extend(self.module_hash.map(CodeCheck::hash_line));
         lines
     }
 }
@@ -333,6 +362,8 @@ struct JsonFailure<'a> {
 #[derive(Serialize)]
 struct JsonError<'a> {
     error: &'a str,
+    /// Always false: a run that stopped with an error did not pass.
+    passed: bool,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     checked: Option<Checked<'a>>,
 }
@@ -343,6 +374,7 @@ impl Output {
         let stdout = if json {
             let error = JsonError {
                 error: message,
+                passed: false,
                 checked,
             };
             format!(
@@ -361,17 +393,19 @@ impl Output {
         }
     }
 
+    /// A whole result, with its exit code: 0 when it passed, 1 when a check failed, 2 when
+    /// none failed but something was not checked.
     fn outcome<T: Serialize>(
         json: bool,
         command: &'static str,
-        passed: bool,
+        code: u8,
         lines: Vec<String>,
         result: &T,
     ) -> Self {
         let stdout = if json {
             let result = JsonResult {
                 command,
-                passed,
+                passed: code == EXIT_OK,
                 result,
             };
             serde_json::to_string_pretty(&result).unwrap_or_default()
@@ -379,7 +413,7 @@ impl Output {
             lines.join("\n")
         };
         Self {
-            code: if passed { EXIT_OK } else { EXIT_FAILED },
+            code,
             stdout: format!("{stdout}\n"),
             stderr: String::new(),
         }
@@ -461,42 +495,51 @@ pub fn run_blocking(args: impl IntoIterator<Item = OsString>) -> Output {
     }
 }
 
-/// Runs the task of `settings` on `source`: reads the DEX's module hash first, with one
-/// certified read of the state tree, then runs the command.
+/// Runs the task of `settings` on `source`: reads the DEX's module hash and controllers
+/// first, with one certified read of the state tree, then runs the command.
 pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
     let json = settings.json;
     let command = settings.task.name();
     let root_key = source.root_key();
-    let code = match pins::read_code(source, settings.expect_module_hash).await {
+    let read = pins::read_code(
+        source,
+        settings.expect_module_hash,
+        settings.expect_controllers.clone(),
+    )
+    .await;
+    let code = match read {
         Ok(code) => code,
         Err(error) => {
             let checked = Checked {
                 root_key: &root_key,
                 module_hash: None,
             };
-            return stopped(json, command, checked, &CommandError::Source(error));
+            return stopped(json, command, checked, CommandError::Source(error));
         }
     };
     let checked = Checked {
         root_key: &root_key,
-        module_hash: Some(&code),
+        module_hash: Some(&code.value),
     };
     let pins = Pins {
-        code: code.clone(),
+        code: code.value.clone(),
         tip: settings.expect_tip,
+        read_at: code.time,
     };
     match settings.task {
         Task::Verify(options) => match verify::verify(source, &options, &pins).await {
             Ok(outcome) => {
-                Output::outcome(json, command, outcome.passed(), outcome.lines(), &outcome)
+                let code = outcome.exit_code();
+                Output::outcome(json, command, code, outcome.lines(), &outcome)
             }
-            Err(error) => stopped(json, command, checked, &error),
+            Err(error) => stopped(json, command, checked, error),
         },
         Task::Solvency => match solvency::solvency(source, settings.max_events, &pins).await {
             Ok(outcome) => {
-                Output::outcome(json, command, outcome.passed(), outcome.lines(), &outcome)
+                let code = outcome.exit_code();
+                Output::outcome(json, command, code, outcome.lines(), &outcome)
             }
-            Err(error) => stopped(json, command, checked, &error),
+            Err(error) => stopped(json, command, checked, error),
         },
         Task::Ledgers { reviewed, ack } => {
             let run = LedgersRun {
@@ -510,14 +553,15 @@ pub async fn execute<S: Source>(source: &S, settings: Settings) -> Output {
     }
 }
 
-/// A command that stopped before its result: a failed check (exit 1) prints as a result,
-/// a read or usage error (exit 2) as an error. Both name what `checked` holds.
-fn stopped(
-    json: bool,
-    command: &'static str,
-    checked: Checked<'_>,
-    error: &CommandError,
-) -> Output {
+/// A command that stopped before its result. A check that failed before it stands: the
+/// pins of the code read first, and those `error` carries. A failed check (exit 1) prints as
+/// a result, a read or usage error (exit 2) as an error. Both name what `checked` holds.
+fn stopped(json: bool, command: &'static str, checked: Checked<'_>, error: CommandError) -> Output {
+    let pinned = checked
+        .module_hash
+        .map(CodeCheck::failures)
+        .unwrap_or_default();
+    let error = stand(&pinned, error);
     match error.exit_code() {
         EXIT_FAILED => Output::failure(json, command, checked, &error.to_string()),
         code => Output::error(json, code, &error.to_string(), Some(checked)),
@@ -539,21 +583,41 @@ async fn run_ledgers<S: Source>(
     checked: Checked<'_>,
     run: LedgersRun<'_>,
 ) -> Output {
-    let reviewed_error =
-        |error: &ReviewedError| Output::error(json, EXIT_ERROR, &error.to_string(), Some(checked));
     let mut reviewed = match reviewed::load(run.path) {
         Ok(reviewed) => reviewed,
-        Err(error) => return reviewed_error(&error),
+        Err(error) => {
+            let pinned = checked
+                .module_hash
+                .map(CodeCheck::failures)
+                .unwrap_or_default();
+            return reviewed_error(json, checked, &error, &pinned);
+        }
     };
     let outcome =
         match ledgers::ledgers(source, &mut reviewed, run.ack, run.max_events, run.pins).await {
             Ok(outcome) => outcome,
-            Err(error) => return stopped(json, "ledgers", checked, &error),
+            Err(error) => return stopped(json, "ledgers", checked, error),
         };
     if outcome.acked.is_some() {
         if let Err(error) = reviewed::save(run.path, &reviewed) {
-            return reviewed_error(&error);
+            return reviewed_error(json, checked, &error, &outcome.failures());
         }
     }
-    Output::outcome(json, "ledgers", outcome.passed(), outcome.lines(), &outcome)
+    let code = outcome.exit_code();
+    Output::outcome(json, "ledgers", code, outcome.lines(), &outcome)
+}
+
+/// The reviewed file could not be read or written: an error (exit 2), unless checks had
+/// already failed, which stand (exit 1).
+fn reviewed_error(
+    json: bool,
+    checked: Checked<'_>,
+    error: &ReviewedError,
+    failed: &[String],
+) -> Output {
+    if failed.is_empty() {
+        return Output::error(json, EXIT_ERROR, &error.to_string(), Some(checked));
+    }
+    let failure = format!("{}; then: {error}", failed.join("; "));
+    Output::failure(json, "ledgers", checked, &failure)
 }

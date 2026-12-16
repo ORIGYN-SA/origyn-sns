@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use swapic_dex_api_canister::GetEventBytesResult;
 use swapic_dex_core::events;
 
 use super::*;
-use crate::testkit::{FakeDex, FakeSource};
+use crate::testkit::{account, fake_certificate, FakeDex, FakeSource};
+use swapic_dex_core::types::TokenId;
 
 fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -35,7 +38,7 @@ fn changed_block(source: &FakeSource, index: usize, change: impl FnOnce(&mut Eve
 }
 
 fn failure(source: &FakeSource) -> LogFailure {
-    match run(download(source, Vec::new(), DEFAULT_MAX_EVENTS)) {
+    match run(download(source, None, DEFAULT_MAX_EVENTS, CertTime(0))) {
         Err(LogError::Failed(failure)) => failure,
         other => panic!("expected a failed log, got {other:?}"),
     }
@@ -44,7 +47,7 @@ fn failure(source: &FakeSource) -> LogFailure {
 #[test]
 fn downloads_and_checks_the_whole_log_page_by_page() {
     let source = FakeSource::session();
-    let log = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap();
+    let log = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
     let dex = source.dex.borrow();
     assert_eq!(log.blocks, dex.blocks);
     assert_eq!(log.tip, Hash256(dex.tip));
@@ -65,28 +68,180 @@ fn downloads_and_checks_the_whole_log_page_by_page() {
 #[test]
 fn a_log_of_the_install_alone_checks() {
     let source = FakeSource::new(FakeDex::installed());
-    let log = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap();
+    let log = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
     assert_eq!(log.event_count(), 1);
 }
 
 #[test]
-fn known_blocks_are_not_asked_again_but_checked_again() {
+fn a_known_log_is_not_asked_again_and_only_the_new_events_are_checked() {
     let source = FakeSource::session();
-    let known: Vec<Vec<u8>> = source.dex.borrow().blocks[..4].to_vec();
-    edit_pages(&source, |page| {
-        assert!(page.start >= 4, "asked again from {}", page.start)
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    source
+        .dex
+        .borrow_mut()
+        .deposit(TokenId(0), account(3, None), 5);
+    edit_pages(&source, move |page| {
+        assert!(page.start >= held, "asked again from {}", page.start)
     });
-    let log = run(download(&source, known, DEFAULT_MAX_EVENTS)).unwrap();
+    let log = run(download(
+        &source,
+        Some(known.clone()),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap();
     assert_eq!(log.blocks, source.dex.borrow().blocks);
+    assert_eq!(log.events[..known.events.len()], known.events[..]);
+    assert_eq!(log.event_count(), held + 1);
+    assert!(log.certified_at > known.certified_at);
 
+    // A new event that does not name the known tip breaks the chain where it starts.
+    let changed = changed_block(&source, usize::try_from(held).unwrap(), |event| {
+        event.parent_hash = [1; 32];
+    });
+    let tip = events::hash(&changed);
+    *source.edits.borrow_mut() = Default::default();
+    edit_pages(&source, move |page| {
+        page.blocks = vec![changed.clone()];
+        page.tip_hash = tip.to_vec();
+        page.certificate = Some(fake_certificate(&tip, u64::MAX));
+    });
+    let held_index = usize::try_from(held).unwrap();
+    assert_eq!(
+        run(download(
+            &source,
+            Some(known),
+            DEFAULT_MAX_EVENTS,
+            CertTime(0)
+        )),
+        Err(LogError::Failed(LogFailure::Chain(
+            ChainError::BrokenLink { index: held_index }
+        )))
+    );
+}
+
+#[test]
+fn a_node_behind_the_held_log_is_asked_again_after_a_pause() {
     let source = FakeSource::session();
-    let mut known: Vec<Vec<u8>> = source.dex.borrow().blocks[..4].to_vec();
-    known[2] = vec![0xFF];
-    let failure = match run(download(&source, known, DEFAULT_MAX_EVENTS)) {
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    // Two answers from a node that misses the last event, then a current one.
+    source.behind.set(2);
+    let log = run(download(
+        &source,
+        Some(known.clone()),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap();
+    assert_eq!(log.blocks, known.blocks);
+    assert_eq!(source.count("pause"), 2);
+}
+
+#[test]
+fn a_last_page_certified_before_the_floor_is_asked_again() {
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let floor = CertTime(source.clock.get() + 5_000_000_000);
+    // Each page is a second later: the fifth is the first at the floor.
+    let log = run(download(&source, Some(known), DEFAULT_MAX_EVENTS, floor)).unwrap();
+    assert_eq!(log.certified_at, floor);
+    assert_eq!(source.count("pause"), 4);
+}
+
+#[test]
+fn a_page_from_the_query_cache_is_asked_again_with_other_arguments() {
+    // A node answers a query it answered before from its query cache, with the certificate
+    // it had then. A later run reads a newer certificate first, so the cached page is older
+    // than its floor: the page is asked again with a request the node has not answered.
+    let source = FakeSource::session();
+    *source.query_cache.borrow_mut() = Some(BTreeMap::new());
+    let first = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let floor = CertTime(source.clock.get() + 1_000_000_000);
+    source.clock.set(floor.0);
+    let log = run(download(&source, None, DEFAULT_MAX_EVENTS, floor)).unwrap();
+    assert_eq!(log.blocks, first.blocks);
+    assert!(log.certified_at > floor);
+    assert_eq!(source.count("pause"), 1);
+    let asked: Vec<u32> = source
+        .query_cache
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .keys()
+        .map(|(_, length)| *length)
+        .collect();
+    assert!(asked.contains(&u32::MAX) && asked.contains(&(u32::MAX - 1)));
+
+    // The same requests every time would get the cached page every time.
+    assert_eq!(page_length(0), u32::MAX);
+    assert_ne!(page_length(1), page_length(0));
+    assert_ne!(page_length(STALE_TRIES), page_length(STALE_TRIES - 1));
+}
+
+#[test]
+fn nodes_that_stay_behind_stop_the_download() {
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    source.behind.set(u32::MAX);
+    let error = run(download(
+        &source,
+        Some(known),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        error,
+        LogError::Stale {
+            tries: STALE_TRIES + 1
+        }
+    );
+    assert_eq!(source.count("pause"), usize::try_from(STALE_TRIES).unwrap());
+    assert_eq!(
+        error.to_string(),
+        "the nodes answered 11 times in a row with a state older than one the tool had already read; run the command again"
+    );
+    assert_eq!(crate::command::CommandError::from(error).exit_code(), 2);
+}
+
+#[test]
+fn a_shorter_log_certified_later_fails() {
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    // The DEX now certifies a log without its last event, at a later time.
+    let blocks = source.dex.borrow().blocks.clone();
+    let tip = events::hash(&blocks[blocks.len() - 2]);
+    edit_pages(&source, move |page| {
+        page.log_length = held - 1;
+        page.blocks.clear();
+        page.tip_hash = tip.to_vec();
+        page.certificate = Some(fake_certificate(&tip, u64::MAX));
+    });
+    let failure = match run(download(
+        &source,
+        Some(known),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    )) {
         Err(LogError::Failed(failure)) => failure,
         other => panic!("expected a failed log, got {other:?}"),
     };
-    assert!(matches!(failure, LogFailure::Undecodable { index: 2, .. }));
+    assert_eq!(
+        failure,
+        LogFailure::Shrank {
+            held,
+            log_length: held - 1
+        }
+    );
+    assert_eq!(
+        failure.to_string(),
+        format!(
+            "the DEX certified a log of {} events after it had certified one of {held}: events it had certified are gone",
+            held - 1
+        )
+    );
 }
 
 #[test]
@@ -137,7 +292,7 @@ fn the_first_event_must_name_the_zero_parent() {
     edit_pages(&source, move |page| {
         edit(page);
         page.tip_hash = tip_bytes.clone();
-        page.certificate = Some(tip_bytes.clone());
+        page.certificate = Some(fake_certificate(&tip_bytes, 1));
     });
     let failure = failure(&source);
     assert_eq!(
@@ -261,13 +416,13 @@ fn a_failed_read_is_a_source_error() {
     let source = FakeSource::session();
     source.failing.set(Some("get_event_bytes"));
     assert!(matches!(
-        run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)),
+        run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))),
         Err(LogError::Source(SourceError::Call { .. }))
     ));
 
     let source = FakeSource::session();
     source.failing.set(Some("certified_data"));
-    let error = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap_err();
     assert!(matches!(error, LogError::Source(_)));
     assert_eq!(
         error.to_string(),
@@ -276,17 +431,6 @@ fn a_failed_read_is_a_source_error() {
             crate::testkit::dex_id()
         )
     );
-}
-
-#[test]
-fn the_current_length_comes_from_an_empty_page() {
-    let source = FakeSource::session();
-    let length = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
-    assert_eq!(run(current_length(&source, length)), Ok(length));
-    source.grow.set(1);
-    assert_eq!(run(current_length(&source, length)), Ok(length + 1));
-    source.failing.set(Some("get_event_bytes"));
-    assert!(run(current_length(&source, length)).is_err());
 }
 
 #[test]
@@ -310,21 +454,21 @@ fn every_failure_reads_plainly() {
 fn a_log_longer_than_the_cap_stops_the_download() {
     let source = FakeSource::session();
     let length = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
-    assert!(run(download(&source, Vec::new(), length)).is_ok());
+    assert!(run(download(&source, None, length, CertTime(0))).is_ok());
     assert_eq!(
-        run(download(&source, Vec::new(), length - 1)),
-        Err(LogError::Failed(LogFailure::TooLong {
+        run(download(&source, None, length - 1, CertTime(0))),
+        Err(LogError::TooLong {
             log_length: length,
             max_events: length - 1
-        }))
+        })
     );
     // A DEX that claims an endless log is stopped at its first page.
     edit_pages(&source, |page| page.log_length = u64::MAX);
-    let error = run(download(&source, Vec::new(), DEFAULT_MAX_EVENTS)).unwrap_err();
+    let error = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
-            "the event log fails its check: the DEX states a log of {} events, more than --max-events 1000000, so the tool stopped reading",
+            "the DEX states a log of {} events, more than --max-events 1000000, so the tool stopped reading; run it again with a larger --max-events",
             u64::MAX
         )
     );
@@ -337,4 +481,133 @@ fn a_log_longer_than_the_cap_stops_the_download() {
     // The whole log once, then one page for each stopped download.
     let whole = source.dex.borrow().blocks.len().div_ceil(3);
     assert_eq!(pages, whole + 2);
+}
+
+#[test]
+fn a_shorter_page_is_asked_again_only_from_a_node_behind() {
+    // A node that is behind in the middle of the first download.
+    let source = FakeSource::session();
+    let full = source.dex.borrow().blocks.clone();
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 2 {
+            page.log_length = 1;
+            page.blocks.clear();
+        }
+    });
+    let log = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    assert_eq!(log.blocks, full);
+    assert_eq!(source.count("pause"), 1);
+
+    // Behind the new events read so far, though not behind the log held before.
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    for _ in 0..4 {
+        source
+            .dex
+            .borrow_mut()
+            .deposit(TokenId(0), account(1, None), 1);
+    }
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 2 {
+            page.log_length = held + 1;
+            page.blocks.clear();
+        }
+    });
+    let log = run(download(
+        &source,
+        Some(known),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap();
+    assert_eq!(log.blocks, source.dex.borrow().blocks);
+    assert_eq!(source.count("pause"), 1);
+
+    // Shorter than the log held, with no certificate: an answer the tool cannot trust is
+    // never taken for a node that is behind, so the download stops.
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 1 {
+            page.log_length = held - 1;
+            page.blocks.clear();
+            page.certificate = None;
+        }
+    });
+    let error = run(download(
+        &source,
+        Some(known.clone()),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap_err();
+    assert_eq!(error, LogError::Failed(LogFailure::NoCertificate));
+    assert_eq!(source.count("pause"), 0);
+}
+
+#[test]
+fn review_a_shorter_page_whose_certificate_fails_stops_the_download() {
+    // Each answer shortens the log held to one event less, with a certificate that fails in
+    // its own way: the download stops with that failure, never as a node that is behind.
+    let shorter = |edit: fn(&mut GetEventBytesResult), knob: fn(&FakeSource)| {
+        let source = FakeSource::session();
+        let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+        let held = known.event_count();
+        edit_pages(&source, move |page| {
+            page.log_length = held - 1;
+            page.blocks.clear();
+            edit(page);
+        });
+        knob(&source);
+        let error = run(download(
+            &source,
+            Some(known),
+            DEFAULT_MAX_EVENTS,
+            CertTime(0),
+        ));
+        assert_eq!(source.count("pause"), 0);
+        error.unwrap_err()
+    };
+    assert_eq!(
+        shorter(|page| page.certificate = None, |_| ()),
+        LogError::Failed(LogFailure::NoCertificate)
+    );
+    // The certificate certifies another tip than the page states.
+    let error = shorter(
+        |_| (),
+        |source| {
+            *source.certified.borrow_mut() = Some(vec![7; 32]);
+        },
+    );
+    assert!(
+        matches!(error, LogError::Failed(LogFailure::NotCertified { .. })),
+        "{error:?}"
+    );
+    // The certificate does not verify.
+    let error = shorter(
+        |_| (),
+        |source| {
+            source.untrusted.set(Some("certified_data"));
+        },
+    );
+    assert!(
+        matches!(error, LogError::Source(SourceError::Untrusted { .. })),
+        "{error:?}"
+    );
+    // A tip hash of the wrong length.
+    assert_eq!(
+        shorter(|page| page.tip_hash = vec![1; 3], |_| ()),
+        LogError::Failed(LogFailure::TipLength { len: 3 })
+    );
 }

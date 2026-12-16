@@ -23,8 +23,8 @@ use swapic_dex_core::events::{
 };
 use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{
-    ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferKind, TransferRecord,
-    TransferState, WithdrawalAmounts,
+    ErrorText, FailCause, LedgerError, LedgerReply, Owner, Purpose, RecordStart, TransferKind,
+    TransferRecord, TransferState, WithdrawalAmounts,
 };
 use swapic_dex_core::math::constants::Q96;
 use swapic_dex_core::math::liquidity_amounts::get_amounts_for_liquidity;
@@ -46,7 +46,9 @@ use swapic_dex_core::types::{
 use crate::agent::SNS_W;
 use crate::hash::Hash256;
 use crate::pins::{CodeCheck, Pins};
-use crate::source::{CanisterInfo, DeployedSns, RootKey, SnsVersion, Source, SourceError};
+use crate::source::{
+    CanisterInfo, CertTime, Certified, DeployedSns, RootKey, SnsVersion, Source, SourceError,
+};
 
 /// The time of the first event, in nanoseconds.
 pub const START: u64 = 1_700_000_000_000_000_000;
@@ -101,11 +103,21 @@ pub fn dex_hash() -> Hash256 {
 /// runs `dex_hash()`.
 pub fn pins() -> Pins {
     Pins {
-        code: CodeCheck {
-            found: Some(dex_hash()),
-            expected: None,
-        },
+        code: code_check(),
         tip: None,
+        read_at: CertTime(0),
+    }
+}
+
+/// The code check of a DEX that runs `dex_hash()` with governance as its controller,
+/// nothing expected.
+pub fn code_check() -> CodeCheck {
+    CodeCheck {
+        found: Some(dex_hash()),
+        expected: None,
+        controllers: vec![governance()],
+        expected_controllers: None,
+        changed: None,
     }
 }
 
@@ -174,16 +186,28 @@ pub struct FakeDex {
     pub live: MemStore,
     pub blocks: Vec<Vec<u8>>,
     pub tip: [u8; 32],
+    /// The time of every commit while set: the commits of one message share it.
+    pub at: Option<u64>,
+    /// The time of the last certificate the fake network handed out: a commit made after
+    /// it is stamped later, as the IC's clock runs on.
+    pub after: u64,
 }
 
 impl FakeDex {
-    /// The DEX right after its install: one `Installed` event.
-    pub fn installed() -> Self {
-        let mut dex = Self {
+    /// A DEX with no event at all.
+    pub fn empty() -> Self {
+        Self {
             live: MemStore::default(),
             blocks: Vec::new(),
             tip: events::GENESIS_PARENT,
-        };
+            at: None,
+            after: 0,
+        }
+    }
+
+    /// The DEX right after its install: one `Installed` event.
+    pub fn installed() -> Self {
+        let mut dex = Self::empty();
         let config = config();
         dex.commit(governance(), |ov, _| {
             ov.set_config(config.clone());
@@ -224,7 +248,7 @@ impl FakeDex {
         write: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> EventKind,
     ) {
         let event = self.next_event();
-        let now = START + event.0 * SECOND;
+        let now = self.at.unwrap_or_else(|| self.next_time());
         let mut overlay = Overlay::new(&self.live);
         let kind = write(&mut overlay, Commit { now, event });
         let event = Event {
@@ -235,6 +259,57 @@ impl FakeDex {
             parent_hash: self.tip,
         };
         self.store(&event);
+    }
+
+    /// The time of the next commit: a second per event since the install, and after the
+    /// last certificate.
+    fn next_time(&self) -> u64 {
+        (START + self.next_event().0 * SECOND).max(self.after + 1)
+    }
+
+    /// The time of the last event, or 0 before the first.
+    pub fn last_time(&self) -> u64 {
+        self.blocks
+            .last()
+            .map_or(0, |block| events::decode(block).unwrap().time)
+    }
+
+    /// Commits what `write` commits as one message: every event gets the time of the first.
+    pub fn message(&mut self, write: impl FnOnce(&mut Self)) {
+        self.at = Some(self.next_time());
+        write(self);
+        self.at = None;
+    }
+
+    /// The ledger refused the withdrawal `transfer` for lack of funds, as custody handles
+    /// it in one message: the record closes and gives `amount + fee` back, and the DEX
+    /// pauses the token unless it is paused already.
+    pub fn refuse_for_lack_of_funds(&mut self, transfer: TransferId) {
+        let record = self.live.transfer(transfer).unwrap();
+        self.message(|dex| {
+            dex.commit(dex_id(), |ov, _| {
+                ov.set_transfer(transfer, None);
+                if let Some(credit) = record.closing_credit(false).unwrap() {
+                    match credit.owner {
+                        Owner::Account(owner) => {
+                            ov.add_balance(&owner, credit.token, credit.amount).unwrap()
+                        }
+                        Owner::Protocol => {
+                            ov.add_protocol_fees(credit.token, credit.amount).unwrap()
+                        }
+                    }
+                }
+                EventKind::TransferFailed {
+                    transfer,
+                    cause: FailCause::Reply(LedgerReply::Refused(LedgerError::InsufficientFunds {
+                        balance: 0,
+                    })),
+                }
+            });
+            if !dex.live.token(record.token).unwrap().paused {
+                dex.pause_token(record.token, TokenPauseBy::Dex { transfer });
+            }
+        });
     }
 
     /// Stores `event` as the next block and applies its changes.
@@ -500,9 +575,15 @@ impl FakeDex {
         });
     }
 
-    /// `by` pauses `token`.
+    /// `by` pauses `token`, sent by the principal `by` names: SNS governance, a guardian or
+    /// the DEX itself.
     pub fn pause_token(&mut self, token: TokenId, by: TokenPauseBy) {
-        self.commit(guardian(), |ov, _| {
+        let caller = match by {
+            TokenPauseBy::Sns => governance(),
+            TokenPauseBy::Guardian => guardian(),
+            TokenPauseBy::Dex { .. } => dex_id(),
+        };
+        self.commit(caller, |ov, _| {
             let mut info = ov.token(token).unwrap();
             info.paused = true;
             info.paused_by = Some(by);
@@ -573,10 +654,32 @@ pub struct FakeSource {
     pub failing: Cell<Option<&'static str>>,
     /// The method whose answer does not verify.
     pub untrusted: Cell<Option<&'static str>>,
-    /// The log length checks that see a new event first: each one stores a deposit.
+    /// The pages asked from the end of the log that see a new event first: each one stores
+    /// a deposit of one unit of token 0 to account 9.
     pub grow: Cell<u32>,
-    /// Every call, by method name.
+    /// Every call, by method name; `pause` for every pause.
     pub calls: RefCell<Vec<&'static str>>,
+    /// The IC's time: each certificate the fake hands out states one second later.
+    pub clock: Cell<u64>,
+    /// The pages still to come from a node one event behind: its log lacks the last event,
+    /// and its certificate is a minute older than the clock.
+    pub behind: Cell<u32>,
+    /// A node's query cache, when set: a page asked with the arguments of an earlier
+    /// request is that request's answer again, with its old certificate.
+    pub query_cache: RefCell<Option<BTreeMap<(u64, u32), GetEventBytesResult>>>,
+    /// Runs at the start of every call with the method's name, before any knob: a test
+    /// writes events, or turns knobs, in the middle of a run with it.
+    pub on_call: RefCell<Option<CallHook>>,
+}
+
+/// What a test does at the start of a call, knowing the method.
+pub type CallHook = Box<dyn FnMut(&FakeSource, &'static str)>;
+
+/// A fake certificate: the certified data, then the time as 8 big-endian bytes.
+pub fn fake_certificate(data: &[u8], time: u64) -> Vec<u8> {
+    let mut certificate = data.to_vec();
+    certificate.extend(time.to_be_bytes());
+    certificate
 }
 
 impl FakeSource {
@@ -595,7 +698,36 @@ impl FakeSource {
             untrusted: Cell::new(None),
             grow: Cell::new(0),
             calls: RefCell::new(Vec::new()),
+            clock: Cell::new(START),
+            behind: Cell::new(0),
+            query_cache: RefCell::new(None),
+            on_call: RefCell::new(None),
         }
+    }
+
+    /// Runs `hook` at the start of every call from now on.
+    pub fn on_call(&self, hook: impl FnMut(&FakeSource, &'static str) + 'static) {
+        *self.on_call.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// The time the next certificate states: one second after the last.
+    /// The time of the next certificate: a second after the last one and after every event
+    /// the DEX wrote so far.
+    fn tick(&self) -> u64 {
+        let mut dex = self.dex.borrow_mut();
+        let now = self.clock.get().max(dex.last_time()) + SECOND;
+        self.clock.set(now);
+        dex.after = now;
+        now
+    }
+
+    /// How many times `method` was called.
+    pub fn count(&self, method: &'static str) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|called| **called == method)
+            .count()
     }
 
     pub fn session() -> Self {
@@ -608,6 +740,9 @@ impl FakeSource {
 
     fn enter(&self, method: &'static str, canister: Principal) -> Result<(), SourceError> {
         self.calls.borrow_mut().push(method);
+        if let Some(hook) = self.on_call.borrow_mut().as_mut() {
+            hook(self, method);
+        }
         if self.failing.get() == Some(method) {
             return Err(SourceError::Call {
                 canister,
@@ -864,16 +999,37 @@ impl Source for FakeSource {
         length: u32,
     ) -> Result<GetEventBytesResult, SourceError> {
         self.enter("get_event_bytes", dex_id())?;
-        if length == 0 && self.grow.get() > 0 {
+        let cached = self
+            .query_cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.get(&(start, length)).cloned());
+        if let Some(page) = cached {
+            return Ok(page);
+        }
+        let at_end = usize::try_from(start).unwrap() >= self.dex.borrow().blocks.len();
+        if at_end && self.grow.get() > 0 {
             self.grow.set(self.grow.get() - 1);
             self.dex
                 .borrow_mut()
                 .deposit(TokenId(0), account(9, None), 1);
         }
+        let mut time = self.tick();
         let dex = self.dex.borrow();
+        let mut length_held = dex.blocks.len();
+        let mut tip = dex.tip;
+        if self.behind.get() > 0 && length_held > 0 {
+            self.behind.set(self.behind.get() - 1);
+            length_held -= 1;
+            tip = match length_held.checked_sub(1) {
+                Some(last) => events::hash(&dex.blocks[last]),
+                None => events::GENESIS_PARENT,
+            };
+            time -= 60 * SECOND;
+        }
         let max = dex.live.config().limits.max_events_per_page;
-        let first = usize::try_from(start).unwrap().min(dex.blocks.len());
-        let blocks: Vec<Vec<u8>> = dex.blocks[first..]
+        let first = usize::try_from(start).unwrap().min(length_held);
+        let blocks: Vec<Vec<u8>> = dex.blocks[first..length_held]
             .iter()
             .take(usize::try_from(length.min(max)).unwrap())
             .cloned()
@@ -881,23 +1037,38 @@ impl Source for FakeSource {
         let mut page = GetEventBytesResult {
             start,
             blocks,
-            log_length: u64::try_from(dex.blocks.len()).unwrap(),
-            tip_hash: dex.tip.to_vec(),
-            certificate: Some(dex.tip.to_vec()),
+            log_length: u64::try_from(length_held).unwrap(),
+            tip_hash: tip.to_vec(),
+            certificate: Some(fake_certificate(&tip, time)),
         };
         if let Some(edit) = &self.edits.borrow().event_page {
             edit(&mut page);
         }
+        if let Some(cache) = self.query_cache.borrow_mut().as_mut() {
+            cache.insert((start, length), page.clone());
+        }
         Ok(page)
     }
 
-    fn certified_data(&self, certificate: &[u8]) -> Result<Vec<u8>, SourceError> {
+    /// The data and the time of a `fake_certificate`; a certificate too short to hold a
+    /// time certifies all its bytes at time 0.
+    fn certified_data(&self, certificate: &[u8]) -> Result<Certified<Vec<u8>>, SourceError> {
         self.enter("certified_data", dex_id())?;
-        Ok(self
-            .certified
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| certificate.to_vec()))
+        let (data, time) = match certificate.len().checked_sub(8) {
+            Some(split) => (
+                &certificate[..split],
+                u64::from_be_bytes(certificate[split..].try_into().unwrap()),
+            ),
+            None => (certificate, 0),
+        };
+        Ok(Certified {
+            value: self
+                .certified
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| data.to_vec()),
+            time: CertTime(time),
+        })
     }
 
     async fn config(&self) -> Result<ConfigView, SourceError> {
@@ -1095,44 +1266,57 @@ impl Source for FakeSource {
         &self,
         ledger: Principal,
         account: api::Account,
-    ) -> Result<Nat, SourceError> {
+    ) -> Result<Certified<Nat>, SourceError> {
         self.enter("icrc1_balance_of", ledger)?;
         assert_eq!(
             account,
             dex_account(),
             "only the DEX's own account is asked"
         );
+        let time = CertTime(self.tick());
         if let Some(balance) = self.ledger_balances.borrow().get(&ledger) {
-            return Ok(balance.clone());
+            return Ok(Certified {
+                value: balance.clone(),
+                time,
+            });
         }
         let dex = self.dex.borrow();
         let token = dex.live.token_by_ledger(&ledger).unwrap();
-        Ok(Nat::from(dex.books(token)))
+        Ok(Certified {
+            value: Nat::from(dex.books(token)),
+            time,
+        })
     }
 
     async fn canister_info(
         &self,
         canister: Principal,
-    ) -> Result<Option<CanisterInfo>, SourceError> {
+    ) -> Result<Certified<Option<CanisterInfo>>, SourceError> {
         self.enter("read_state", canister)?;
+        let time = CertTime(self.tick());
+        let certified = |value| Ok(Certified { value, time });
         if let Some(info) = self.canisters.borrow().get(&canister) {
-            return Ok(info.clone());
+            return certified(info.clone());
         }
         if canister == dex_id() {
-            return Ok(Some(CanisterInfo {
+            return certified(Some(CanisterInfo {
                 module_hash: Some(dex_hash()),
                 controllers: vec![governance()],
             }));
         }
         let dex = self.dex.borrow();
         let Some(token) = dex.live.token_by_ledger(&canister) else {
-            return Ok(None);
+            return certified(None);
         };
         let info = dex.live.token(token).unwrap();
-        Ok(Some(CanisterInfo {
+        certified(Some(CanisterInfo {
             module_hash: info.ledger_module_hash.map(Hash256),
             controllers: info.ledger_controllers,
         }))
+    }
+
+    async fn pause(&self) {
+        self.calls.borrow_mut().push("pause");
     }
 
     async fn deployed_snses(&self) -> Result<Vec<DeployedSns>, SourceError> {
