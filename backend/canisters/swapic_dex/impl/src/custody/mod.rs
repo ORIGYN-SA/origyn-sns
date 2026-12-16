@@ -58,11 +58,13 @@ pub use withdrawals::{
 /// allowance beyond 128 bits.
 pub const MAX_AMOUNT: u128 = i128::MAX.unsigned_abs();
 
-/// The most Stuck records one user may have in one token. A user at this cap makes no new
-/// transfer of the token until an SNS upgrade settles some (`TooManyStuckTransfers`); other
-/// users are not held back. Stuck records hold no place in their token's room, so this cap
-/// is what bounds them: a stopped ledger makes every call to it Stuck on ledgers of another
-/// kind, and anyone could otherwise pile them up.
+/// The Stuck records of one token at which a user is admitted no new transfer of the token
+/// until an SNS upgrade settles some (`TooManyStuckTransfers`); other users are not held
+/// back. It is an admission threshold, not a hard cap: a call admitted before the user
+/// reached it may still end Stuck, so the user's count can pass it by the calls they had in
+/// flight (`max_in_flight_per_caller`). Stuck records hold no place in their token's room, so
+/// this threshold is what bounds them: a stopped ledger makes every call to it Stuck on
+/// ledgers of another kind, and anyone could otherwise pile them up.
 pub const MAX_STUCK_PER_USER: u32 = 32;
 
 /// The most Stuck records of one token in all, every user's and the protocol's. Principals

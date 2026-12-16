@@ -1,7 +1,7 @@
 //! The `quote` and `quote_many` calls: what a swap of each route would take and give, from
-//! the same checks and the same engine as `swap`, on a throwaway overlay. They change
-//! nothing, so they answer as queries and as replicated calls alike; the step budgets cap
-//! what one call costs the DEX.
+//! the route checks of `swap` and the same engine, which `ops::quote` runs on the store as
+//! it is, writing nothing. They change nothing, so they answer as queries and as replicated
+//! calls alike; the step budgets cap what one call costs the DEX.
 
 use swapic_dex_api_canister::quote::{QuoteOk, Response as QuoteResponse};
 use swapic_dex_api_canister::quote_many::Response as QuoteManyResponse;

@@ -396,8 +396,10 @@ fn build(store: &Counting, route: &ValidatedRoute, args: &SwapArgs) -> (Changes,
 /// crossed tick's row by key three times a build (to cross it, to know whether the base had
 /// it when the crossing wrote it, and to compare it in `into_changes`) and once in the
 /// commit's check: four reads by key a crossed tick from the DEX balance, seven from a wallet,
-/// whose swap builds twice (the dry run before the deposit and the build after it). Now:
-/// two rows of a range from the DEX balance, three from a wallet, and no read by key.
+/// whose swap then built twice (a dry run before the deposit and the build after it). Now a
+/// build reads each crossed tick once, as one row of a range, and no row by key. A wallet
+/// swap now deposits before any math and builds once, like a DEX balance swap; its case here
+/// still builds twice, to show that a second build on the same store reads the same.
 #[test]
 fn eff_crossed_tick_reads_each_row_once() {
     let (base, route) = ladder(50);
@@ -423,10 +425,10 @@ fn eff_crossed_tick_reads_each_row_once() {
     }
 }
 
-/// In both builds of a wallet swap, a read of a tick after the overlay wrote it gives the
-/// written row, never the base row the overlay kept: every crossed tick reads its crossed
-/// row, a later write reads back, and a deleted tick reads as absent with its bitmap bit off,
-/// though the base word was read before.
+/// In two builds of a wallet swap on the same store, a read of a tick after the overlay wrote
+/// it gives the written row, never the base row the overlay kept: every crossed tick reads
+/// its crossed row, a later write reads back, and a deleted tick reads as absent with its
+/// bitmap bit off, though the base word was read before.
 #[test]
 fn eff_overlay_reads_its_own_write() {
     let (base, route) = ladder(50);

@@ -5,13 +5,14 @@
 //! credited by one commit, the caller's own when the deposit pays for an operation. A lost
 //! answer becomes a journal record for the settle timer.
 //!
-//! On a ledger of another kind a lost answer makes a Stuck record at once, which holds room
-//! in its token until an SNS upgrade. So the DEX first reads the payer's allowance there, and
-//! refuses with nothing saved a payer that approved too little and a ledger that does not
-//! answer. The read awaits, so the call's checks then run again: a pause meanwhile refuses
-//! the deposit before it is sent. That read takes the place of the resend after a refused
-//! time, which such a deposit never sends: one call context still awaits at most five ledger
-//! calls in a row.
+//! On a ledger of another kind a lost answer makes a Stuck record at once, which stays open
+//! until an SNS upgrade and counts toward the Stuck thresholds of its payer and its token
+//! (`MAX_STUCK_PER_USER`, `MAX_STUCK_PER_TOKEN`), though it holds no room. So the DEX first
+//! reads the payer's allowance there, and refuses with nothing saved a payer that approved
+//! too little and a ledger that does not answer. The read awaits, so the call's checks then
+//! run again: a pause meanwhile refuses the deposit before it is sent. That read takes the
+//! place of the resend after a refused time, which such a deposit never sends: one call
+//! context still awaits at most five ledger calls in a row.
 //!
 //! Exactly one path saves each answer. The call holds its waiting entries, renewed at each
 //! new ledger call of any of its deposits and until it saves them, so the settle timer takes

@@ -4,8 +4,9 @@
 //! quote_many at its cap. A quote costs the DEX only when another canister calls it, since
 //! queries take no ingress, so the quotes are measured from a canister
 //! (`DexEnv::canister_call`). The step limits' defaults come from these numbers: the worst
-//! four-hop swap, paid from a wallet so the engine runs twice, stays under 2 B instructions,
-//! and at the limits' ceilings, computed from the cost of a step, under 4 B.
+//! four-hop swap, paid from a wallet, so with its deposit before its one engine run, stays
+//! under 2 B instructions, and at the limits' ceilings, computed from the cost of a step,
+//! under 4 B.
 //! Each number is written here, and a change that makes one more than 10% worse fails.
 //! Giant-nat ingress is left out: the API's nat arguments are refused above 128 or 256 bits
 //! before any work, and the ingress fee is per byte.
@@ -92,7 +93,8 @@ fn the_calls_cost_what_they_were_measured_at() {
         };
         recorded("one-hop swap", swap_cost(1), 1_460_668);
         recorded("four-hop swap", swap_cost(4), 2_173_173);
-        // The same four hops from a wallet to a wallet: two engine passes and two ledger calls.
+        // The same four hops from a wallet to a wallet: one engine pass, after the deposit,
+        // and two ledger calls.
         let path: Vec<(Token, u32)> = tokens[1..].iter().map(|t| (*t, FEE_MEDIUM)).collect();
         c.ready_to_deposit(tokens[0], payer, 1_000_000);
         let route = exact_input(tokens[0], &path, 1_000_000, 0);

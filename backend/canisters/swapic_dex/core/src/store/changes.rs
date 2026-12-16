@@ -9,7 +9,9 @@ use crate::types::{
 };
 
 /// The exact rows one operation writes, each with its value after the operation. The same
-/// value is written to the store by `apply` and stored in the operation's event.
+/// value is written to the store by `apply` and stored in the operation's event, but for a
+/// swap's crossed tick rows: its event leaves them out (`events::recorded_changes`), and the
+/// swap run again writes them back.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct Changes {
     #[n(0)]

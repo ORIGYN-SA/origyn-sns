@@ -28,10 +28,10 @@ pub const DEFAULT_PAGE_LIMIT: u32 = 100;
 /// The share of each admission room kept for exits, in percent: of `max_in_flight_total`, and
 /// of each token's `max_open_transfers_per_token`. Exits (withdrawals, refunds and leftovers)
 /// may use a whole room; deposits only the rest. Deposits need nothing at stake and can wait
-/// on a slow ledger, or stay Stuck on a ledger of another kind, so without this share they
-/// could fill a room and refuse every exit; with it, a flood of deposits refuses only new
-/// deposits. A fixed share of the limits the SNS sets, not a limit of its own: a pool of
-/// 4,000 keeps 1,000 for exits.
+/// on a slow ledger, so without this share they could fill a room and refuse every exit; with
+/// it, a flood of deposits refuses only new deposits. A Stuck record holds no room: the Stuck
+/// thresholds (`MAX_STUCK_PER_USER`, `MAX_STUCK_PER_TOKEN`) bound those. A fixed share of the
+/// limits the SNS sets, not a limit of its own: a pool of 4,000 keeps 1,000 for exits.
 pub const EXIT_SHARE_PERCENT: u32 = 25;
 
 /// The limits a fresh install gets when its argument names none. The step limits come from

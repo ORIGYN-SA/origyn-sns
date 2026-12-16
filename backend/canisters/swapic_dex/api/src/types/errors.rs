@@ -40,7 +40,7 @@ pub enum CommonError {
     },
     /// The token's ledger failed a call or did not answer it: it may be stopped, broken or
     /// overloaded. New transfers of the token wait until the ledger answers again, which the
-    /// DEX checks once a minute. Trading on DEX balances goes on.
+    /// DEX checks at each settle run (60 s by default). Trading on DEX balances goes on.
     LedgerDown {
         token: Principal,
     },
