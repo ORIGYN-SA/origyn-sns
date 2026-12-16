@@ -1171,3 +1171,32 @@ fn the_expected_controllers_are_read_for_every_command_and_pinned() {
         )));
     }
 }
+
+#[test]
+fn review_a_failed_pin_stands_when_the_reviewed_file_cannot_be_read() {
+    // The DEX runs other code than --expect-module-hash names, and the reviewed file is a
+    // folder: the failed pin stands (exit 1) behind the read error, as it does when the
+    // file cannot be written.
+    let dir = TempDir::new("cli_failed_unread_review");
+    let source = FakeSource::session();
+    let mut settings = task_settings(
+        Task::Ledgers {
+            reviewed: dir.path.clone(),
+            ack: None,
+        },
+        false,
+    );
+    settings.expect_module_hash = Some(hash(0x55));
+    let output = run_now(execute(&source, settings));
+    assert_eq!(output.code, 1, "{}", output.stderr);
+    assert!(
+        output.stdout.starts_with(&format!(
+            "FAILED: module hash: expected {}, the certified state tree has {}: FAILED; then: cannot read {}: ",
+            hash(0x55),
+            testkit::dex_hash(),
+            dir.path.display()
+        )),
+        "{}",
+        output.stdout
+    );
+}

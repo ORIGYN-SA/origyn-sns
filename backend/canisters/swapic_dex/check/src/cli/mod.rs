@@ -585,7 +585,13 @@ async fn run_ledgers<S: Source>(
 ) -> Output {
     let mut reviewed = match reviewed::load(run.path) {
         Ok(reviewed) => reviewed,
-        Err(error) => return reviewed_error(json, checked, &error, &[]),
+        Err(error) => {
+            let pinned = checked
+                .module_hash
+                .map(CodeCheck::failures)
+                .unwrap_or_default();
+            return reviewed_error(json, checked, &error, &pinned);
+        }
     };
     let outcome =
         match ledgers::ledgers(source, &mut reviewed, run.ack, run.max_events, run.pins).await {
