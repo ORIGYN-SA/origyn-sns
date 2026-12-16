@@ -110,6 +110,11 @@ type CollectFeesOk = record {
 type CommonError = variant {
   TooManyInFlight;
   Paused : PauseSwitch;
+  // The DEX's event log is nearly full and keeps its last room for exits: new swaps,
+  // liquidity adds, positions, pools, deposits and removes that leave liquidity in their
+  // position wait until an upgrade makes room. Withdrawals, removes of a whole position
+  // and fee collections go on.
+  EventLogNearlyFull;
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   // The token has too many open transfers; try again later.
   TokenBusy : record { token : principal };
@@ -132,11 +137,6 @@ type CommonError = variant {
   // the token has `max` such transfers in all, which holds back only new deposits. New
   // transfers wait until some of them are settled.
   TooManyStuckTransfers : record { max : nat32; token : principal };
-  // The DEX's event log is nearly full and keeps its last room for exits: new swaps,
-  // liquidity adds, positions, pools, deposits and removes that leave liquidity in their
-  // position wait until an upgrade makes room. Withdrawals, removes of a whole position
-  // and fee collections go on.
-  EventLogNearlyFull;
   // An amount does not fit 128 bits (swap, deposit and liquidity amounts: 127 bits).
   AmountTooLarge;
   AnonymousCaller;
@@ -204,6 +204,7 @@ type CreatePoolError = variant {
   TokensOutOfOrderOrEqual : record { token0 : principal; token1 : principal };
   TooManyInFlight;
   Paused : PauseSwitch;
+  EventLogNearlyFull;
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   TokenBusy : record { token : principal };
   InvalidSubaccount;
@@ -216,7 +217,6 @@ type CreatePoolError = variant {
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
-  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
   PoolAlreadyInitialized : record { pool_id : nat32 };
@@ -651,6 +651,7 @@ type LiquidityFailure = variant {
   // These amounts add no liquidity at this price and range.
   ZeroLiquidity;
   PoolNotInitialized : record { pool : PoolKey };
+  EventLogNearlyFull;
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   TokenBusy : record { token : principal };
   // collect_fees: the position owes no fee, so the call moves nothing and is refused.
@@ -678,7 +679,6 @@ type LiquidityFailure = variant {
   TickUpperOutOfBounds : record { tick_upper : int32 };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
-  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
 };
@@ -960,6 +960,7 @@ type SwapFailure = variant {
   // To a wallet: nothing would land after the ledger fee.
   AmountOutBelowFee : record { fee : nat; amount_out : nat };
   PoolNotInitialized : record { pool : PoolKey };
+  EventLogNearlyFull;
   DeadlinePassed : record { now : nat64; deadline : nat64 };
   // `quote_many` only: the route is past the most routes one call prices.
   TooManyRoutes : record { len : nat64; max : nat32 };
@@ -986,7 +987,6 @@ type SwapFailure = variant {
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
-  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
 };
