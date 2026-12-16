@@ -16,7 +16,7 @@ use crate::math::tick_math::{
     MIN_TICK,
 };
 use crate::math::MathError;
-use crate::store::{Overlay, Store};
+use crate::store::{Overlay, Store, TickWalk};
 use crate::tick::{self, FeeGrowth};
 use crate::tick_bitmap::next_initialized_tick_within_one_word;
 use crate::types::{PoolId, PoolState};
@@ -131,6 +131,9 @@ pub fn swap<S: Store>(
         return Err(PoolError::SwapAmountCannotBeZero);
     }
     let mut state = load_pool(ov, pool)?;
+    // The loop crosses the pool's initialized ticks in order, in the swap's direction, so it
+    // reads their rows through one walk over the base's rows: upward when the price rises.
+    let mut walk = TickWalk::new(ov.base(), pool, !zero_for_one);
     let tick_before = state.tick;
     let global = fee_growth_global(&state);
     let mut run = Run {
@@ -159,7 +162,7 @@ pub fn swap<S: Store>(
         run.steps = run.steps.checked_add(1).ok_or(MathError::Overflow)?;
         step(
             ov,
-            pool,
+            &mut walk,
             &state,
             &mut run,
             zero_for_one,
@@ -220,9 +223,9 @@ fn price_limit(
 /// One pass of the loop: swap to the next initialized tick, the end of the bitmap word or the
 /// limit, whichever comes first, and cross the tick if the price reached it.
 #[allow(clippy::too_many_arguments)]
-fn step<S: Store>(
-    ov: &mut Overlay<'_, S>,
-    pool: PoolId,
+fn step<'a, S: Store>(
+    ov: &mut Overlay<'a, S>,
+    walk: &mut TickWalk<'a, S>,
     state: &PoolState,
     run: &mut Run,
     zero_for_one: bool,
@@ -231,6 +234,7 @@ fn step<S: Store>(
     protocol_divisor: u8,
 ) -> Result<(), PoolError> {
     let start = run.sqrt_price;
+    let pool = walk.pool();
     let spacing = state.tick_spacing.get();
     let next = next_initialized_tick_within_one_word(run.tick, spacing, zero_for_one, |word| {
         ov.bitmap_word(pool, word)
@@ -278,7 +282,7 @@ fn step<S: Store>(
     }
     if run.sqrt_price == sqrt_price_next {
         if next.initialized {
-            cross(ov, pool, state, run, tick_next, zero_for_one)?;
+            cross(ov, walk, state, run, tick_next, zero_for_one)?;
         }
         run.tick = if zero_for_one {
             tick_next.checked_sub(1).ok_or(MathError::Overflow)?
@@ -293,16 +297,17 @@ fn step<S: Store>(
 
 /// Crosses an initialized tick: flips its outside fee growth with the input token's growth
 /// so far and moves the active liquidity by its net liquidity (negated when moving down).
-fn cross<S: Store>(
-    ov: &mut Overlay<'_, S>,
-    pool: PoolId,
+fn cross<'a, S: Store>(
+    ov: &mut Overlay<'a, S>,
+    walk: &mut TickWalk<'a, S>,
     state: &PoolState,
     run: &mut Run,
     tick: i32,
     zero_for_one: bool,
 ) -> Result<(), PoolError> {
+    let pool = walk.pool();
     let info = ov
-        .tick(pool, tick)
+        .tick_walked(pool, tick, walk)
         .ok_or(PoolError::MissingTick { pool, tick })?;
     let global = if zero_for_one {
         FeeGrowth {

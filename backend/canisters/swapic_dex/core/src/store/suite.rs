@@ -38,6 +38,7 @@ pub fn run<S: StoreMut + StoreScan>(mut fresh: impl FnMut() -> S) -> Result<(), 
     tokens_keep_the_ledger_index(&mut fresh())?;
     pools_keep_the_key_index(&mut fresh())?;
     ticks_at_the_edges(&mut fresh())?;
+    tick_ranges_match_reads_by_key(&mut fresh())?;
     zero_words_are_absent(&mut fresh())?;
     positions_keep_the_owner_index(&mut fresh())?;
     zero_balances_are_deleted(&mut fresh())?;
@@ -155,6 +156,52 @@ pub fn ticks_at_the_edges<S: StoreMut + StoreScan>(store: &mut S) -> Result<(), 
     ensure(store.tick(PoolId(0), i32::MIN).is_none()).named("tick deleted")?;
     ensure(store.scan_ticks().len() == expected.len().saturating_sub(1))
         .named("tick scan after a delete")
+}
+
+/// A range read, when the store has one, gives exactly the rows reads by key give, in walking
+/// order: upward and downward, at the edges of i32, next to the rows of the pools on either
+/// side, of one tick, and empty where no row lies.
+pub fn tick_ranges_match_reads_by_key<S: StoreMut + StoreScan>(
+    store: &mut S,
+) -> Result<(), SuiteFailure> {
+    let info = sample_tick();
+    let ticks = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+    for pool in [PoolId(0), PoolId(1), PoolId(2), PoolId(u32::MAX)] {
+        for tick in ticks {
+            store.write_tick(pool, tick, Some(info));
+        }
+    }
+    let spans = [
+        (i32::MIN, i32::MAX),
+        (i32::MAX, i32::MIN),
+        (-1, 1),
+        (1, -1),
+        (2, i32::MAX - 2),
+        (i32::MAX - 2, 2),
+        (0, 0),
+        (5, 5),
+        (i32::MIN, i32::MIN),
+        (i32::MAX, i32::MAX),
+    ];
+    for pool in [PoolId(1), PoolId(0), PoolId(u32::MAX), PoolId(7)] {
+        for (from, to) in spans {
+            let Some(rows) = store.tick_rows(pool, from, to) else {
+                return Ok(());
+            };
+            let rows: Vec<(i32, TickInfo)> = rows.collect();
+            let span = from.min(to)..=from.max(to);
+            let mut expected: Vec<(i32, TickInfo)> = ticks
+                .iter()
+                .filter(|tick| span.contains(*tick))
+                .filter_map(|tick| store.tick(pool, *tick).map(|row| (*tick, row)))
+                .collect();
+            if from > to {
+                expected.reverse();
+            }
+            ensure(rows == expected).named("tick range: the rows of reads by key, in order")?;
+        }
+    }
+    Ok(())
 }
 
 /// Words at the smallest and largest indexes; a zero word reads as zero and is not stored.

@@ -9,7 +9,7 @@ use crate::types::{
     TokenId, TokenInfo, TransferId,
 };
 
-use super::{Store, StoreMut, StoreScan};
+use super::{Store, StoreMut, StoreScan, TickRows};
 
 /// The state in ordinary maps, for tests, replay and the check tool. Its row writes keep the
 /// same derived indexes as the canister's stable store.
@@ -81,6 +81,18 @@ impl Store for MemStore {
 
     fn transfer(&self, id: TransferId) -> Option<TransferRecord> {
         self.transfers.get(&id).cloned()
+    }
+
+    fn tick_rows(&self, pool: PoolId, from: i32, to: i32) -> Option<TickRows<'_>> {
+        let rows = self
+            .ticks
+            .range((pool, from.min(to))..=(pool, from.max(to)))
+            .map(|((_, tick), info)| (*tick, *info));
+        Some(if from <= to {
+            Box::new(rows)
+        } else {
+            Box::new(rows.rev())
+        })
     }
 }
 

@@ -6,6 +6,11 @@
 //! writes a store; the canister calls it in its commit and replay calls it for every event.
 //! The tick bitmap and the lookup indexes are derived while writing; no operation writes
 //! them and no event stores them.
+//!
+//! A store may also read one pool's tick rows as a range (`Store::tick_rows`): a stable map
+//! reads the next row of a range for far less than a row by key. A swap crosses every
+//! initialized tick between its start and its end, so the overlay reads a swap's crossed
+//! ticks, and `apply` checks a swap's tick rows, through one range per pool (`TickWalk`).
 
 mod apply;
 mod changes;
@@ -16,6 +21,7 @@ mod snapshot;
 pub mod suite;
 #[cfg(test)]
 pub(crate) mod testing;
+mod walk;
 
 use alloy_primitives::U256;
 use candid::Principal;
@@ -32,6 +38,10 @@ pub use changes::Changes;
 pub use mem::MemStore;
 pub use overlay::{Overlay, OverlayError};
 pub use snapshot::Snapshot;
+pub(crate) use walk::TickWalk;
+
+/// One pool's tick rows, tick and row, in the order a range read gives them.
+pub type TickRows<'a> = Box<dyn Iterator<Item = (i32, TickInfo)> + 'a>;
 
 /// Reads of the state. Absent rows read as `None`, absent amounts and words as zero.
 pub trait Store {
@@ -51,6 +61,13 @@ pub trait Store {
     /// Zero when absent.
     fn protocol_fees(&self, token: TokenId) -> u128;
     fn transfer(&self, id: TransferId) -> Option<TransferRecord>;
+
+    /// Every tick row of `pool` from tick `from` to tick `to`, both included: upward when
+    /// `from <= to`, else downward. Each row is the one `tick` reads. `None` when this store
+    /// reads tick rows only by key, as the default does: callers then read by key.
+    fn tick_rows(&self, _pool: PoolId, _from: i32, _to: i32) -> Option<TickRows<'_>> {
+        None
+    }
 }
 
 /// Row writes, for `apply` only. Implementations keep the derived indexes inside these

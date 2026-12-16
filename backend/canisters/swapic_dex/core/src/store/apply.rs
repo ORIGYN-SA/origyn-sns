@@ -9,7 +9,7 @@ use crate::types::{
     TickSpacing, TokenId, TokenInfo, TransferId,
 };
 
-use super::{aligned, tick_bit, Changes, Store, StoreMut};
+use super::{aligned, tick_bit, Changes, Store, StoreMut, TickWalk};
 
 /// Rows that no operation can produce. `apply` checks every row before it writes any, so a
 /// refused `Changes` leaves the store untouched.
@@ -235,7 +235,8 @@ fn check_pools<S: Store>(
 }
 
 /// The bitmap words that change: each tick row that appears flips its bit on, each one that
-/// disappears flips it off.
+/// disappears flips it off. The rows before the change are read upward, through one range per
+/// pool: a swap writes every initialized tick between its start and its end.
 fn bitmap_words<S: Store>(
     store: &S,
     rows: &[(PoolId, i32, Option<TickInfo>)],
@@ -265,8 +266,13 @@ fn bitmap_words<S: Store>(
         after.insert((*pool, *tick), (bit, info.is_some()));
     }
     let mut words: BTreeMap<(PoolId, i16), U256> = BTreeMap::new();
+    let mut walk: Option<TickWalk<'_, S>> = None;
     for ((pool, tick), ((word, bit), exists)) in after {
-        let existed = store.tick(pool, tick).is_some();
+        let walk = match &mut walk {
+            Some(walk) if walk.pool() == pool => walk,
+            _ => walk.insert(TickWalk::new(store, pool, true)),
+        };
+        let existed = walk.read(tick).is_some();
         if existed == exists {
             continue;
         }

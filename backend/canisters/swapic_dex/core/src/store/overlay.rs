@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use alloy_primitives::U256;
@@ -9,7 +10,7 @@ use crate::types::{
     TickInfo, TokenId, TokenInfo, TransferId,
 };
 
-use super::{tick_bit, word_tick_range, Changes, Store};
+use super::{tick_bit, word_tick_range, Changes, Store, TickWalk};
 
 /// Why an overlay write was refused. Nothing was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +37,11 @@ pub enum OverlayError {
     IdsExhausted(IdKind),
 }
 
-/// A tick this overlay wrote: its row (`None` deletes it), and whether the base had the tick
-/// when the overlay first wrote it.
+/// A tick this overlay wrote: its row (`None` deletes it), and the base's row.
 #[derive(Clone, Copy)]
 struct TickWrite {
     info: Option<TickInfo>,
-    in_base: bool,
+    base: Option<TickInfo>,
 }
 
 /// A scratch copy of the state. Reads see the overlay's own writes first, then the base
@@ -49,6 +49,11 @@ struct TickWrite {
 ///
 /// Balances and protocol fees change only by relative, checked amounts that read the current
 /// value, so no code can write a balance it read earlier.
+///
+/// The overlay keeps each base tick row and bitmap word it reads, and reads each from the base
+/// once. The base cannot change while an overlay lives: the overlay borrows it, and no code
+/// holds an overlay across an await. A kept row is only ever the base's answer; a read of a
+/// tick or word the overlay wrote gives the overlay's own value.
 pub struct Overlay<'a, S: Store> {
     base: &'a S,
     config: Option<Config>,
@@ -63,6 +68,10 @@ pub struct Overlay<'a, S: Store> {
     balances: BTreeMap<(Account, TokenId), u128>,
     protocol_fees: BTreeMap<TokenId, u128>,
     transfers: BTreeMap<TransferId, Option<TransferRecord>>,
+    /// The base tick rows read so far, `None` for a tick the base has no row of.
+    base_ticks: RefCell<BTreeMap<(PoolId, i32), Option<TickInfo>>>,
+    /// The base bitmap words read so far.
+    base_words: RefCell<BTreeMap<(PoolId, i16), U256>>,
 }
 
 impl<'a, S: Store> Overlay<'a, S> {
@@ -79,7 +88,58 @@ impl<'a, S: Store> Overlay<'a, S> {
             balances: BTreeMap::new(),
             protocol_fees: BTreeMap::new(),
             transfers: BTreeMap::new(),
+            base_ticks: RefCell::new(BTreeMap::new()),
+            base_words: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The store under this overlay.
+    pub(crate) fn base(&self) -> &'a S {
+        self.base
+    }
+
+    /// `Store::tick`, with a base row not read yet read through `walk`, a walk over the
+    /// base's rows of `pool`: what a swap does for each tick it crosses.
+    pub(crate) fn tick_walked(
+        &self,
+        pool: PoolId,
+        tick: i32,
+        walk: &mut TickWalk<'a, S>,
+    ) -> Option<TickInfo> {
+        match self.ticks.get(&(pool, tick)) {
+            Some(write) => write.info,
+            None => self.base_tick_with(pool, tick, |tick| walk.read(tick)),
+        }
+    }
+
+    /// The base's row of `tick`, read from the base at the first ask only.
+    fn base_tick(&self, pool: PoolId, tick: i32) -> Option<TickInfo> {
+        self.base_tick_with(pool, tick, |tick| self.base.tick(pool, tick))
+    }
+
+    /// The base's row of `tick`: the one kept, else the one `read` reads, then kept.
+    fn base_tick_with(
+        &self,
+        pool: PoolId,
+        tick: i32,
+        read: impl FnOnce(i32) -> Option<TickInfo>,
+    ) -> Option<TickInfo> {
+        if let Some(row) = self.base_ticks.borrow().get(&(pool, tick)) {
+            return *row;
+        }
+        let row = read(tick);
+        self.base_ticks.borrow_mut().insert((pool, tick), row);
+        row
+    }
+
+    /// The base's bitmap word, read from the base at the first ask only.
+    fn base_word(&self, pool: PoolId, word: i16) -> U256 {
+        if let Some(value) = self.base_words.borrow().get(&(pool, word)) {
+            return *value;
+        }
+        let value = self.base.bitmap_word(pool, word);
+        self.base_words.borrow_mut().insert((pool, word), value);
+        value
     }
 
     pub fn set_config(&mut self, config: Config) {
@@ -96,13 +156,12 @@ impl<'a, S: Store> Overlay<'a, S> {
 
     /// `None` deletes the tick. The bitmap follows when the overlay's rows are applied.
     pub fn set_tick(&mut self, pool: PoolId, tick: i32, info: Option<TickInfo>) {
-        // The base is read at the first write only: it cannot change while an overlay lives
-        // (an overlay is never held across an await), so later writes keep that answer.
-        let in_base = match self.ticks.get(&(pool, tick)) {
-            Some(write) => write.in_base,
-            None => self.base.tick(pool, tick).is_some(),
+        let base = match self.ticks.get(&(pool, tick)) {
+            Some(write) => write.base,
+            None => self.base_tick(pool, tick),
         };
-        self.ticks.insert((pool, tick), TickWrite { info, in_base });
+        self.ticks.insert((pool, tick), TickWrite { info, base });
+        let in_base = base.is_some();
         if info.is_some() == in_base {
             self.flips.remove(&(pool, tick));
         } else {
@@ -234,7 +293,7 @@ impl<'a, S: Store> Overlay<'a, S> {
             ticks: self
                 .ticks
                 .into_iter()
-                .filter(|((pool, tick), write)| base.tick(*pool, *tick) != write.info)
+                .filter(|(_, write)| write.base != write.info)
                 .map(|((pool, tick), write)| (pool, tick, write.info))
                 .collect(),
             positions: self
@@ -311,14 +370,14 @@ impl<S: Store> Store for Overlay<'_, S> {
     fn tick(&self, pool: PoolId, tick: i32) -> Option<TickInfo> {
         match self.ticks.get(&(pool, tick)) {
             Some(write) => write.info,
-            None => self.base.tick(pool, tick),
+            None => self.base_tick(pool, tick),
         }
     }
 
     /// The base word with the bits of ticks this overlay created or deleted flipped. It reads
     /// no base tick row, so a swap step costs the same however many ticks the swap crossed.
     fn bitmap_word(&self, pool: PoolId, word: i16) -> U256 {
-        let base_word = self.base.bitmap_word(pool, word);
+        let base_word = self.base_word(pool, word);
         // With no flipped tick in the pool the base word is the answer: no pool row is read.
         if self
             .flips

@@ -1729,7 +1729,9 @@ fn an_overlay_word_reads_one_base_row_however_many_ticks_the_overlay_wrote() {
         }
         counted.take();
         assert_eq!(ov.bitmap_word(PoolId(0), 0), U256::MAX);
-        assert_eq!(counted.take(), ["bitmap_word"], "after {crossed} ticks");
+        // The overlay keeps the base word it read first.
+        let expected: &[&str] = if crossed == 0 { &["bitmap_word"] } else { &[] };
+        assert_eq!(counted.take(), expected, "after {crossed} ticks");
     }
     // Whether the base had a tick is read at its first write only.
     ov.set_tick(PoolId(0), 5, Some(tick_info(9)));
@@ -1747,7 +1749,7 @@ fn an_overlay_word_reads_one_base_row_however_many_ticks_the_overlay_wrote() {
     ov.set_pool(PoolId(0), pool);
     counted.take();
     assert_eq!(ov.bitmap_word(PoolId(0), 0), U256::MAX << 100);
-    assert_eq!(counted.take(), ["bitmap_word"]);
+    assert_eq!(counted.take(), Vec::<&str>::new());
     assert_eq!(ov.bitmap_word(PoolId(0), 1), (U256::ONE << 100) - U256::ONE);
     assert_eq!(counted.take(), ["bitmap_word"]);
     // With the pool not written here, its row is read too, for the tick spacing: still one
