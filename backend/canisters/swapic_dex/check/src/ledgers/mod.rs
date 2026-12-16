@@ -240,8 +240,9 @@ pub async fn ledgers<S: Source>(
     })
 }
 
-/// The check of one approved ledger. A state tree read that fails is a verdict, not
-/// checked; an answer that does not verify stops the command.
+/// The check of one approved ledger. A state tree read or an SNS-W call that fails is a
+/// verdict, not checked; an answer that does not verify, from the state tree or from SNS-W,
+/// stops the command.
 async fn check_ledger<S: Source>(
     source: &S,
     sns: &mut SnsW<'_, S>,
@@ -261,7 +262,7 @@ async fn check_ledger<S: Source>(
                 reviewed.ledgers.get(&ledger),
                 current.as_ref(),
             )
-            .await;
+            .await?;
             (current, verdict)
         }
         Err(error @ SourceError::Untrusted { .. }) => return Err(error),
@@ -423,23 +424,23 @@ async fn record_ack<S: Source>(
 /// Decides one ledger by exact pairs of code and controllers: the approved pair passes; so
 /// does the approved controllers with new code that comes after the approved code on SNS-W's
 /// upgrade path for the ledger's SNS, and the reviewed pair. SNS-W is asked only when the
-/// code alone changed.
+/// code alone changed. An SNS-W answer that does not verify is the error.
 async fn verdict<S: Source>(
     sns: &mut SnsW<'_, S>,
     ledger: Principal,
     approved: &LedgerValues,
     reviewed: Option<&LedgerValues>,
     current: Option<&LedgerValues>,
-) -> Verdict {
-    let not_explained = |reason: String| Verdict::ChangedNotExplained { reason };
+) -> Result<Verdict, SourceError> {
+    let not_explained = |reason: String| Ok(Verdict::ChangedNotExplained { reason });
     let Some(current) = current else {
         return not_explained("the canister does not exist".to_owned());
     };
     if current == approved {
-        return Verdict::Unchanged;
+        return Ok(Verdict::Unchanged);
     }
     if reviewed == Some(current) {
-        return Verdict::ChangedReviewed;
+        return Ok(Verdict::ChangedReviewed);
     }
     let mut reasons = Vec::new();
     if current.controllers != approved.controllers {
@@ -455,14 +456,15 @@ async fn verdict<S: Source>(
     };
     if reasons.is_empty() {
         match sns.blesses(ledger, approved.module_hash, hash).await {
-            Ok(()) => return Verdict::ChangedBlessed,
+            Ok(()) => return Ok(Verdict::ChangedBlessed),
             Err(Unblessed::NotAnswered(reason)) => {
-                return Verdict::NotChecked {
+                return Ok(Verdict::NotChecked {
                     reason: format!(
                         "the code changed to {hash} and {reason}, so the change is not checked; run ledgers again later"
                     ),
-                };
+                });
             }
+            Err(Unblessed::Untrusted(error)) => return Err(error),
             Err(Unblessed::Reason(reason)) => reasons.push(reason),
         }
     } else if current.module_hash != approved.module_hash {
@@ -502,6 +504,8 @@ enum Unblessed {
     Reason(String),
     /// SNS-W did not answer, so the change is not checked.
     NotAnswered(String),
+    /// SNS-W's answer does not verify: the command stops.
+    Untrusted(SourceError),
 }
 
 /// SNS-W, asked at most once for its SNSes and once for each upgrade path.
@@ -548,7 +552,10 @@ impl<'a, S: Source> SnsW<'a, S> {
         approved: Option<Hash256>,
         hash: Hash256,
     ) -> Result<(), Unblessed> {
-        let not_answered = |error: SnsWError| Unblessed::NotAnswered(error.to_string());
+        let not_answered = |error: SnsWError| match error {
+            SnsWError::Source(error @ SourceError::Untrusted { .. }) => Unblessed::Untrusted(error),
+            error => Unblessed::NotAnswered(error.to_string()),
+        };
         let snses = self
             .snses()
             .await

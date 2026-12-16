@@ -1274,3 +1274,57 @@ fn a_ledger_that_fails_stands_when_a_later_read_stops_ledgers() {
     assert!(failed[0].starts_with("history: the first 1 events chain to "));
     assert!(matches!(**then, CommandError::Approvals(_)));
 }
+
+#[test]
+fn review_an_sns_w_answer_that_does_not_verify_stops_ledgers() {
+    // Ledger 1 has new controllers; ledger 2 has new code, and SNS-W's answer about it does
+    // not verify, for its SNSes or for the upgrade path. The run stops (exit 1) with ledger
+    // 1's failure standing, never as a ledger not checked (exit 2).
+    for method in ["list_deployed_snses", "list_upgrade_steps"] {
+        let source = FakeSource::session();
+        set_ledger(&source, 1, Some(hash(1)), vec![user(0x99)]);
+        upgrade(&source, 2);
+        sns(&source, &[2]);
+        main_path(&source, &[0x02, 0x77]);
+        source.untrusted.set(Some(method));
+        let error = run(ledgers(
+            &source,
+            &mut Reviewed::default(),
+            None,
+            DEFAULT_MAX_EVENTS,
+            &pins(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.exit_code(), 1, "{method}");
+        let CommandError::FailedThenStopped { failed, then } = &error else {
+            panic!("{method}: {error:?}");
+        };
+        assert_eq!(failed.len(), 1, "{method}");
+        assert!(
+            failed[0].starts_with(&format!("TOK1 ({}): changed and NOT explained", ledger(1))),
+            "{method}: {failed:?}"
+        );
+        assert!(
+            matches!(**then, CommandError::Source(SourceError::Untrusted { ref answer, .. }) if answer.contains(method)),
+            "{method}: {then:?}"
+        );
+    }
+
+    // Alone, it stops the run with exit 1 too.
+    let source = FakeSource::session();
+    upgrade(&source, 1);
+    source.untrusted.set(Some("list_deployed_snses"));
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+        &pins(),
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::Source(SourceError::Untrusted { .. })
+    ));
+    assert_eq!(error.exit_code(), 1);
+}
