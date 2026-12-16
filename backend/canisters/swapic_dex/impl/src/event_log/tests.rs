@@ -35,6 +35,14 @@ fn a_new_log_is_empty() {
     assert!(log.page(0, 10, PAGE_BYTE_CAP).is_empty());
 }
 
+/// The log's bytes are its index, a 40 byte header and 8 bytes per event, and its data, a
+/// 32 byte header and every stored event.
+#[test]
+fn fix_events_the_log_counts_its_index_and_data_bytes() {
+    assert_eq!(log_on(&VectorMemory::default()).bytes(), 40 + 32);
+    assert_eq!(sample_log().bytes(), 40 + 4 * 8 + 32 + 100);
+}
+
 #[test]
 fn appended_events_read_back_with_their_ids_in_order() {
     let mut log = log_on(&VectorMemory::default());

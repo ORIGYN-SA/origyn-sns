@@ -64,6 +64,13 @@ impl<M: Memory> EventLog<M> {
         self.log.is_empty()
     }
 
+    /// The bytes the log uses: its index and its stored events, headers included.
+    pub fn bytes(&self) -> u64 {
+        self.log
+            .index_size_bytes()
+            .saturating_add(self.log.data_size_bytes())
+    }
+
     /// The stored bytes of event `id`.
     pub fn get(&self, id: EventId) -> Option<Vec<u8>> {
         self.log.get(id.0)
