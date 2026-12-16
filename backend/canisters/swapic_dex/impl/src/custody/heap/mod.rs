@@ -4,7 +4,8 @@
 //! transfers they open after an await, the landed deposits that wait only for their call's
 //! commit, the waiting entries whose bytes do not decode, the holds of running calls on
 //! records and waiting entries, the waiting deposits the settle timer took over from calls
-//! that still run, the tokens whose ledger is down, and the settle timer's state. All of it starts empty after an upgrade, when
+//! that still run, the tokens whose ledger is down or came back up, and the settle timer's
+//! state. All of it starts empty after an upgrade, when
 //! no call is in flight and every ledger counts as up; `restore` counts the open transfers,
 //! the open deposits, both counts of Stuck records and the damaged entries again from stable
 //! memory.
@@ -49,6 +50,9 @@ struct Heap {
     down: BTreeMap<TokenId, Principal>,
     /// The tokens whose ledger the settle timer is asking for its fee now.
     pinging: BTreeSet<TokenId>,
+    /// The tokens whose ledger a fee read found up again since the settle timer's last run:
+    /// the next run sends all their due records, past its batch.
+    drains: BTreeSet<TokenId>,
 }
 
 thread_local! {
@@ -534,6 +538,17 @@ pub fn reopen_switch(token: TokenId) {
 /// Whether the ledger of `token` is down. One map lookup.
 pub fn is_down(token: TokenId) -> bool {
     HEAP.with_borrow(|heap| heap.down.contains_key(&token))
+}
+
+/// A fee read found the ledger of `token` up again: the settle timer's next run sends all the
+/// token's due records, past its batch.
+pub fn drain_next(token: TokenId) {
+    HEAP.with_borrow_mut(|heap| heap.drains.insert(token));
+}
+
+/// The tokens `drain_next` named since the last call, which takes them.
+pub fn take_drains() -> BTreeSet<TokenId> {
+    HEAP.with_borrow_mut(|heap| std::mem::take(&mut heap.drains))
 }
 
 /// Every token whose ledger is down, with that ledger.

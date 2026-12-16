@@ -8,11 +8,13 @@
 //! to `settle_batch` records that are due: it sends their identical calls again on DFINITY
 //! ledgers, or marks them Stuck on other ledgers. A token whose ledger is down gets no resend;
 //! the run asks that ledger for its fee instead, and any answer reopens the token's switch,
-//! so resends resume in the next run. Pauses do not stop it: it only finishes transfers
-//! already started. Stuck records wait for an SNS upgrade, so they alone keep no run going,
+//! so resends resume in the next run. That next run takes every due record of the reopened
+//! token, past `settle_batch`: the records a down ledger left hold the token's room, and
+//! they must not wait a batch a run while every new transfer of the token is refused. The
+//! room bounds them. Pauses do not stop it: it only finishes transfers already started. Stuck records wait for an SNS upgrade, so they alone keep no run going,
 //! and neither do waiting entries whose bytes do not decode, which it leaves in place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use candid::Principal;
@@ -86,7 +88,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         }
         self.schedule_run();
         self.save_stale_deposits();
-        let due = self.due_records();
+        let mut due = self.due_records();
+        let drained = self.drained_records(&due);
+        due.extend(drained);
         let settles = join_all(
             due.into_iter()
                 .map(|(due, token)| self.settle_due(due, token)),
@@ -101,8 +105,10 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// Asks `ledger`, the down ledger of `token`, for its fee, one read at a time. Any reply,
     /// even one that does not decode, shows the ledger runs again and reopens the token's
-    /// switch; a CanisterError or a CanisterReject, a refused call or a wait that ran out
-    /// leaves it closed until the next run asks again.
+    /// switch, and the next run sends all the token's due records; a CanisterError or a
+    /// CanisterReject, a refused call or a wait that ran out leaves it closed until the next
+    /// run asks again. The run that reopens sends nothing to the ledger: it picked its
+    /// records before the read answered.
     async fn ping(&self, token: TokenId, ledger: Principal) {
         let Some(_ping) = heap::ping(token) else {
             return;
@@ -113,6 +119,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             LedgerOutcome::Ok(_) | LedgerOutcome::DecodeFailed { .. }
         ) {
             heap::reopen_switch(token);
+            heap::drain_next(token);
         }
     }
 
@@ -188,13 +195,52 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         due
     }
 
+    /// Every due record of each token a fee read reopened since the last run, and whose
+    /// ledger is still up, that `taken`, the run's batch, does not hold: past `settle_batch`,
+    /// as they waited while the ledger was down and hold the token's room. That room bounds
+    /// them. It reads the journal once, a page at a time, as `any_record_to_settle` may; only
+    /// a run after a reopen does.
+    fn drained_records(&self, taken: &[(Due, TokenInfo)]) -> Vec<(Due, TokenInfo)> {
+        let tokens: BTreeMap<TokenId, TokenInfo> = heap::take_drains()
+            .into_iter()
+            .filter(|token| !heap::is_down(*token))
+            .filter_map(|token| Some((token, read_state(|state| state.store.token(token))?)))
+            .collect();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        let now = self.env.now();
+        let stale_after = self.stale_after();
+        let taken: BTreeSet<TransferId> = taken.iter().map(|(due, _)| due.id()).collect();
+        let mut due = Vec::new();
+        let mut after = None;
+        loop {
+            let page = read_state(|state| state.store.transfers_after(after, SCAN_PER_RUN));
+            let last_page = page.len() < SCAN_PER_RUN;
+            after = page.last().map(|record| record.id);
+            for record in page {
+                let Some(token) = tokens.get(&record.token) else {
+                    continue;
+                };
+                if taken.contains(&record.id) {
+                    continue;
+                }
+                let step = timer_step(&record, token.ledger_kind, now, stale_after);
+                if let Some(found) = due_now(record, step) {
+                    due.push((found, token.clone()));
+                }
+            }
+            if last_page {
+                return due;
+            }
+        }
+    }
+
     /// Marks one due record Stuck, or sends its call again and settles the answer. A late
     /// deposit that goes back to its wallet is sent back in the same run.
     async fn settle_due(&self, due: Due, token: TokenInfo) {
         let now = self.env.now();
-        let id = match &due {
-            Due::MarkStuck(record) | Due::Resend(record) => record.id,
-        };
+        let id = due.id();
         let Some(hold) = heap::hold(Held::Transfer(id), now, self.timeout()) else {
             return;
         };
@@ -319,6 +365,14 @@ pub(super) fn counts() -> Counts {
         counts.add(Counted::call(&entry.call));
     }
     counts
+}
+
+impl Due {
+    fn id(&self) -> TransferId {
+        match self {
+            Self::MarkStuck(record) | Self::Resend(record) => record.id,
+        }
+    }
 }
 
 /// What the timer does with a record now, if anything.

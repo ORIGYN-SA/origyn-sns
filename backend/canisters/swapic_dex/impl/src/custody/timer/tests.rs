@@ -1114,3 +1114,75 @@ fn fix_review_a_timeout_closes_the_switch_until_a_fee_read_answers() {
         assert_eq!(icrc.calls().len(), 1);
     });
 }
+
+/// a1 F1: while a DFINITY ledger is stopped, deposits already in flight each get a
+/// CanisterError, so each is saved as a record whose answer was lost, and together they fill
+/// the entry part of the token's room. Once a fee read reopens the token, the run that reopens
+/// sends nothing, and the next run sends every one of those records again, past the shared
+/// `settle_batch` of 1: the room is free after that one run, not after one batch a run, and a
+/// new deposit lands.
+#[test]
+fn fix_review_a_reopened_token_drains_its_waiting_records_in_one_run() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    set_limits(&env, |limits| {
+        limits.settle_batch = 1;
+        limits.max_open_transfers_per_token = 8;
+    });
+    let room = crate::guards::entry_room(8);
+    assert_eq!(room, 6);
+    let answers: Vec<_> = (0..room).map(|_| icrc.hold_transfer_from()).collect();
+    let mut calls: Vec<_> = (0..room)
+        .map(|_| {
+            let custody = custody.clone();
+            start(async move { custody.deposit(deposit_args(ledger(1), 300)).await })
+        })
+        .collect();
+    for answer in answers {
+        answer.send(callee_failed()).unwrap();
+    }
+    for call in &mut calls {
+        let reply = call.poll().unwrap();
+        assert!(
+            matches!(reply, Err(DepositError::DepositPending { .. })),
+            "{reply:?}"
+        );
+    }
+    assert_eq!(records().len(), 6);
+    assert!(heap::is_down(token));
+    assert_eq!(
+        heap::used_room(token),
+        room,
+        "the entry part of the room is full"
+    );
+    let sent = || transfer_calls(&icrc).len();
+    assert_eq!(sent(), 6);
+
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(!heap::is_down(token));
+    assert_eq!(sent(), 6, "the run that reopens sends nothing");
+    let busy = CommonError::TokenBusy { token: ledger(1) };
+    assert_eq!(
+        run(custody.deposit(deposit_args(ledger(1), 300))),
+        Err(DepositError::Rejected(busy))
+    );
+
+    for _ in 0..room {
+        icrc.reply_transfer_from(refusal(TransferFromError::InsufficientAllowance {
+            allowance: Nat::from(0u8),
+        }));
+    }
+    let start = log_len();
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(sent(), 12, "every record is sent again in one run");
+    let failed = events_since(start)
+        .iter()
+        .filter(|event| matches!(event, EventKind::TransferFailed { .. }))
+        .count();
+    assert_eq!(failed, 6);
+    assert!(records().is_empty());
+    assert_eq!(heap::used_room(token), 0, "the room is free");
+    icrc.reply_transfer_from(executed_at(9));
+    assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
+    assert_eq!(balance(alice(), token), 10_300);
+}
