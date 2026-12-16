@@ -27,7 +27,7 @@ use crate::swapic_dex_suite::setup::trading::{
 };
 
 /// The most instructions the door may run, `limits::door::DOOR_BUDGET` in the DEX.
-const DOOR_BUDGET: u64 = 185_000_000;
+const DOOR_BUDGET: u64 = 190_000_000;
 
 /// The instructions at which canister_inspect_message traps.
 const INSPECT_LIMIT: u64 = 200_000_000;
@@ -35,7 +35,7 @@ const INSPECT_LIMIT: u64 = 200_000_000;
 /// The door's worst case at the default limits, measured on 2026-12-16: 5,000 steps of an
 /// exact input swap through four hops, nearly every one crossing a tick, with 100,000 tick
 /// rows of other pools.
-const DOOR_WORST_CASE: u64 = 174_944_889;
+const DOOR_WORST_CASE: u64 = 180_450_029;
 
 /// The tick rows written into pools that do not exist, for a crowded tick map, in chunks of
 /// `FILL_CHUNK` a call.
@@ -566,7 +566,7 @@ fn eff_gate_refusals_cost_the_dex_nothing() {
         assert_eq!(cycles, 0);
         let (reply, cost) = c.instructions_of::<_, swap::Response>(payer.owner, "swap", &args, 0);
         assert!(reply.is_ok(), "{reply:?}");
-        recorded("the same swap signed", cost, 1_353_451);
+        recorded("the same swap signed", cost, 1_444_889);
 
         let (answer, cycles) =
             c.dex
@@ -600,7 +600,7 @@ fn eff_gate_refusals_cost_the_dex_nothing() {
                 .ingress_cost(user(1), "withdraw", huge_nat(MAX_INGRESS_ARG_BYTES));
         assert_eq!(guard_refusal(answer), too_long);
         let cost = instructions(cycles, "withdraw", MAX_INGRESS_ARG_BYTES);
-        recorded("4 KB refused by withdraw's own limit", cost, 270_057);
+        recorded("4 KB refused by withdraw's own limit", cost, 270_007);
 
         let (answer, cycles) = c.dex.ingress_cost(
             Principal::anonymous(),
@@ -612,7 +612,7 @@ fn eff_gate_refusals_cost_the_dex_nothing() {
         let (config, cost): (get_config::Response, u128) =
             c.dex.canister_call(&caller, "get_config", &());
         assert_eq!(config, c.dex.config());
-        recorded("get_config from a canister", cost, 306_807);
+        recorded("get_config from a canister", cost, 311_231);
 
         let limits = default_limits();
         let ladder_pool = c.create_pool(tokens[0], tokens[2], FEE_LOWEST);
@@ -635,7 +635,7 @@ fn eff_gate_refusals_cost_the_dex_nothing() {
         let (replies, cost): (quote_many::Response, u128) =
             c.dex.canister_call(&caller, "quote_many", &routes);
         assert!(replies.iter().all(Result::is_err), "{replies:?}");
-        recorded("quote_many at its cap from a canister", cost, 173_911_037);
+        recorded("quote_many at its cap from a canister", cost, 179_314_081);
 
         let fails = swap_args(
             exact_input(tokens[0], &[(tokens[2], FEE_MEDIUM)], 1_000, 0),
@@ -652,7 +652,7 @@ fn eff_gate_refusals_cost_the_dex_nothing() {
         assert_eq!(cycles, 0);
         let (reply, cost): (swap::Response, u128) = c.dex.canister_call(&caller, "swap", &fails);
         assert_eq!(reply, Err(swap::SwapError::Rejected(failure)));
-        recorded("the same failing swap from a canister", cost, 721_594);
+        recorded("the same failing swap from a canister", cost, 719_592);
     });
 }
 

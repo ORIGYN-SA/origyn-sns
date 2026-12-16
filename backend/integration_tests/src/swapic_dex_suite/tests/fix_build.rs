@@ -16,7 +16,7 @@ use crate::swapic_dex_suite::setup::{guardian, with_installed_dex, DexEnv};
 /// quote_many at its cap, as tests/cost.rs records it: the costliest call of the cost tests
 /// that any caller can make without funds, which only another canister can make the DEX pay
 /// for.
-const QUOTE_MANY_AT_ITS_CAP: u128 = 173_805_672;
+const QUOTE_MANY_AT_ITS_CAP: u128 = 179_288_523;
 
 /// The longest `http_request` argument, `limits::MAX_HTTP_REQUEST_BYTES` in the DEX.
 const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;

@@ -37,9 +37,11 @@ use crate::wire::swap_failure;
 /// The most instructions the door's check may run. `canister_inspect_message` traps at 200 M
 /// instructions, and the meter is asked before each step, so after it last lets a step run
 /// the door runs at most that step, the end of the route (the hops left, the slippage check,
-/// the delivery on the overlay), and the refusal's reason. The 15 M above the budget hold that
-/// many times over: `tests/fix_speed.rs` measures the end of the worst route.
-pub const DOOR_BUDGET: u64 = 185_000_000;
+/// the delivery on the overlay), and the refusal's reason: about 1.6 M, which the 10 M above
+/// the budget hold many times over. Below it, the worst swap at the default limits, 5,000
+/// steps of an exact input swap through four hops, has about 5% of room, for the few percent
+/// the instructions of a step move between builds. `tests/fix_speed.rs` measures both.
+pub const DOOR_BUDGET: u64 = 190_000_000;
 
 /// Why the door refuses a swap.
 #[derive(Clone, Debug, PartialEq, Eq)]
