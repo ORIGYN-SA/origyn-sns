@@ -2364,7 +2364,10 @@ fn fix_review_a_refused_delivery_goes_back_to_the_owner() {
     let ok = run(remove_liquidity(&market.custody, &remove_all(to_bob()))).unwrap();
     let removed = [amount(&ok.amount0), amount(&ok.amount1)];
     let after = dex_balances(&market, alice());
-    assert_eq!(after, [collected[0] + removed[0], collected[1] + removed[1]]);
+    assert_eq!(
+        after,
+        [collected[0] + removed[0], collected[1] + removed[1]]
+    );
     assert_eq!(dex_balances(&market, bob()), [0, 0]);
     assert!(records().is_empty());
     assert_books();

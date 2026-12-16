@@ -51,7 +51,8 @@ use super::heap::{self, Counted, Held, HoldGuard, LandedGuard, Reservation};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::SaveError;
 use super::{
-    icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening, MAX_AMOUNT,
+    icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening,
+    MAX_AMOUNT,
 };
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};

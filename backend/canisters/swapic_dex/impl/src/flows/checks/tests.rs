@@ -682,14 +682,8 @@ fn every_liquidity_amount_names_its_argument() {
             |a| a.amount1_desired = too_large(),
             AmountArgument::Amount1Desired,
         ),
-        (
-            |a| a.amount0_min = too_large(),
-            AmountArgument::Amount0Min,
-        ),
-        (
-            |a| a.amount1_min = too_large(),
-            AmountArgument::Amount1Min,
-        ),
+        (|a| a.amount0_min = too_large(), AmountArgument::Amount0Min),
+        (|a| a.amount1_min = too_large(), AmountArgument::Amount1Min),
     ];
     for (change, argument) in cases {
         let mut args = base.clone();

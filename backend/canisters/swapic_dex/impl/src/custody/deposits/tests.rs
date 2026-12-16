@@ -199,7 +199,11 @@ fn the_deposit_checks_refuse_before_anything_is_sent() {
             rejected(CommonError::AmountTooLarge),
         ),
         // Deposit amounts stop at i128::MAX, as swap amounts do.
-        (nothing, args(u128::MAX), rejected(CommonError::AmountTooLarge)),
+        (
+            nothing,
+            args(u128::MAX),
+            rejected(CommonError::AmountTooLarge),
+        ),
         (
             nothing,
             args(MAX_AMOUNT + 1),

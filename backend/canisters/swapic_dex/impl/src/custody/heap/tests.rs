@@ -241,7 +241,9 @@ fn fix_review_stuck_records_count_against_their_user_only() {
         record_opened(count);
     }
     let mut rebuilt = Counts::default();
-    counts.iter().for_each(|(count, _)| rebuilt.add_record(*count));
+    counts
+        .iter()
+        .for_each(|(count, _)| rebuilt.add_record(*count));
     assert_eq!(open_count(token), 0);
     assert!(rebuilt.open.is_empty());
     for user in [payer, owner.owner] {

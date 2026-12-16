@@ -99,7 +99,11 @@ fn hardening_44_no_timer_runs_while_nothing_is_open() {
         assert!(env.timer_times().is_empty());
         assert_eq!(after(&env, MINUTE * 10), 0);
         assert_eq!(heap::open_count(token), 0, "a Stuck record holds no room");
-        assert_eq!(heap::stuck(alice().owner, token), 1, "it counts against alice");
+        assert_eq!(
+            heap::stuck(alice().owner, token),
+            1,
+            "it counts against alice"
+        );
         // A new transfer starts the timer again.
         lost_withdrawal(&custody, &icrc, 100);
         assert_eq!(env.timer_times().len(), 1);
@@ -934,7 +938,11 @@ fn fix_review_a_stopped_ledger_closes_its_token_until_a_fee_read_answers() {
         assert_eq!(withdraw(1), Err(WithdrawError::Rejected(down.clone())));
     }
     assert_eq!(deposit(), Err(DepositError::Rejected(down.clone())));
-    assert_eq!((dump(), log_len()), before, "a refused call commits nothing");
+    assert_eq!(
+        (dump(), log_len()),
+        before,
+        "a refused call commits nothing"
+    );
     assert!(waiting().is_empty());
     assert_eq!(icrc.calls().len(), 1, "only the first reached the ledger");
     assert_eq!(heap::used_room(token), 0, "the Stuck record holds no room");
@@ -978,7 +986,11 @@ fn fix_review_resends_wait_until_the_ledger_answers_again() {
     assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
     assert_eq!(only_record().state, TransferState::Unknown { since: START });
     assert!(heap::is_down(token));
-    assert_eq!(heap::used_room(token), 1, "an Unknown record holds its place");
+    assert_eq!(
+        heap::used_room(token),
+        1,
+        "an Unknown record holds its place"
+    );
     for _ in 0..3 {
         icrc.reply_fee(callee_failed());
         assert_eq!(after(&env, MINUTE), 1);

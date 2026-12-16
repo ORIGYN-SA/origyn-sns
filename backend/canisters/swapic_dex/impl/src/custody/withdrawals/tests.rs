@@ -8,13 +8,13 @@ use swapic_dex_core::journal::{deposit_memo, memo, DepositCall, ErrorText, Trans
 use swapic_dex_core::types::{PauseState, TransferId};
 
 use super::*;
-use crate::custody::{fail_commits, MAX_STUCK_PER_USER};
-use swapic_dex_api_canister::deposit::DepositError;
 use crate::custody::testkit::*;
+use crate::custody::{fail_commits, MAX_STUCK_PER_USER};
 use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
 use crate::ledger::{CallTimeout, LedgerOutcome};
 use crate::testing::{ledger, token_info, user, LedgerCall, TestEnv, TestLedger, DEX, START};
+use swapic_dex_api_canister::deposit::DepositError;
 
 const TIMEOUT: CallTimeout = CallTimeout { seconds: 50 };
 
@@ -727,11 +727,19 @@ fn fix_review_a_user_has_at_most_32_stuck_records_of_a_token() {
     assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped.clone())));
     let deposit = run(custody.deposit(deposit_args(ledger(1), 300)));
     assert_eq!(deposit, Err(DepositError::Rejected(capped.clone())));
-    assert_eq!((dump(), log_len()), before, "a refused call commits nothing");
+    assert_eq!(
+        (dump(), log_len()),
+        before,
+        "a refused call commits nothing"
+    );
     assert_eq!(icrc.calls().len(), 32);
     heap::reset();
     custody.restore(Vec::new());
-    assert_eq!(heap::stuck(alice().owner, token), 32, "an upgrade counts them again");
+    assert_eq!(
+        heap::stuck(alice().owner, token),
+        32,
+        "an upgrade counts them again"
+    );
     assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped)));
     icrc.reply_transfer(executed_at(1));
     assert!(withdraw(2).is_ok(), "another token is not held back");

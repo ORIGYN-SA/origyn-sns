@@ -1802,10 +1802,12 @@ fn fix_review_dex_balance_trading_goes_on_while_a_ledger_is_down() {
     let market = market();
     fund(&market.env, alice(), market.tokens[0], 10_000);
     fund(&market.env, alice(), market.tokens[1], 10_000);
-    market.icrc.reply_transfer(crate::ledger::LedgerOutcome::CalleeFailed {
-        reject_code: 5,
-        message: swapic_dex_core::journal::ErrorText::new("the ledger is stopped"),
-    });
+    market
+        .icrc
+        .reply_transfer(crate::ledger::LedgerOutcome::CalleeFailed {
+            reject_code: 5,
+            message: swapic_dex_core::journal::ErrorText::new("the ledger is stopped"),
+        });
     let withdraw = api::withdraw::WithdrawArgs {
         token: ledger(2),
         amount: nat(100),
@@ -1813,7 +1815,9 @@ fn fix_review_dex_balance_trading_goes_on_while_a_ledger_is_down() {
         to: None,
     };
     assert!(run(market.custody.withdraw(withdraw)).is_ok());
-    let down = Err(SwapError::Rejected(SwapFailure::LedgerDown { token: ledger(2) }));
+    let down = Err(SwapError::Rejected(SwapFailure::LedgerDown {
+        token: ledger(2),
+    }));
     let before = log_len();
     for args in [
         exact_input(&[1, 2], 1_000, 0, dex_balance(), to_wallet()),

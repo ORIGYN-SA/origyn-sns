@@ -308,7 +308,10 @@ fn check_room(openings: &[Opening], limits: &Limits) -> Result<(), CommonError> 
     let entry = openings.iter().any(Opening::is_deposit);
     let busy = openings.iter().find(|opening| {
         let token = opening.token();
-        let count = openings.iter().filter(|other| other.token() == token).count();
+        let count = openings
+            .iter()
+            .filter(|other| other.token() == token)
+            .count();
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         let (room, used) = if entry {
             (

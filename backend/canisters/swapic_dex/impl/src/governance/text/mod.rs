@@ -16,16 +16,14 @@
 //! the same escape of hidden characters and the same cut, without the markdown escape.
 
 use candid::Principal;
-use swapic_dex_core::governance::{
-    is_hidden, Approval, PauseUpdate, MAX_SYMBOL_BYTES,
-};
+use swapic_dex_core::governance::{is_hidden, Approval, PauseUpdate, MAX_SYMBOL_BYTES};
 use swapic_dex_core::journal::WithdrawalAmounts;
 use swapic_dex_core::types::{
     Account, FeeTier, LedgerKind, Limits, PauseState, PauseSwitch, TokenInfo, TokenPauseBy,
 };
 
-use crate::custody::MAX_STUCK_PER_USER;
 use crate::consent::escape;
+use crate::custody::MAX_STUCK_PER_USER;
 use crate::state::config::limit_ranges;
 
 /// Pips in one percent.
