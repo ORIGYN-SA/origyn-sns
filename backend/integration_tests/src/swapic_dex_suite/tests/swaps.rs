@@ -531,20 +531,35 @@ fn a_refused_failed_or_lost_deposit_swaps_nothing() {
                 TransferFromError::InsufficientAllowance { allowance: nat(0) }
             ))
         );
-        // A stopped ledger cannot be called.
+        // A stopped ledger: the DEX cannot tell that the deposit did not run, so it waits as
+        // after a lost answer and the token closes; no swap. Once the ledger runs again, the
+        // settle timer's fee read opens the token, the resend lands the deposit, and it goes
+        // back to the wallet.
         c.approve_dex(fake, alice(), 10_000 + FAKE_FEE);
         c.stop_ledger(fake);
-        let reply = c.changes_nothing(|| c.swap(alice().owner, &args));
-        assert!(
-            matches!(reply, Err(SwapError::LedgerCallFailed { .. })),
-            "{reply:?}"
-        );
+        let reply = c.swap(alice().owner, &args);
+        let Err(SwapError::DepositPending {
+            transfer_id,
+            error: None,
+        }) = reply
+        else {
+            panic!("not DepositPending of a swap that never ran: {reply:?}");
+        };
         c.start_ledger(fake);
         assert_eq!(c.wallet(fake, alice()), 20_000 - FAKE_FEE);
+        assert_eq!(c.pool_view(&pool), view);
+        c.run_settle_timer();
+        assert!(c.transfer(transfer_id).is_some());
+        c.run_settle_timer();
+        c.run_settle_timer();
+        assert!(c.transfers().is_empty());
+        assert_eq!(c.wallet(fake, alice()), 20_000 - 3 * FAKE_FEE);
+        assert_eq!(c.balance(alice(), fake), 0);
         assert_eq!(c.pool_view(&pool), view);
 
         // The answer is lost after the ledger took the deposit: no swap, and the settle timer
         // sends it back to the wallet.
+        c.approve_dex(fake, alice(), 10_000 + FAKE_FEE);
         c.lose_next_ledger_reply(1);
         let reply = c.swap(alice().owner, &args);
         assert!(
@@ -553,12 +568,12 @@ fn a_refused_failed_or_lost_deposit_swaps_nothing() {
         );
         assert_eq!(
             c.wallet(fake, alice()),
-            20_000 - FAKE_FEE - 10_000 - FAKE_FEE
+            20_000 - 4 * FAKE_FEE - 10_000 - FAKE_FEE
         );
         c.run_settle_timer();
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
-        assert_eq!(c.wallet(fake, alice()), 20_000 - 3 * FAKE_FEE);
+        assert_eq!(c.wallet(fake, alice()), 20_000 - 6 * FAKE_FEE);
         assert_eq!(c.balance(alice(), fake), 0);
         assert_eq!(c.pool_view(&pool), view);
         let ledger = c.fake_ledger(fake);

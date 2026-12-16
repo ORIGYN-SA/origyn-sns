@@ -170,14 +170,23 @@ fn a_withdrawal_settles_by_its_first_answer_on_a_dfinity_ledger() {
             assert!(c.transfers().is_empty());
         }
 
-        // A trap is a definite reject on a DFINITY ledger: nothing ran.
+        // A trap: the DEX cannot tell that nothing ran, so the withdrawal waits as after a
+        // lost answer, and the token closes until the ledger answers the settle timer's fee
+        // read. The resend then runs it, once.
         fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1);
-        let reply = c.withdraw(alice(), token, 1_000, None);
-        assert!(
-            matches!(reply, Err(WithdrawError::LedgerCallFailed { .. })),
-            "{reply:?}"
+        let trapped = CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
+        assert_eq!(
+            c.withdraw(alice(), token, 1_000, None),
+            Err(WithdrawError::Rejected(CommonError::LedgerDown {
+                token: token.ledger
+            }))
         );
-        assert_eq!(c.balance(alice(), token), 1_000_000);
+        assert_eq!(c.balance(alice(), token), 1_000_000 - (1_000 + FAKE_FEE));
+        c.run_settle_timer();
+        assert_eq!(c.status_of(trapped), Open::Pending);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(trapped), None);
+        assert_eq!(c.wallet(token, alice()), 1_000);
 
         // TooOld once, answered 5 seconds late: sent again with a new time, and it completes.
         fake.fail_next(Method::Transfer, TransferFromError::TooOld, 1);
@@ -201,10 +210,10 @@ fn a_withdrawal_settles_by_its_first_answer_on_a_dfinity_ledger() {
         assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
-        assert_eq!(c.wallet(token, alice()), 1_000);
+        assert_eq!(c.wallet(token, alice()), 2_000);
         assert_eq!(
             c.balance(alice(), token),
-            1_000_000 - 2 * (1_000 + FAKE_FEE)
+            1_000_000 - 3 * (1_000 + FAKE_FEE)
         );
     });
 }
@@ -256,14 +265,25 @@ fn a_deposit_settles_by_its_first_answer_on_a_dfinity_ledger() {
             assert!(c.transfers().is_empty());
         }
 
+        // A trap: the DEX cannot tell that nothing ran, so the deposit waits as after a lost
+        // answer, and the token closes until the ledger answers the settle timer's fee read.
+        // The resend then lands it, once.
         fake.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
-        let reply = c.deposit(alice(), token, 1_000);
-        assert!(
-            matches!(reply, Err(DepositError::LedgerCallFailed { .. })),
-            "{reply:?}"
+        let trapped = CustodyEnv::pending_deposit(c.deposit(alice(), token, 1_000));
+        assert_eq!(
+            c.deposit(alice(), token, 1_000),
+            Err(DepositError::Rejected(CommonError::LedgerDown {
+                token: token.ledger
+            }))
         );
         assert_eq!(c.wallet(token, alice()), wallet);
         assert_eq!(c.balance(alice(), token), 0);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(trapped), Open::Pending);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(trapped), None);
+        assert_eq!(c.balance(alice(), token), 1_000);
+        assert_eq!(c.wallet(token, alice()), wallet - (1_000 + FAKE_FEE));
 
         // TooOld once: sent again with a new time, and it lands.
         fake.fail_next(Method::TransferFrom, TransferFromError::TooOld, 1);
@@ -275,8 +295,8 @@ fn a_deposit_settles_by_its_first_answer_on_a_dfinity_ledger() {
         assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
-        assert_eq!(c.balance(alice(), token), 2_000);
-        assert_eq!(c.wallet(token, alice()), wallet - 2 * (1_000 + FAKE_FEE));
+        assert_eq!(c.balance(alice(), token), 3_000);
+        assert_eq!(c.wallet(token, alice()), wallet - 3 * (1_000 + FAKE_FEE));
     });
 }
 
@@ -302,6 +322,10 @@ fn plan_waiting_answer(fake: &FakeLedger, method: Method, case: usize) {
 
 const WAITING_ANSWERS: usize = 6;
 
+/// The case of `plan_waiting_answer` that traps. A trapped resend also closes the token until
+/// the ledger answers a fee read, so the record waits one settle run more.
+const TRAP: usize = 5;
+
 #[test]
 fn a_lost_withdrawal_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger() {
     with_custody(|c| {
@@ -318,6 +342,16 @@ fn a_lost_withdrawal_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger()
             plan_waiting_answer(&fake, Method::Transfer, case);
             c.run_settle_timer();
             assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
+            if case == TRAP {
+                assert_eq!(
+                    c.withdraw(alice(), token, 1_000, None),
+                    Err(WithdrawError::Rejected(CommonError::LedgerDown {
+                        token: token.ledger
+                    }))
+                );
+                c.run_settle_timer();
+                assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
+            }
             c.run_settle_timer();
             assert_eq!(c.transfer(id), None, "answer {case}");
         }
@@ -354,6 +388,16 @@ fn a_lost_deposit_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger() {
             plan_waiting_answer(&fake, Method::TransferFrom, case);
             c.run_settle_timer();
             assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
+            if case == TRAP {
+                assert_eq!(
+                    c.deposit(alice(), token, 1_000),
+                    Err(DepositError::Rejected(CommonError::LedgerDown {
+                        token: token.ledger
+                    }))
+                );
+                c.run_settle_timer();
+                assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
+            }
             c.run_settle_timer();
             assert_eq!(c.transfer(id), None, "answer {case}");
         }
