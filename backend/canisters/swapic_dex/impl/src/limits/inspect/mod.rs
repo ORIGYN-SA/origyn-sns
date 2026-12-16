@@ -4,7 +4,9 @@
 //!
 //! Ingress always asks for the update route, which the DEX pays for. So the queries refuse
 //! ingress: a person calls a query by the query route, which costs the DEX nothing. A
-//! canister may still call a query.
+//! canister may still call a query, and pays for nothing either way. A `swap` passes the door
+//! too (`limits::door`), which runs the swap without its ledger calls and refuses one that
+//! would fail.
 //!
 //! A refused message traps here with a short reason that names the rule, so the caller learns
 //! why. Nothing here writes state or awaits.
@@ -12,9 +14,11 @@
 use std::fmt;
 
 use candid::Principal;
+use swapic_dex_core::ops::Commit;
 use swapic_dex_core::store::Store;
-use swapic_dex_core::types::Config;
+use swapic_dex_core::types::{Config, EventId};
 
+use super::door;
 use crate::guards::{check_guardian, check_sns_governance};
 use crate::state::read_state;
 
@@ -206,12 +210,39 @@ pub(crate) fn shown_name(name: &str) -> String {
 fn inspect_message() {
     let method = ic_cdk::api::msg_method_name();
     let caller = ic_cdk::api::msg_caller();
-    let arg_bytes = ic_cdk::api::msg_arg_data().len();
+    let arg = ic_cdk::api::msg_arg_data();
     let config = || read_state(|state| state.store.config());
-    match refusal(&method, caller, arg_bytes, config) {
-        None => ic_cdk::api::accept_message(),
-        Some(refusal) => ic_cdk::trap(refusal.to_string()),
+    if let Some(refusal) = refusal(&method, caller, arg.len(), config) {
+        ic_cdk::trap(refusal.to_string());
     }
+    if method == "swap" {
+        let dex = ic_cdk::api::canister_self();
+        let refused = read_state(|state| {
+            let commit = Commit {
+                now: ic_cdk::api::time(),
+                event: EventId(state.log.len()),
+            };
+            door::refusal(&state.store, caller, dex, commit, &arg)
+        });
+        if let Some(refusal) = refused {
+            ic_cdk::trap(door_reason(&refusal));
+        }
+    }
+    ic_cdk::api::accept_message();
+}
+
+/// The reason a door refusal traps with.
+#[cfg(not(feature = "inttest"))]
+fn door_reason(refusal: &door::DoorRefusal) -> String {
+    refusal.to_string()
+}
+
+/// The reason a door refusal traps with, and in integration test builds the instructions the
+/// door ran, which no other way shows: `canister_inspect_message` costs the DEX nothing.
+#[cfg(feature = "inttest")]
+fn door_reason(refusal: &door::DoorRefusal) -> String {
+    let instructions = ic_cdk::api::instruction_counter();
+    format!("{refusal} [the door ran {instructions} instructions]")
 }
 
 #[cfg(test)]

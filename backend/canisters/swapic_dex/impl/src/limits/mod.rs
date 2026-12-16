@@ -30,6 +30,7 @@
 //! the guard keeps the argument it decoded and the method takes it, so the argument is
 //! decoded once.
 
+pub mod door;
 mod header;
 pub mod inspect;
 

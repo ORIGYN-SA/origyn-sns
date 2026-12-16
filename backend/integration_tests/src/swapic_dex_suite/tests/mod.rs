@@ -9,6 +9,7 @@ mod fix_admission;
 mod fix_build;
 mod fix_governance;
 mod fix_money;
+mod fix_speed;
 mod governance;
 mod install;
 mod limits;
