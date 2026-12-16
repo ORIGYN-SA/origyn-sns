@@ -332,15 +332,15 @@ fn paused_by(by: Option<TokenPauseBy>) -> String {
     }
 }
 
-/// SetTokenPaused, unpause: who paused the token, and the fee its ledger has now, which the
-/// DEX stores before the unpause.
-pub fn unpause_token(token: &TokenInfo, fee: u128) -> String {
+/// SetTokenPaused, unpause: who paused the token, and the fee the DEX holds. The validator
+/// reads no ledger, so the text says what the executor reads: the ledger's fee, stored before
+/// the unpause when it changed.
+pub fn unpause_token(token: &TokenInfo) -> String {
+    let symbol = shown_symbol(&token.symbol);
     format!(
-        "Unpause {}{}. Its ledger's fee is {} now; the DEX has {} and stores the ledger's fee \
-         first.",
-        shown_symbol(&token.symbol),
+        "Unpause {symbol}{}. When the proposal executes, the DEX first reads the fee of \
+         {symbol} from its ledger and stores it if it changed; the DEX has {} now.",
         paused_by(token.paused_by),
-        token_amount(fee, token),
         token_amount(token.fee, token)
     )
 }

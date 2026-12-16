@@ -1,4 +1,5 @@
 use candid::{Nat, Principal};
+use futures::FutureExt;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use swapic_dex_api_canister::{
     Account as WireAccount, FeeTier as WireFeeTier, LedgerKind as WireLedgerKind, LimitsUpdate,
@@ -456,16 +457,17 @@ fn an_unpause_stores_the_fee_the_ledger_has_now_and_then_resumes() {
     let (governance, env, test) = setup();
     let token = approve(&env, 1);
     self_pause(&env, token);
-    test.reply_fee(LedgerOutcome::Ok(Nat::from(30u8)));
     assert_eq!(
         run(governance.validate_safety(vec![pause_token(1, false)])),
         Ok(
             "1. Unpause \"TKN\" (paused by the DEX itself when its ledger answered withdrawal 3 \
-            with InsufficientFunds). Its ledger's fee is 30 (0.0000003 \"TKN\") now; the DEX has \
-            10 (0.0000001 \"TKN\") and stores the ledger's fee first."
+            with InsufficientFunds). When the proposal executes, the DEX first reads the fee of \
+            \"TKN\" from its ledger and stores it if it changed; the DEX has 10 (0.0000001 \
+            \"TKN\") now."
                 .to_owned()
         )
     );
+    assert!(test.calls().is_empty(), "the validator reads no fee");
     let start = log_len();
     test.reply_fee(LedgerOutcome::Ok(Nat::from(30u8)));
     assert_eq!(
@@ -1103,7 +1105,6 @@ fn an_executor_skips_an_unpause_of_a_running_token_and_reads_no_fee() {
     let token = approve(&env, 1);
     self_pause(&env, token);
     let actions = vec![pause_token(1, false), set_paused(Some(true), None)];
-    test.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
     assert!(run(governance.validate_safety(actions.clone())).is_ok());
     // Another proposal unpauses the token first.
     test.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
@@ -1613,7 +1614,6 @@ fn fix_voter_texts_escape_markdown_in_unpause_token() {
     let (governance, env, test) = setup();
     let token = approve_hostile(&governance, &test, 1);
     self_pause(&env, token);
-    test.reply_fee(LedgerOutcome::Ok(Nat::from(30u8)));
     let unpause = vec![pause_token(1, false)];
     assert_inert(&run(governance.validate_safety(unpause)).unwrap(), 3);
 }
@@ -1757,8 +1757,8 @@ fn custody_stores_fee(env: &TestEnv, token: TokenId, fee: u128) {
 /// Custody stores a fee it learned from the ledger while the DEX waits for the fee a proposal
 /// reads, and the read then answers 20, an older fee. The DEX holds a fee the read did not
 /// see, so the executor keeps it: a refresh writes nothing, and an unpause resumes the token
-/// with the newer fee. The safety validator, which reads the fee of an unpause, refuses
-/// instead, as its text would show a stale fee. The settings validator reads no fee.
+/// with the newer fee. No validator reads a fee: the safety validator answers at once with
+/// the fee the DEX holds.
 #[test]
 fn fix_refresh_token_fee_keeps_a_newer_fee() {
     let (governance, env, test) = setup();
@@ -1777,17 +1777,15 @@ fn fix_refresh_token_fee_keeps_a_newer_fee() {
     assert_eq!(log_len(), after_custody);
 
     self_pause(&env, token);
-    let release = test.hold_fee();
-    let validator = governance.clone();
-    let mut running =
-        start(async move { validator.validate_safety(vec![pause_token(1, false)]).await });
-    assert_eq!(running.poll(), None);
     custody_stores_fee(&env, token, 40);
-    release.send(LedgerOutcome::Ok(Nat::from(20u8))).unwrap();
-    assert_eq!(
-        running.poll(),
-        Some(Err(changed_during_reads("SetTokenPaused", 1)))
-    );
+    let calls = test.calls().len();
+    let text = governance
+        .validate_safety(vec![pause_token(1, false)])
+        .now_or_never()
+        .expect("the validator awaits nothing")
+        .unwrap();
+    assert!(text.contains("the DEX has 40 "), "{text}");
+    assert_eq!(test.calls().len(), calls, "and reads no fee");
     assert_eq!(token_row(token).fee, 40);
 
     let release = test.hold_fee();
@@ -1809,6 +1807,43 @@ fn fix_refresh_token_fee_keeps_a_newer_fee() {
     );
     let row = token_row(token);
     assert_eq!((row.paused, row.fee), (false, 30));
+    assert_log_rebuilds();
+}
+
+/// The held fee read of a1 F3: a ledger that holds its fee reads past the 50 s wait must not
+/// hold a validator, and so the neuron SNS governance may lock while it waits. No validator
+/// awaits anything: the unpause of a paused token, a protocol fee collection and a fee
+/// refresh are each validated at once with no ledger call, while every fee read would wait.
+/// Only the executor reads the fee, and stores it before the unpause.
+#[test]
+fn fix_review_no_validator_reads_a_ledger_or_awaits() {
+    let (governance, env, test) = setup();
+    let token = approve(&env, 1);
+    give_protocol_fees(&env, token, 1_000);
+    let held = test.hold_fee();
+    let collection = governance
+        .validate_treasury(vec![collect(1, None, user(5))])
+        .now_or_never();
+    assert!(matches!(collection, Some(Ok(_))), "{collection:?}");
+    let refresh = vec![SettingsAction::RefreshTokenFee { ledger: ledger(1) }];
+    let refresh = governance.validate_settings(refresh).now_or_never();
+    assert!(matches!(refresh, Some(Ok(_))), "{refresh:?}");
+    self_pause(&env, token);
+    let unpause = governance
+        .validate_safety(vec![pause_token(1, false)])
+        .now_or_never();
+    assert!(matches!(unpause, Some(Ok(_))), "{unpause:?}");
+    assert!(test.calls().is_empty(), "a validator called the ledger");
+
+    let executor = governance.clone();
+    let mut running =
+        start(async move { executor.execute_safety(vec![pause_token(1, false)]).await });
+    assert_eq!(running.poll(), None, "the executor waits for the fee");
+    held.send(LedgerOutcome::Ok(Nat::from(30u8))).unwrap();
+    assert_eq!(running.poll(), Some(Ok(())));
+    let row = token_row(token);
+    assert_eq!((row.paused, row.fee), (false, 30));
+    assert_eq!(test.calls().len(), 1);
     assert_log_rebuilds();
 }
 

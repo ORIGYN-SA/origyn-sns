@@ -312,10 +312,10 @@ fn snapshot_unpause_token_names_who_paused_it() {
         paused_by: by,
         ..token("ckBTC", 8, u128::MAX)
     };
-    let fees = "Its ledger's fee is 10 (0.0000001 \"ckBTC\") now; the DEX has \
+    let fees = "When the proposal executes, the DEX first reads the fee of \"ckBTC\" from its \
+                ledger and stores it if it changed; the DEX has \
                 340282366920938463463374607431768211455 \
-                (3402823669209384634633746074317.68211455 \"ckBTC\") and stores the ledger's \
-                fee first.";
+                (3402823669209384634633746074317.68211455 \"ckBTC\") now.";
     for (by, who) in [
         (
             Some(TokenPauseBy::Dex {
@@ -329,7 +329,7 @@ fn snapshot_unpause_token_names_who_paused_it() {
         (None, ""),
     ] {
         assert_eq!(
-            unpause_token(&paused(by), 10),
+            unpause_token(&paused(by)),
             format!("Unpause \"ckBTC\"{who}. {fees}")
         );
     }
@@ -442,7 +442,7 @@ fn every_text_escapes_what_a_ledger_supplied() {
         approve_token(&stated, &module_hash, &controllers),
         refresh_token_fee(&token),
         pause_token(&token),
-        unpause_token(&token, 20_000),
+        unpause_token(&token),
         collect_protocol_fees(&token, amounts, &to, false),
         collect_protocol_fees(&token, amounts, &to, true),
     ];

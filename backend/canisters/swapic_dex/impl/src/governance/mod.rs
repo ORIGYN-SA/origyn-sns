@@ -6,12 +6,13 @@
 //! its event, in one synchronous block. A refused executor rejects its call before anything
 //! is written, so SNS governance shows the proposal as failed.
 //!
-//! The settings validator calls no ledger: anyone can submit a proposal, and its actions may
-//! name any principal. It plans the list on the values the proposal states and pins, and its
-//! text says what the executor will read and check. An executor plans an action that reads a
-//! ledger twice: once on the values its proposal states, so every check that needs no ledger
-//! refuses before the DEX calls one, and once more after the last read, on the state the
-//! commit then writes to. The safety and treasury validators read as their executors do.
+//! No validator calls a ledger or awaits anything: anyone can submit a proposal, its actions
+//! may name any principal, and SNS governance may hold the proposing neuron while it waits
+//! for the validator. A validator plans the list on the values the proposal states and pins,
+//! and on the fee the DEX holds, and its text says what the executor will read and check. An
+//! executor plans an action that reads a ledger twice: once on the values its proposal
+//! states, so every check that needs no ledger refuses before the DEX calls one, and once
+//! more after the last read, on the state the commit then writes to.
 //!
 //! An action that would change nothing, because the DEX already has its target state, is
 //! refused by a validator. An executor skips it, with no event and no ledger read: a guardian
@@ -142,14 +143,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
         self.custody.env()
     }
 
-    /// The text voters read, or why the proposal cannot pass, with no ledger call: the list is
-    /// planned on the values the proposal states and pins (`Read::Unread`).
     pub async fn validate_settings(&self, actions: Vec<SettingsAction>) -> Result<String, String> {
-        let actions: Vec<Action<'_>> = actions.iter().map(Action::Settings).collect();
-        let planned = self
-            .plan_stated(&actions, Stage::Validation)
-            .map_err(|refusal| refusal.text())?;
-        Ok(proposal_text(&planned))
+        self.validate(&actions.iter().map(Action::Settings).collect::<Vec<_>>())
     }
 
     pub async fn execute_settings(&self, actions: Vec<SettingsAction>) -> Result<(), String> {
@@ -159,7 +154,6 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
 
     pub async fn validate_safety(&self, actions: Vec<SafetyAction>) -> Result<String, String> {
         self.validate(&actions.iter().map(Action::Safety).collect::<Vec<_>>())
-            .await
     }
 
     pub async fn execute_safety(&self, actions: Vec<SafetyAction>) -> Result<(), String> {
@@ -169,7 +163,6 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
 
     pub async fn validate_treasury(&self, actions: Vec<TreasuryAction>) -> Result<String, String> {
         self.validate(&actions.iter().map(Action::Treasury).collect::<Vec<_>>())
-            .await
     }
 
     pub async fn execute_treasury(&self, actions: Vec<TreasuryAction>) -> Result<(), String> {
@@ -177,11 +170,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Governance<E, 
             .await
     }
 
-    /// The text voters read, or why the proposal cannot pass. Changes nothing.
-    async fn validate(&self, actions: &[Action<'_>]) -> Result<String, String> {
+    /// The text voters read, or why the proposal cannot pass. Changes nothing and calls no
+    /// ledger: the list is planned on the values the proposal states and pins, and on the fee
+    /// the DEX holds (`Read::Unread`).
+    fn validate(&self, actions: &[Action<'_>]) -> Result<String, String> {
         let planned = self
-            .prepare(actions, Stage::Validation)
-            .await
+            .plan_stated(actions, Stage::Validation)
             .map_err(|refusal| refusal.text())?;
         Ok(proposal_text(&planned))
     }

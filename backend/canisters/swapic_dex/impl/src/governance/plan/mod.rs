@@ -473,7 +473,8 @@ impl<S: Store> Planner<'_, S> {
     /// The fee to store for `token`: the fee read, or before the reads `current`, the fee the
     /// DEX holds. `None` when the DEX stored another fee for the token while its ledger was
     /// read: custody learned that fee from the ledger meanwhile, and the read may be the
-    /// older of the two. An executor then keeps the stored fee; a validator refuses.
+    /// older of the two. An executor then keeps the stored fee. Only executors read; a plan of
+    /// another stage that holds a read refuses it.
     fn fee_to_store(
         &self,
         read: &Read,
@@ -658,8 +659,9 @@ impl<S: Store> Planner<'_, S> {
         }
     }
 
-    /// A pause, or an unpause that first stores the fee the ledger has now. An executor skips
-    /// either when the token is already in that state, and then reads no fee.
+    /// A pause, or an unpause that first stores the fee the ledger has now. A validator plans
+    /// the unpause on the fee the DEX holds and reads nothing. An executor skips either when
+    /// the token is already in that state, and then reads no fee.
     fn set_token_paused(
         &mut self,
         ledger: &Principal,
@@ -683,13 +685,12 @@ impl<S: Store> Planner<'_, S> {
                 fee,
                 by: TokenFeeBy::Sns,
             });
-        let fee = fee.unwrap_or(info.fee);
         let steps = refresh
             .into_iter()
             .chain([change])
             .map(Step::Change)
             .collect();
-        self.steps(steps, text::unpause_token(&info, fee))
+        self.steps(steps, text::unpause_token(&info))
     }
 
     fn collect_protocol_fees(
