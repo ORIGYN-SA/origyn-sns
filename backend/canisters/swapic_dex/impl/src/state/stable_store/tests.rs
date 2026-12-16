@@ -506,6 +506,84 @@ fn hardening_48_each_memory_id_holds_one_structure_and_none_is_reused() {
     assert_eq!(owners, expected);
 }
 
+/// A pool's key never changes once written, so a write of the same pool rewrites no index:
+/// an index entry taken away by hand stays away. The same holds for the owner of a position
+/// and of a transfer.
+#[test]
+fn eff_index_rewrite_skipped_when_key_unchanged() {
+    let mut store = fresh();
+    let [_, _, owner, _, _] = neighbours();
+    let mine = account(owner, 0);
+    store.write_pool(PoolId(3), pool(0, 1));
+    let key = PoolKeyBytes::new(&pool(0, 1).key()).0;
+    assert_eq!(store.pool_by_key.remove(&key), Some(3));
+    let mut moved = pool(0, 1);
+    moved.tick = 60;
+    store.write_pool(PoolId(3), moved);
+    assert_eq!(store.pool(PoolId(3)), Some(moved));
+    assert!(store.pool_by_key.is_empty());
+
+    store.write_position(PositionId(4), Some(position(mine)));
+    let key = PositionOwnerKey::new(&mine, PositionId(4)).0;
+    assert!(store.positions_by_owner.remove(&key).is_some());
+    let mut grown = position(mine);
+    grown.liquidity = 9;
+    store.write_position(PositionId(4), Some(grown));
+    assert_eq!(store.position(PositionId(4)), Some(grown));
+    assert!(store.positions_by_owner.is_empty());
+
+    store.write_transfer(TransferId(5), Some(transfer(5, Owner::Account(mine))));
+    let key = TransferOwnerKey::new(&mine, TransferId(5)).0;
+    assert!(store.transfers_by_owner.remove(&key).is_some());
+    let mut done = transfer(5, Owner::Account(mine));
+    done.attempts = 2;
+    store.write_transfer(TransferId(5), Some(done.clone()));
+    assert_eq!(store.transfer(TransferId(5)), Some(done));
+    assert!(store.transfers_by_owner.is_empty());
+}
+
+/// A write that changes a row's index key moves its index entry, and a delete takes it away;
+/// a protocol-owned transfer has no entry.
+#[test]
+fn eff_index_moves_when_key_changes() {
+    let mut store = fresh();
+    let [_, lower, owner, _, _] = neighbours();
+    let (mine, theirs) = (account(owner, 0), account(lower, 1));
+    store.write_pool(PoolId(3), pool(0, 1));
+    store.write_pool(PoolId(3), pool(1, 2));
+    assert_eq!(store.pool_by_key(&pool(0, 1).key()), None);
+    assert_eq!(store.pool_by_key(&pool(1, 2).key()), Some(PoolId(3)));
+    assert_eq!(store.pool_by_key.len(), 1);
+
+    store.write_position(PositionId(4), Some(position(mine)));
+    store.write_position(PositionId(4), Some(position(theirs)));
+    assert!(store.position_ids_of(&mine, None, 10).is_empty());
+    assert_eq!(store.position_ids_of(&theirs, None, 10), [PositionId(4)]);
+    store.write_position(PositionId(4), None);
+    assert!(store.positions_by_owner.is_empty());
+    store.write_position(PositionId(4), None);
+    assert!(store.positions_by_owner.is_empty());
+
+    let ids = |store: &StableStore<VectorMemory>, owner: Principal| -> Vec<u64> {
+        store
+            .transfer_ids_of(&owner)
+            .into_iter()
+            .map(|id| id.0)
+            .collect()
+    };
+    store.write_transfer(TransferId(5), Some(transfer(5, Owner::Account(mine))));
+    store.write_transfer(TransferId(5), Some(transfer(5, Owner::Account(theirs))));
+    assert!(ids(&store, owner).is_empty());
+    assert_eq!(ids(&store, lower), [5]);
+    store.write_transfer(TransferId(5), Some(transfer(5, Owner::Protocol)));
+    assert!(store.transfers_by_owner.is_empty());
+    store.write_transfer(TransferId(5), Some(transfer(5, Owner::Account(mine))));
+    assert_eq!(ids(&store, owner), [5]);
+    store.write_transfer(TransferId(5), None);
+    assert!(store.transfers_by_owner.is_empty());
+    assert_eq!(store.transfer(TransferId(5)), None);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
 

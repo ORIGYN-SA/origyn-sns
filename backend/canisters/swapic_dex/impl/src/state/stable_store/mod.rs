@@ -1,6 +1,8 @@
 //! `StableStore`: core's `Store`, `StoreMut` and `StoreScan` over the stable maps listed in
 //! `memory`. The row writes keep the derived indexes (token by ledger, pool by key, transfers
-//! and positions by owner) exactly as `MemStore` does; only `apply` calls them.
+//! and positions by owner) exactly as `MemStore` does; only `apply` calls them. A write that
+//! keeps a row's index key leaves the index as it is: a pool's key and the owner of a
+//! position or transfer never change once written, so most writes rewrite no index.
 
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -329,8 +331,13 @@ impl<M: Memory> StoreMut for StableStore<M> {
 
     fn write_pool(&mut self, id: PoolId, pool: PoolState) {
         let key = PoolKeyBytes::new(&pool.key()).0;
-        if let Some(old) = self.pools.insert(id.0, StoredPool(pool)) {
-            self.pool_by_key.remove(&PoolKeyBytes::new(&old.0.key()).0);
+        let old = self.pools.insert(id.0, StoredPool(pool));
+        let old_key = old.map(|old| PoolKeyBytes::new(&old.0.key()).0);
+        if old_key == Some(key) {
+            return;
+        }
+        if let Some(old_key) = old_key {
+            self.pool_by_key.remove(&old_key);
         }
         self.pool_by_key.insert(key, id.0);
     }
@@ -353,14 +360,22 @@ impl<M: Memory> StoreMut for StableStore<M> {
     }
 
     fn write_position(&mut self, id: PositionId, position: Option<PositionState>) {
-        if let Some(old) = self.positions.remove(&id.0) {
-            self.positions_by_owner
-                .remove(&PositionOwnerKey::new(&old.0.owner, id).0);
+        let owner = position.map(|position| position.owner);
+        let old = match position {
+            Some(position) => self.positions.insert(id.0, StoredPosition(position)),
+            None => self.positions.remove(&id.0),
+        };
+        let old_owner = old.map(|old| old.0.owner);
+        if old_owner == owner {
+            return;
         }
-        if let Some(position) = position {
+        if let Some(old_owner) = old_owner {
             self.positions_by_owner
-                .insert(PositionOwnerKey::new(&position.owner, id).0, ());
-            self.positions.insert(id.0, StoredPosition(position));
+                .remove(&PositionOwnerKey::new(&old_owner, id).0);
+        }
+        if let Some(owner) = owner {
+            self.positions_by_owner
+                .insert(PositionOwnerKey::new(&owner, id).0, ());
         }
     }
 
@@ -382,19 +397,33 @@ impl<M: Memory> StoreMut for StableStore<M> {
     }
 
     fn write_transfer(&mut self, id: TransferId, record: Option<TransferRecord>) {
-        if let Some(old) = self.transfers.remove(&id.0) {
-            if let Owner::Account(owner) = old.0.owner {
-                self.transfers_by_owner
-                    .remove(&TransferOwnerKey::new(&owner, id).0);
-            }
+        let owner = record
+            .as_ref()
+            .and_then(|record| indexed_owner(record.owner));
+        let old = match record {
+            Some(record) => self.transfers.insert(id.0, StoredTransfer(record)),
+            None => self.transfers.remove(&id.0),
+        };
+        let old_owner = old.and_then(|old| indexed_owner(old.0.owner));
+        if old_owner == owner {
+            return;
         }
-        if let Some(record) = record {
-            if let Owner::Account(owner) = record.owner {
-                self.transfers_by_owner
-                    .insert(TransferOwnerKey::new(&owner, id).0, ());
-            }
-            self.transfers.insert(id.0, StoredTransfer(record));
+        if let Some(old_owner) = old_owner {
+            self.transfers_by_owner
+                .remove(&TransferOwnerKey::new(&old_owner, id).0);
         }
+        if let Some(owner) = owner {
+            self.transfers_by_owner
+                .insert(TransferOwnerKey::new(&owner, id).0, ());
+        }
+    }
+}
+
+/// The account a transfer record is indexed under: protocol-owned records are not indexed.
+fn indexed_owner(owner: Owner) -> Option<Account> {
+    match owner {
+        Owner::Account(account) => Some(account),
+        Owner::Protocol => None,
     }
 }
 
