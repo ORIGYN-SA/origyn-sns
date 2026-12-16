@@ -1,12 +1,13 @@
 //! What custody keeps on the heap: the open transfers of each token (journal records that are
 //! not Stuck, and waiting deposits), the open deposits of each payer and token, the Stuck
-//! records of each user and token, the room running calls hold for transfers they open after
-//! an await, the landed deposits that wait only for their call's commit, the waiting entries
-//! whose bytes do not decode, the holds of running calls on records and waiting entries, the
-//! waiting deposits the settle timer took over from calls that still run, the tokens whose
-//! ledger is down, and the settle timer's state. All of it starts empty after an upgrade, when
+//! records of each user and token and of each token in all, the room running calls hold for
+//! transfers they open after an await, the landed deposits that wait only for their call's
+//! commit, the waiting entries whose bytes do not decode, the holds of running calls on
+//! records and waiting entries, the waiting deposits the settle timer took over from calls
+//! that still run, the tokens whose ledger is down, and the settle timer's state. All of it starts empty after an upgrade, when
 //! no call is in flight and every ledger counts as up; `restore` counts the open transfers,
-//! the open deposits, the Stuck records and the damaged entries again from stable memory.
+//! the open deposits, both counts of Stuck records and the damaged entries again from stable
+//! memory.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,8 @@ struct Heap {
     deposits: BTreeMap<(Principal, TokenId), u32>,
     /// The Stuck records of each user and token (`RecordCount::Stuck`).
     stuck: BTreeMap<(Principal, TokenId), u32>,
+    /// The Stuck records of each token in all, a protocol fee collection's included.
+    stuck_tokens: BTreeMap<TokenId, u32>,
     /// Room running calls hold for transfers they open only after an await. Kept apart from
     /// the open counts, which a recount from stable memory replaces.
     reserved: BTreeMap<TokenId, u32>,
@@ -249,6 +252,7 @@ pub enum RecordCount {
     /// stopped ledger must not let anyone fill that room for everyone. It counts against the
     /// user whose call made it instead: the payer of a deposit, the owner of a withdrawal,
     /// who gets its tokens back if it failed. A collection of protocol fees names no user.
+    /// Every Stuck record also counts among its token's Stuck records in all.
     Stuck {
         token: TokenId,
         user: Option<Principal>,
@@ -284,6 +288,7 @@ pub struct Counts {
     pub open: BTreeMap<TokenId, u32>,
     pub deposits: BTreeMap<(Principal, TokenId), u32>,
     pub stuck: BTreeMap<(Principal, TokenId), u32>,
+    pub stuck_tokens: BTreeMap<TokenId, u32>,
     pub damaged: u64,
 }
 
@@ -301,6 +306,7 @@ impl Counts {
         match count {
             RecordCount::Open(counted) => self.add(counted),
             RecordCount::Stuck { token, user } => {
+                count_up(&mut self.stuck_tokens, token);
                 if let Some(user) = user {
                     count_up(&mut self.stuck, (user, token));
                 }
@@ -389,11 +395,12 @@ pub fn closed(counted: Counted) {
 pub fn record_opened(count: RecordCount) {
     match count {
         RecordCount::Open(counted) => opened(counted),
-        RecordCount::Stuck { token, user } => {
+        RecordCount::Stuck { token, user } => HEAP.with_borrow_mut(|heap| {
+            count_up(&mut heap.stuck_tokens, token);
             if let Some(user) = user {
-                HEAP.with_borrow_mut(|heap| count_up(&mut heap.stuck, (user, token)));
+                count_up(&mut heap.stuck, (user, token));
             }
-        }
+        }),
     }
 }
 
@@ -401,11 +408,12 @@ pub fn record_opened(count: RecordCount) {
 pub fn record_closed(count: RecordCount) {
     match count {
         RecordCount::Open(counted) => closed(counted),
-        RecordCount::Stuck { token, user } => {
+        RecordCount::Stuck { token, user } => HEAP.with_borrow_mut(|heap| {
+            count_down(&mut heap.stuck_tokens, token);
             if let Some(user) = user {
-                HEAP.with_borrow_mut(|heap| count_down(&mut heap.stuck, (user, token)));
+                count_down(&mut heap.stuck, (user, token));
             }
-        }
+        }),
     }
 }
 
@@ -414,12 +422,18 @@ pub fn stuck(user: Principal, token: TokenId) -> u32 {
     HEAP.with_borrow(|heap| count_of(&heap.stuck, &(user, token)))
 }
 
+/// The Stuck records of `token` in all. One map read.
+pub fn stuck_in_token(token: TokenId) -> u32 {
+    HEAP.with_borrow(|heap| count_of(&heap.stuck_tokens, &token))
+}
+
 /// Replaces every count `restore` rebuilds, after an upgrade.
 pub fn set_counts(counts: Counts) {
     HEAP.with_borrow_mut(|heap| {
         heap.open = counts.open;
         heap.deposits = counts.deposits;
         heap.stuck = counts.stuck;
+        heap.stuck_tokens = counts.stuck_tokens;
         heap.damaged = counts.damaged;
     });
 }

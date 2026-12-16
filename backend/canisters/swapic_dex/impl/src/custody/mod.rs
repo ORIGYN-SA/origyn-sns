@@ -65,6 +65,16 @@ pub const MAX_AMOUNT: u128 = i128::MAX.unsigned_abs();
 /// kind, and anyone could otherwise pile them up.
 pub const MAX_STUCK_PER_USER: u32 = 32;
 
+/// The most Stuck records of one token in all, every user's and the protocol's. Principals
+/// cost nothing, so `MAX_STUCK_PER_USER` alone does not bound them. At this cap no new
+/// transfer of the token starts until an SNS upgrade settles some (`TooManyStuckTransfers`
+/// with this `max`); the executors of SNS governance are not held back. Transfers that hold a
+/// place in the token's room when the cap is reached may still go Stuck after it, so a token
+/// holds at most this many Stuck records, its room more and what SNS executors leave. With
+/// the room, this bounds the journal records of each token, and so what `restore` and each
+/// settle run read.
+pub const MAX_STUCK_PER_TOKEN: u32 = 10_000;
+
 /// How long after a call's bounded wait surely ended the DEX treats its answer as lost: 60
 /// seconds, in nanoseconds.
 pub const AFTER_TIMEOUT_NANOS: u64 = 60_000_000_000;
@@ -158,12 +168,13 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// The caps of a call that reaches a ledger, checked after every other check and before
     /// anything moves, in order: the ledger of each token is up (`LedgerDown`), `caller` has
-    /// fewer than `MAX_STUCK_PER_USER` Stuck records of each token (`TooManyStuckTransfers`),
-    /// the room of each token (`TokenBusy`), the open deposits of `caller` in each token it
-    /// deposits, and the calls in flight of `caller` and in total (`TooManyInFlight`). `openings` names each transfer the call opens. A call that opens a
-    /// deposit is an entry for all its tokens: it may use only the entry part of each room
-    /// (`entry_room`), so the exit share stays free for calls that only withdraw. The guard
-    /// counts the call until it drops.
+    /// fewer than `MAX_STUCK_PER_USER` Stuck records of each token and each token has fewer
+    /// than `MAX_STUCK_PER_TOKEN` in all (`TooManyStuckTransfers`), the room of each token
+    /// (`TokenBusy`), the open deposits of `caller` in each token it deposits, and the calls
+    /// in flight of `caller` and in total (`TooManyInFlight`). `openings` names each transfer
+    /// the call opens. A call that opens a deposit is an entry for all its tokens: it may use
+    /// only the entry part of each room (`entry_room`), so the exit share stays free for calls
+    /// that only withdraw. The guard counts the call until it drops.
     pub fn admit(
         &self,
         caller: Principal,
@@ -287,16 +298,27 @@ fn check_ledgers_up(openings: &[Opening]) -> Result<(), CommonError> {
 }
 
 /// Refuses `TooManyStuckTransfers` for the first token of `openings` of which `caller` has
-/// `MAX_STUCK_PER_USER` Stuck records: the payer of a Stuck deposit, the owner of a Stuck
-/// withdrawal. One count per token, never the journal.
+/// `MAX_STUCK_PER_USER` Stuck records (the payer of a Stuck deposit, the owner of a Stuck
+/// withdrawal), or that has `MAX_STUCK_PER_TOKEN` Stuck records in all. The user's cap is
+/// checked first, so a user at both learns its own. Two counts per token, never the journal.
 fn check_stuck(caller: Principal, openings: &[Opening]) -> Result<(), CommonError> {
+    let capped = |opening: &Opening| {
+        let token = opening.token();
+        if heap::stuck(caller, token) >= MAX_STUCK_PER_USER {
+            Some(MAX_STUCK_PER_USER)
+        } else if heap::stuck_in_token(token) >= MAX_STUCK_PER_TOKEN {
+            Some(MAX_STUCK_PER_TOKEN)
+        } else {
+            None
+        }
+    };
     match openings
         .iter()
-        .find(|opening| heap::stuck(caller, opening.token()) >= MAX_STUCK_PER_USER)
+        .find_map(|opening| Some((opening, capped(opening)?)))
     {
-        Some(opening) => Err(CommonError::TooManyStuckTransfers {
+        Some((opening, max)) => Err(CommonError::TooManyStuckTransfers {
             token: opening.ledger(),
-            max: MAX_STUCK_PER_USER,
+            max,
         }),
         None => Ok(()),
     }

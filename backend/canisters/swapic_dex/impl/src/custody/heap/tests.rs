@@ -205,7 +205,8 @@ fn a_takeover_is_noted_only_for_a_held_call_and_only_while_it_holds() {
 
 /// A record holds a place in its token's room until it is Stuck; a Stuck record counts only
 /// against its user: the payer of a deposit, the owner of a withdrawal, never its recipient.
-/// A Stuck collection of protocol fees counts nowhere.
+/// A Stuck collection of protocol fees counts against no user. Every Stuck record counts among
+/// its token's Stuck records in all, the collection's included.
 #[test]
 fn fix_review_stuck_records_count_against_their_user_only() {
     let deposit = saved(1);
@@ -251,8 +252,13 @@ fn fix_review_stuck_records_count_against_their_user_only() {
         assert_eq!(rebuilt.stuck.get(&(user, token)), Some(&1));
     }
     assert_eq!(stuck(recipient.owner, token), 0);
+    assert_eq!(rebuilt.stuck.len(), 2);
+    assert_eq!(stuck_in_token(token), 3);
+    assert_eq!(rebuilt.stuck_tokens, BTreeMap::from([(token, 3)]));
+    assert_eq!(stuck_in_token(TokenId(1)), 0);
     counts.iter().for_each(|(count, _)| record_closed(*count));
     assert_eq!((stuck(payer, token), stuck(owner.owner, token)), (0, 0));
+    assert_eq!(stuck_in_token(token), 0);
     reset();
 }
 
