@@ -239,6 +239,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .ledger
                 .icrc1_transfer(token.ledger, arg, hold.timeout())
                 .await;
+            self.note_outcome(record.token, token.ledger, &outcome);
             let answered = answer(outcome);
             match self.settle(&record, &answered.reply(), hold).await {
                 Closing::Executed { block_index, .. } => {

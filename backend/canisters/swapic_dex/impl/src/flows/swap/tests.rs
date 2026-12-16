@@ -1731,6 +1731,44 @@ fn fix_review_held_wallet_swaps_cannot_take_the_exit_share_of_their_output() {
     assert_books();
 }
 
+/// While the ledger of token 2 is down, swaps on DEX balances go on, into token 2 too, and a
+/// swap that would deposit or withdraw token 2 is refused at once with nothing written.
+#[test]
+fn fix_review_dex_balance_trading_goes_on_while_a_ledger_is_down() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 10_000);
+    fund(&market.env, alice(), market.tokens[1], 10_000);
+    market.icrc.reply_transfer(crate::ledger::LedgerOutcome::CalleeFailed {
+        reject_code: 5,
+        message: swapic_dex_core::journal::ErrorText::new("the ledger is stopped"),
+    });
+    let withdraw = api::withdraw::WithdrawArgs {
+        token: ledger(2),
+        amount: nat(100),
+        subaccount: None,
+        to: None,
+    };
+    assert!(run(market.custody.withdraw(withdraw)).is_ok());
+    let down = Err(SwapError::Rejected(SwapFailure::LedgerDown { token: ledger(2) }));
+    let before = log_len();
+    for args in [
+        exact_input(&[1, 2], 1_000, 0, dex_balance(), to_wallet()),
+        exact_input(&[2, 1], 1_000, 0, wallet(), to_dex()),
+    ] {
+        assert_eq!(swap_now(&market, &args), down);
+    }
+    assert_eq!(log_len(), before, "a refused swap commits nothing");
+    let calls = market.icrc.calls().len();
+    for args in [
+        exact_input(&[1, 2], 1_000, 0, dex_balance(), to_dex()),
+        exact_input(&[2, 1], 1_000, 0, dex_balance(), to_dex()),
+    ] {
+        assert!(swap_now(&market, &args).is_ok());
+    }
+    assert_eq!(market.icrc.calls().len(), calls, "no ledger call");
+    assert_books();
+}
+
 /// A wallet swap from a token on a ledger of another kind reads the allowance first, an await,
 /// and runs its checks again once the read answers. A guardian that paused the input token
 /// meanwhile refuses the swap: no deposit is sent, nothing moves, and the places held for its

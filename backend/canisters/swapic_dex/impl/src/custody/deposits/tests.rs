@@ -1675,12 +1675,12 @@ fn stuck_deposit(custody: &TestCustody, env: &TestEnv, icrc: &TestLedger, payer:
     );
 }
 
-/// On a ledger of another kind a lost deposit answer makes a Stuck record at once, and it holds
-/// a place in its token's room until an SNS upgrade. A payer who allowed the DEX too little
-/// opens nothing: the allowance read refuses the deposit before anything is saved. Lost
-/// answers fill at most the entry part of the room, 6 of 8 here, and withdrawals of the token
-/// still start up to the whole room. Stuck records leave their payer's open deposits (the
-/// owner's decision of 2026-12-11), so one payer, capped at 4, holds all 6.
+/// On a ledger of another kind a lost deposit answer makes a Stuck record at once, which waits
+/// for an SNS upgrade. A payer who allowed the DEX too little opens nothing: the allowance read
+/// refuses the deposit before anything is saved. Stuck records hold no place in their token's
+/// room and leave their payer's open deposits (the owner's decision of 2026-12-11): they count
+/// among their payer's Stuck records, so one payer, capped at 4 open deposits, makes 6 and
+/// the room of 8 stays free for everyone.
 #[test]
 fn fix_unfunded_deposits_cannot_fill_a_token_cap() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
@@ -1705,30 +1705,30 @@ fn fix_unfunded_deposits_cannot_fill_a_token_cap() {
     assert_eq!((dump(), log_len()), before, "nothing saved");
     assert!(deposit_args_sent(&icrc).is_empty(), "no deposit sent");
     assert_eq!(used_room(token), 0);
-    // Stuck deposits never count against their payer's cap of 4: one payer makes all 6
-    // that fit, as a quarter of the room is kept for exits.
     for _ in 0..6 {
         stuck_deposit(&custody, &env, &icrc, user(1));
     }
     assert_eq!(heap::open_deposits(user(1), token), 0);
-    let busy = Err(DepositError::Rejected(CommonError::TokenBusy {
-        token: ledger(1),
-    }));
-    assert_eq!(deposit(), busy);
-    env.set_caller(user(3));
-    assert_eq!(deposit(), busy);
+    assert_eq!(heap::stuck(user(1), token), 6);
+    assert_eq!(used_room(token), 0);
     let records = records();
     assert_eq!(records.len(), 6);
     assert!(records
         .iter()
         .all(|record| matches!(record.state, TransferState::Stuck { .. })));
-    // Withdrawals still start, until the whole room is open.
-    fund(&env, Account::new(user(3), None), token, 1_000);
-    for _ in 0..2 {
-        icrc.reply_transfer(lost());
-        let reply = run(custody.withdraw(withdraw_args(ledger(1), 100)));
-        assert_eq!(reply.unwrap().withdrawal.status, WithdrawalStatus::Pending);
-    }
+    // The whole room is free: 8 withdrawals by 8 users fit beside them.
+    let releases: Vec<_> = (0..8).map(|_| icrc.hold_transfer()).collect();
+    let calls: Vec<_> = (10..18)
+        .map(|byte| {
+            fund(&env, Account::new(user(byte), None), token, 1_000);
+            env.set_caller(user(byte));
+            let custody = custody.clone();
+            let mut call =
+                start(async move { custody.withdraw(withdraw_args(ledger(1), 100)).await });
+            assert!(call.poll().is_none(), "the withdrawal waits");
+            call
+        })
+        .collect();
     assert_eq!(used_room(token), 8);
     assert_eq!(
         run(custody.withdraw(withdraw_args(ledger(1), 100))),
@@ -1736,6 +1736,7 @@ fn fix_unfunded_deposits_cannot_fill_a_token_cap() {
             token: ledger(1)
         }))
     );
+    drop((releases, calls));
 }
 
 /// A read that gets no answer refuses the deposit as a failed call, with nothing saved and no
@@ -1813,10 +1814,11 @@ fn a_deposit_holds_its_room_while_its_allowance_is_read() {
     assert_eq!(used_room(token), 1);
     assert_eq!(heap::open_deposits(alice().owner, token), 1);
     assert!(waiting().is_empty() && records().is_empty());
-    // Two more deposits fill the entry part of the room, 3 of 4.
-    for byte in [2, 3] {
-        stuck_deposit(&custody, &env, &icrc, user(byte));
-    }
+    // Two places other calls hold fill the entry part of the room, 3 of 4.
+    let _held = [
+        heap::reserve(Counted::withdrawal(token)),
+        heap::reserve(Counted::withdrawal(token)),
+    ];
     env.set_caller(user(4));
     let busy = Err(DepositError::Rejected(CommonError::TokenBusy {
         token: ledger(1),
@@ -1879,11 +1881,11 @@ fn a_payer_has_at_most_its_cap_of_open_deposits_of_a_token() {
     assert_eq!(balance(alice(), token), 1_000 - 110 + 3 * 300);
 }
 
-/// Stuck records leave their payer's open deposits, by the owner's decision (2026-12-11): a
-/// payer with `max_in_flight_per_caller` Stuck deposits of a token still deposits it, and those
-/// records still hold their places in the token's room. The counts stay right as a waiting
-/// deposit becomes a Stuck record, at once on a ledger of another kind and through an Unknown
-/// record on a DFINITY ledger, and across an upgrade.
+/// Stuck records leave their payer's open deposits, by the owner's decision (2026-12-11), and
+/// their token's room: a payer with `max_in_flight_per_caller` Stuck deposits of a token still
+/// deposits it, and they count among her Stuck records only. The counts stay right as a
+/// waiting deposit becomes a Stuck record, at once on a ledger of another kind and through an
+/// Unknown record on a DFINITY ledger, and across an upgrade.
 #[test]
 fn fix_stuck_deposits_never_block_their_payer() {
     for kind in [LedgerKind::Other, LedgerKind::Dfinity] {
@@ -1894,7 +1896,13 @@ fn fix_stuck_deposits_never_block_their_payer() {
                 limits.max_open_transfers_per_token = 4;
             });
             let other = kind == LedgerKind::Other;
-            let counts = || (used_room(token), heap::open_deposits(alice().owner, token));
+            let counts = || {
+                (
+                    used_room(token),
+                    heap::open_deposits(alice().owner, token),
+                    heap::stuck(alice().owner, token),
+                )
+            };
             for n in [1u32, 2] {
                 if other {
                     icrc.reply_allowance(allowed());
@@ -1902,16 +1910,18 @@ fn fix_stuck_deposits_never_block_their_payer() {
                 let answer = icrc.hold_transfer_from();
                 let mut call = start_deposit(&custody, 300);
                 assert!(call.poll().is_none(), "the deposit waits");
-                // A waiting deposit and an Unknown record count against the payer.
-                let unknown = if other { 0 } else { n - 1 };
-                assert_eq!(counts(), (n, unknown + 1));
+                // A waiting deposit and an Unknown record count against the payer and the
+                // room; a Stuck record only among the payer's Stuck records.
+                let (unknown, stuck) = if other { (0, n - 1) } else { (n - 1, 0) };
+                assert_eq!(counts(), (unknown + 1, unknown + 1, stuck));
                 answer.send(lost()).unwrap();
                 let reply = call.poll().unwrap();
                 assert!(
                     matches!(reply, Err(DepositError::DepositPending { .. })),
                     "{reply:?}"
                 );
-                assert_eq!(counts(), (n, unknown + u32::from(!other)));
+                let (unknown, stuck) = if other { (0, n) } else { (n, 0) };
+                assert_eq!(counts(), (unknown, unknown, stuck));
             }
             if !other {
                 assert_eq!(
@@ -1930,29 +1940,28 @@ fn fix_stuck_deposits_never_block_their_payer() {
             assert!(records
                 .iter()
                 .all(|record| matches!(record.state, TransferState::Stuck { .. })));
-            assert_eq!(counts(), (2, 0));
+            assert_eq!(counts(), (0, 0, 2));
             heap::reset();
             custody.restore(Vec::new());
-            assert_eq!(counts(), (2, 0), "an upgrade counts the same");
-            // The payer deposits again. With her deposit waiting, the Stuck records fill the
-            // entry part of the room, 3 of 4, so bob's deposit is refused.
+            assert_eq!(counts(), (0, 0, 2), "an upgrade counts the same");
+            // The payer deposits again, and so does bob beside her: the Stuck records hold
+            // no place in the room.
             if other {
                 icrc.reply_allowance(allowed());
             }
             let answer = icrc.hold_transfer_from();
             let mut call = start_deposit(&custody, 300);
             assert!(call.poll().is_none(), "the deposit waits");
-            assert_eq!(counts(), (3, 1));
+            assert_eq!(counts(), (1, 1, 2));
             env.set_caller(bob().owner);
-            assert_eq!(
-                run(custody.deposit(deposit_args(ledger(1), 300))),
-                Err(DepositError::Rejected(CommonError::TokenBusy {
-                    token: ledger(1)
-                }))
-            );
+            if other {
+                icrc.reply_allowance(allowed());
+            }
+            icrc.reply_transfer_from(executed_at(8));
+            assert!(run(custody.deposit(deposit_args(ledger(1), 300))).is_ok());
             answer.send(executed_at(9)).unwrap();
             assert!(call.poll().unwrap().is_ok());
-            assert_eq!(counts(), (2, 0));
+            assert_eq!(counts(), (0, 0, 2));
             assert_eq!(balance(alice(), token), 300);
         });
     }

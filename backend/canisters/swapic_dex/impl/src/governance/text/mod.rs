@@ -24,6 +24,7 @@ use swapic_dex_core::types::{
     Account, FeeTier, LedgerKind, Limits, PauseState, PauseSwitch, TokenInfo, TokenPauseBy,
 };
 
+use crate::custody::MAX_STUCK_PER_USER;
 use crate::consent::escape;
 use crate::state::config::limit_ranges;
 
@@ -211,16 +212,7 @@ pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
         .module_hash
         .as_ref()
         .map_or_else(|| "none".to_owned(), |hash| hex(hash));
-    let kind = match approval.ledger_kind {
-        LedgerKind::Dfinity => {
-            "DFINITY ledger code; compare this hash with DFINITY's published ledger releases \
-             before voting"
-        }
-        LedgerKind::Other => {
-            "custom ledger. If a reply from this ledger is lost, that transfer stays open \
-             until an SNS upgrade settles it"
-        }
-    };
+    let kind = kind_text(approval.ledger_kind);
     format!(
         "Approve {symbol} (ledger {}). Decimals {}, fee {}. Standards: {}. Minting account: \
          {minting}. Ledger controllers: {}. Module hash: {hash}. The proposal pins these \
@@ -233,6 +225,23 @@ pub fn approve_token(approval: &Approval, facts: &LedgerFacts) -> String {
         standards(&facts.standards),
         principals(&facts.controllers),
     )
+}
+
+/// What voters must know of a ledger kind. On a custom ledger a lost reply leaves its transfer
+/// open until an SNS upgrade, and a stopped ledger is enough for that, so the text warns
+/// that anyone can pile such transfers up to the cap on each principal.
+fn kind_text(kind: LedgerKind) -> String {
+    match kind {
+        LedgerKind::Dfinity => "DFINITY ledger code; compare this hash with DFINITY's \
+                                published ledger releases before voting"
+            .to_owned(),
+        LedgerKind::Other => format!(
+            "custom ledger. If a reply from this ledger is lost, that transfer stays open \
+             until an SNS upgrade settles it. Warning: a stopped ledger is enough to leave \
+             transfers open this way, and anyone can pile them up, {MAX_STUCK_PER_USER} per \
+             principal"
+        ),
+    }
 }
 
 /// AddFeeTier.

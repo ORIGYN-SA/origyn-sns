@@ -1,19 +1,22 @@
-//! The settle timer, the only timer of the DEX. It runs only while transfers are open: a
-//! commit that writes a record, or a deposit call that enters the waiting list, makes sure it
-//! is scheduled, and each run schedules the next one before it calls anything, so a run whose
-//! callback traps never stops it. A run with nothing open stops it.
+//! The settle timer, the only timer of the DEX. It runs only while transfers are open or a
+//! ledger is down: a commit that writes a record, a deposit call that enters the waiting list,
+//! or a ledger call that closes a token's switch makes sure it is scheduled, and each run
+//! schedules the next one before it calls anything, so a run whose callback traps never stops
+//! it. A run with nothing open and no ledger down stops it.
 //!
 //! Each run turns waiting deposits whose answer was lost into journal records, then takes up
 //! to `settle_batch` records that are due: it sends their identical calls again on DFINITY
-//! ledgers, or marks them Stuck on other ledgers. Pauses do not stop it: it only finishes
-//! transfers already started. Stuck records wait for an SNS upgrade, so they alone keep no
-//! run going, and neither do waiting entries whose bytes do not decode, which it leaves in
-//! place.
+//! ledgers, or marks them Stuck on other ledgers. A token whose ledger is down gets no resend;
+//! the run asks that ledger for its fee instead, and any answer reopens the token's switch,
+//! so resends resume in the next run. Pauses do not stop it: it only finishes transfers
+//! already started. Stuck records wait for an SNS upgrade, so they alone keep no run going,
+//! and neither do waiting entries whose bytes do not decode, which it leaves in place.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use futures::future::join_all;
+use candid::Principal;
+use futures::future::{join, join_all};
 use swapic_dex_core::journal::{
     on_reply, timer_step, DepositFee, ErrorText, LedgerReply, Settlement, TimerStep, TransferKind,
     TransferRecord, TransferState,
@@ -24,10 +27,10 @@ use swapic_dex_core::types::{EventId, TokenId, TokenInfo, TransferId};
 use super::answer::answer;
 use super::books::Closing;
 use super::deposits::transfer_from_arg;
-use super::heap::{self, Counted, Counts, Held, HoldGuard};
+use super::heap::{self, Counted, Counts, Held, HoldGuard, RecordCount};
 use super::{with_waiting, Custody, NANOS_PER_SECOND};
 use crate::env::Env;
-use crate::ledger::LedgerClient;
+use crate::ledger::{LedgerClient, LedgerOutcome};
 use crate::state::read_state;
 
 /// Records a run reads at most to find the due ones.
@@ -84,11 +87,33 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         self.schedule_run();
         self.save_stale_deposits();
         let due = self.due_records();
-        join_all(
+        let settles = join_all(
             due.into_iter()
                 .map(|(due, token)| self.settle_due(due, token)),
-        )
-        .await;
+        );
+        let pings = join_all(
+            heap::down_ledgers()
+                .into_iter()
+                .map(|(token, ledger)| self.ping(token, ledger)),
+        );
+        join(settles, pings).await;
+    }
+
+    /// Asks `ledger`, the down ledger of `token`, for its fee, one read at a time. Any reply,
+    /// even one that does not decode, shows the ledger runs again and reopens the token's
+    /// switch; a CanisterError or a CanisterReject, a refused call or a wait that ran out
+    /// leaves it closed until the next run asks again.
+    async fn ping(&self, token: TokenId, ledger: Principal) {
+        let Some(_ping) = heap::ping(token) else {
+            return;
+        };
+        let outcome = self.ledger.icrc1_fee(ledger, self.timeout()).await;
+        if matches!(
+            outcome,
+            LedgerOutcome::Ok(_) | LedgerOutcome::DecodeFailed { .. }
+        ) {
+            heap::reopen_switch(token);
+        }
     }
 
     /// Saves waiting deposits whose callbacks never saved an answer (a trap after the call,
@@ -129,6 +154,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// Up to `settle_batch` due records, read from the record after the last run's last one.
+    /// A record of a token whose ledger is down waits until its switch reopens.
     fn due_records(&self) -> Vec<(Due, TokenInfo)> {
         let now = self.env.now();
         let stale_after = self.stale_after();
@@ -144,10 +170,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .entry(record.token)
                 .or_insert_with(|| read_state(|state| state.store.token(record.token)))
                 .clone();
-            let found = token.and_then(|token| {
-                let step = timer_step(&record, token.ledger_kind, now, stale_after);
-                Some((due_now(record, step)?, token))
-            });
+            let found = token
+                .filter(|_| !heap::is_down(record.token))
+                .and_then(|token| {
+                    let step = timer_step(&record, token.ledger_kind, now, stale_after);
+                    Some((due_now(record, step)?, token))
+                });
             if let Some(found) = found {
                 due.extend([found]);
                 if due.len() >= batch {
@@ -214,6 +242,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                     .ledger
                     .icrc2_transfer_from(token.ledger, arg, hold.timeout())
                     .await;
+                self.note_outcome(record.token, token.ledger, &outcome);
                 let reply = answer(outcome).reply();
                 match self.settle(&record, &reply, hold).await {
                     Closing::Executed { refund, .. } => refund,
@@ -261,9 +290,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 }
 
 /// Every count custody derives from stable memory: the open transfers of each token (every
-/// journal record, Stuck ones included, and every waiting deposit call that decodes), the
-/// open deposits of each payer (the same, less Stuck records: `Counted::record`), and the
-/// waiting entries whose bytes do not decode. Those stay
+/// journal record that is not Stuck, and every waiting deposit call that decodes), the open
+/// deposits of each payer (the deposits among them), the Stuck records of each user
+/// (`RecordCount::of`), and the waiting entries whose bytes do not decode. Those stay
 /// in place: such an entry may be a deposit the ledger executed, which an upgrade with code
 /// that reads it can still settle. It names no token and no payer, so it counts nowhere else.
 pub(super) fn counts() -> Counts {
@@ -274,7 +303,7 @@ pub(super) fn counts() -> Counts {
         ..Counts::default()
     };
     for (_, record) in &records {
-        counts.add(Counted::record(record));
+        counts.add_record(RecordCount::of(record));
     }
     for (_, entry) in &waiting {
         counts.add(Counted::call(&entry.call));
@@ -291,10 +320,12 @@ fn due_now(record: TransferRecord, step: TimerStep) -> Option<Due> {
     }
 }
 
-/// Whether the timer has work: a waiting deposit call that decodes, or a journal record that
-/// is not Stuck.
+/// Whether the timer has work: a ledger that is down, a waiting deposit call that decodes, or
+/// a journal record that is not Stuck.
 fn anything_open() -> bool {
-    with_waiting(|waiting| waiting.has_entries()) || any_record_to_settle()
+    !heap::down_ledgers().is_empty()
+        || with_waiting(|waiting| waiting.has_entries())
+        || any_record_to_settle()
 }
 
 /// Whether any journal record is not Stuck, read a page at a time.

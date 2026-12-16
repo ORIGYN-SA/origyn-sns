@@ -290,6 +290,35 @@ fn fix_review_a_call_with_a_deposit_is_an_entry_for_all_its_tokens() {
         .is_ok());
 }
 
+/// A down ledger refuses every call that opens a transfer of its token, the executors of SNS
+/// governance included, before any room or cap is counted. Calls that open no transfer of it
+/// go on.
+#[test]
+fn fix_review_a_down_ledger_refuses_its_token_first() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    heap::close_switch(token, ledger(1));
+    let down = CommonError::LedgerDown { token: ledger(1) };
+    assert_eq!(
+        custody
+            .admit(user(1), &[withdrawal_of(other, 2), deposit_of(token, 1)])
+            .unwrap_err(),
+        down
+    );
+    assert_eq!(
+        custody
+            .admit_sns(GOVERNANCE, &[(token, ledger(1))])
+            .unwrap_err(),
+        down
+    );
+    assert_eq!(in_flight(&user(1)), (0, 0));
+    assert!(custody.admit(user(1), &[withdrawal_of(other, 2)]).is_ok());
+    assert!(custody.admit(user(1), &[]).is_ok());
+    heap::reopen_switch(token);
+    assert!(custody.admit(user(1), &[deposit_of(token, 1)]).is_ok());
+}
+
 /// A payer may have `max_in_flight_per_caller` open deposits of each token, 2 here, counting
 /// those the call opens and those reserved while an allowance is read. Other tokens, other
 /// payers and exits are not held back.
@@ -348,16 +377,17 @@ fn commits_follow_the_open_records_and_start_the_timer() {
         (
             heap::open_count(token),
             heap::open_deposits(alice().owner, token),
+            heap::stuck(alice().owner, token),
         )
     };
-    assert_eq!(counts(), (1, 1));
+    assert_eq!(counts(), (1, 1, 0));
     assert_eq!(env.timer_times().len(), 1);
     // A commit that writes no record changes no count and schedules nothing more.
     custody.commit(kind(), Changes::default()).unwrap();
     custody.ensure_timer();
     assert_eq!(env.timer_times().len(), 1);
-    // A deposit that goes Stuck leaves its payer's count and keeps its token's, and a commit
-    // that changes a record schedules nothing.
+    // A deposit that goes Stuck leaves its token's room and its payer's open deposits for its
+    // payer's Stuck records, and a commit that changes a record schedules nothing.
     let rewrite = |record: TransferRecord| {
         read_state(|state| {
             let mut overlay = Overlay::new(&state.store);
@@ -369,11 +399,11 @@ fn commits_follow_the_open_records_and_start_the_timer() {
     custody
         .commit(kind(), rewrite(open.after_stuck(None, START)))
         .unwrap();
-    assert_eq!(counts(), (1, 0));
+    assert_eq!(counts(), (0, 0, 1));
     custody
         .commit(kind(), rewrite(open.after_stuck(None, START + 1)))
         .unwrap();
-    assert_eq!(counts(), (1, 0));
+    assert_eq!(counts(), (0, 0, 1));
     assert_eq!(env.timer_times().len(), 1);
     let delete = read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
@@ -381,7 +411,7 @@ fn commits_follow_the_open_records_and_start_the_timer() {
         overlay.into_changes()
     });
     custody.commit(kind(), delete).unwrap();
-    assert_eq!(heap::open_count(token), 0);
+    assert_eq!(counts(), (0, 0, 0));
 }
 
 #[test]

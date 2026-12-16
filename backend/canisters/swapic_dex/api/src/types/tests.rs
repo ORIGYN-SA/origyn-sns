@@ -24,6 +24,8 @@ fn every_common_error() -> Vec<CommonError> {
         CommonError::RecipientNotAllowed { recipient },
         CommonError::TooManyInFlight,
         CommonError::TokenBusy { token },
+        CommonError::LedgerDown { token },
+        CommonError::TooManyStuckTransfers { token, max: 32 },
         CommonError::InternalError {
             message: "a token row is missing".to_string(),
         },

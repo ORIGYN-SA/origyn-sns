@@ -118,13 +118,20 @@ type CommonError = variant {
   // Everything involving this token is stopped.
   TokenPaused : record { token : principal };
   AmountZero;
+  // The token's ledger failed a call: it may be stopped or broken. New transfers of the
+  // token wait until the ledger answers again, which the DEX checks once a minute. Trading
+  // on DEX balances goes on.
+  LedgerDown : record { token : principal };
   // Anonymous, the DEX itself, or the token's minting account.
   RecipientNotAllowed : record { recipient : Account };
   TokenNotApproved : record { token : principal };
   // The DEX found its own state inconsistent, which never happens: a bug. Nothing moved
   // that the reply does not name; the canister log has the details.
   InternalError : record { message : text };
-  // An amount does not fit 128 bits (swap amounts: 127 bits).
+  // The caller has `max` transfers of this token that only an SNS upgrade can settle. Its
+  // new transfers of the token wait until some of them are settled.
+  TooManyStuckTransfers : record { max : nat32; token : principal };
+  // An amount does not fit 128 bits (swap, deposit and liquidity amounts: 127 bits).
   AmountTooLarge;
   AnonymousCaller;
 };
@@ -197,10 +204,12 @@ type CreatePoolError = variant {
   TokenPaused : record { token : principal };
   AmountZero;
   InvalidSqrtPrice : record { sqrt_price_x96 : nat };
+  LedgerDown : record { token : principal };
   RecipientNotAllowed : record { recipient : Account };
   FeeTierNotFound : record { fee : nat32 };
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
+  TooManyStuckTransfers : record { max : nat32; token : principal };
   AmountTooLarge;
   AnonymousCaller;
   PoolAlreadyInitialized : record { pool_id : nat32 };
@@ -652,6 +661,7 @@ type LiquidityFailure = variant {
   AmountZero;
   TickMisaligned : record { tick : int32; tick_spacing : int32 };
   TicksMisordered : record { tick_lower : int32; tick_upper : int32 };
+  LedgerDown : record { token : principal };
   RecipientNotAllowed : record { recipient : Account };
   TickLowerOutOfBounds : record { tick_lower : int32 };
   NotOwner : record { owner : Account; position_id : nat64 };
@@ -660,6 +670,7 @@ type LiquidityFailure = variant {
   TokenNotApproved : record { token : principal };
   TickUpperOutOfBounds : record { tick_upper : int32 };
   InternalError : record { message : text };
+  TooManyStuckTransfers : record { max : nat32; token : principal };
   AmountTooLarge;
   AnonymousCaller;
 };
@@ -956,6 +967,7 @@ type SwapFailure = variant {
   RepeatedToken : record { token : principal };
   AmountZero;
   ZeroOutput : record { pool : PoolKey };
+  LedgerDown : record { token : principal };
   RecipientNotAllowed : record { recipient : Account };
   // The recipient would get less than `amount_out_minimum`.
   TooLittleReceived : record { amount_out : nat; amount_out_minimum : nat };
@@ -965,6 +977,7 @@ type SwapFailure = variant {
   FeeTierNotFound : record { fee : nat32 };
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
+  TooManyStuckTransfers : record { max : nat32; token : principal };
   AmountTooLarge;
   AnonymousCaller;
 };

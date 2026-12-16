@@ -8,7 +8,8 @@ use swapic_dex_core::journal::{deposit_memo, memo, DepositCall, ErrorText, Trans
 use swapic_dex_core::types::{PauseState, TransferId};
 
 use super::*;
-use crate::custody::fail_commits;
+use crate::custody::{fail_commits, MAX_STUCK_PER_USER};
+use swapic_dex_api_canister::deposit::DepositError;
 use crate::custody::testkit::*;
 use crate::flows::testkit::error_lines;
 use crate::guards::in_flight;
@@ -695,4 +696,46 @@ fn a_withdrawal_record_needs_an_amount_whose_total_fits() {
             }))
         );
     });
+}
+
+/// A user has at most `MAX_STUCK_PER_USER`, 32, Stuck records of a token. Stuck records hold
+/// no place in the token's room, so this cap is what bounds them: at 32, alice's new
+/// transfers of the token are refused at once with nothing written, while bob's still start,
+/// and so do alice's transfers of another token. An upgrade counts them again.
+#[test]
+fn fix_review_a_user_has_at_most_32_stuck_records_of_a_token() {
+    let (custody, env, icrc) = setup();
+    let token = approve_other(&env, 1);
+    let other = approve(&env, 2);
+    fund(&env, alice(), token, 1_000);
+    fund(&env, alice(), other, 1_000);
+    fund(&env, bob(), token, 1_000);
+    assert_eq!(MAX_STUCK_PER_USER, 32);
+    for count in 1..=32 {
+        icrc.reply_transfer(lost());
+        let reply = run(custody.withdraw(withdraw_args(ledger(1), 1))).unwrap();
+        assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+        assert_eq!(heap::stuck(alice().owner, token), count);
+    }
+    assert_eq!(heap::used_room(token), 0);
+    let capped = CommonError::TooManyStuckTransfers {
+        token: ledger(1),
+        max: 32,
+    };
+    let before = (dump(), log_len());
+    let withdraw = |byte| run(custody.withdraw(withdraw_args(ledger(byte), 1)));
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped.clone())));
+    let deposit = run(custody.deposit(deposit_args(ledger(1), 300)));
+    assert_eq!(deposit, Err(DepositError::Rejected(capped.clone())));
+    assert_eq!((dump(), log_len()), before, "a refused call commits nothing");
+    assert_eq!(icrc.calls().len(), 32);
+    heap::reset();
+    custody.restore(Vec::new());
+    assert_eq!(heap::stuck(alice().owner, token), 32, "an upgrade counts them again");
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(capped)));
+    icrc.reply_transfer(executed_at(1));
+    assert!(withdraw(2).is_ok(), "another token is not held back");
+    env.set_caller(bob().owner);
+    icrc.reply_transfer(executed_at(2));
+    assert!(withdraw(1).is_ok(), "other users are not held back");
 }

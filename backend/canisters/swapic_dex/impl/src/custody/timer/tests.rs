@@ -5,7 +5,8 @@ use candid::Nat;
 use icrc_ledger_types::icrc1::transfer::{TransferArg, TransferError};
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
 use swapic_dex_api_canister::deposit::{DepositError, Response as DepositResponse};
-use swapic_dex_api_canister::withdraw::Response as WithdrawResponse;
+use swapic_dex_api_canister::withdraw::{Response as WithdrawResponse, WithdrawError};
+use swapic_dex_api_canister::CommonError;
 use swapic_dex_api_canister::WithdrawalStatus;
 use swapic_dex_core::events::{Delivery, EventKind, RefundReason};
 use swapic_dex_core::journal::{Purpose, TransferState};
@@ -97,11 +98,8 @@ fn hardening_44_no_timer_runs_while_nothing_is_open() {
         assert_eq!(after(&env, MINUTE), 1);
         assert!(env.timer_times().is_empty());
         assert_eq!(after(&env, MINUTE * 10), 0);
-        assert_eq!(
-            heap::open_count(token),
-            1,
-            "the Stuck record still counts as open"
-        );
+        assert_eq!(heap::open_count(token), 0, "a Stuck record holds no room");
+        assert_eq!(heap::stuck(alice().owner, token), 1, "it counts against alice");
         // A new transfer starts the timer again.
         lost_withdrawal(&custody, &icrc, 100);
         assert_eq!(env.timer_times().len(), 1);
@@ -909,4 +907,100 @@ fn hardening_51_restore_counts_open_transfers_and_starts_the_timer_again() {
     upgraded.restore(Vec::new());
     assert!(upgraded_env.timer_times().is_empty());
     assert!(heap::open_counts().is_empty());
+}
+
+/// Dustin's stopped ledger: on a ledger of another kind alice sends 1,000 withdrawals of 1, and
+/// the first is answered with a CanisterError. That answer is unknown, so its record goes
+/// Stuck at once, and it closes the token's switch: the other 999 are refused at once with
+/// nothing admitted or written, and so is alice's deposit, before any allowance read. The
+/// Stuck record holds no place in the token's room. Each run of the settle timer asks the
+/// ledger for its fee: a CanisterError keeps the switch closed, an answer reopens it, and
+/// alice's deposit and withdrawal work again. Another token is never held back.
+#[test]
+fn fix_review_a_stopped_ledger_closes_its_token_until_a_fee_read_answers() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Other);
+    let other = approve(&env, 2);
+    fund(&env, alice(), token, 100_000);
+    fund(&env, alice(), other, 1_000);
+    let withdraw = |byte| run(custody.withdraw(withdraw_args(ledger(byte), 1)));
+    let deposit = || run(custody.deposit(deposit_args(ledger(1), 300)));
+    icrc.reply_transfer(callee_failed());
+    let first = withdraw(1).unwrap();
+    assert_eq!(first.withdrawal.status, WithdrawalStatus::Pending);
+    assert!(matches!(only_record().state, TransferState::Stuck { .. }));
+    let before = (dump(), log_len());
+    let down = CommonError::LedgerDown { token: ledger(1) };
+    for _ in 1..1_000 {
+        assert_eq!(withdraw(1), Err(WithdrawError::Rejected(down.clone())));
+    }
+    assert_eq!(deposit(), Err(DepositError::Rejected(down.clone())));
+    assert_eq!((dump(), log_len()), before, "a refused call commits nothing");
+    assert!(waiting().is_empty());
+    assert_eq!(icrc.calls().len(), 1, "only the first reached the ledger");
+    assert_eq!(heap::used_room(token), 0, "the Stuck record holds no room");
+    assert_eq!(heap::stuck(alice().owner, token), 1);
+    assert_eq!(crate::guards::in_flight(&alice().owner), (0, 0));
+    icrc.reply_transfer(executed_at(5));
+    assert!(withdraw(2).is_ok(), "another token is not held back");
+    let fee_reads = || {
+        icrc.calls()
+            .iter()
+            .filter(|call| matches!(call, LedgerCall::Fee { .. }))
+            .count()
+    };
+    icrc.reply_fee(callee_failed());
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(fee_reads(), 1);
+    assert_eq!(deposit(), Err(DepositError::Rejected(down)));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(fee_reads(), 2);
+    icrc.reply_allowance(allowed());
+    icrc.reply_transfer_from(executed_at(6));
+    assert!(deposit().is_ok());
+    icrc.reply_transfer(executed_at(7));
+    assert!(withdraw(1).is_ok());
+    // With no ledger down and only a Stuck record left, the next run stops the timer.
+    assert_eq!(after(&env, MINUTE), 1);
+    assert!(env.timer_times().is_empty());
+    assert_eq!(fee_reads(), 2);
+}
+
+/// On a DFINITY ledger a CanisterError leaves the withdrawal Unknown, holding its place, and
+/// closes the token's switch. While it is closed the settle timer sends the record nothing
+/// and asks the ledger for its fee instead, one read at a time. Once a read answers, the next
+/// run sends the identical call.
+#[test]
+fn fix_review_resends_wait_until_the_ledger_answers_again() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    icrc.reply_transfer(callee_failed());
+    let reply = run(custody.withdraw(withdraw_args(ledger(1), 100))).unwrap();
+    assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    assert_eq!(only_record().state, TransferState::Unknown { since: START });
+    assert!(heap::is_down(token));
+    assert_eq!(heap::used_room(token), 1, "an Unknown record holds its place");
+    for _ in 0..3 {
+        icrc.reply_fee(callee_failed());
+        assert_eq!(after(&env, MINUTE), 1);
+    }
+    let read = icrc.hold_fee();
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(after(&env, MINUTE), 1);
+    let fee_reads = icrc
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, LedgerCall::Fee { .. }))
+        .count();
+    assert_eq!(fee_reads, 4, "a held read is never asked twice");
+    assert_eq!(transfer_calls(&icrc).len(), 1, "no resend while it is down");
+    read.send(LedgerOutcome::Ok(Nat::from(10u8))).unwrap();
+    env.run_due_timers();
+    assert!(!heap::is_down(token));
+    icrc.reply_transfer(executed_at(9));
+    assert_eq!(after(&env, MINUTE), 1);
+    let calls = transfer_calls(&icrc);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1], "the identical call");
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 10_000 - 110);
 }

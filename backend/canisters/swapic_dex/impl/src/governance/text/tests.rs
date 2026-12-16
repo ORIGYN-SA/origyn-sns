@@ -164,8 +164,9 @@ fn snapshot_approve_token_for_a_custom_ledger_without_minter_or_code() {
          controllers: []. Module hash: none. The proposal pins these controllers and this \
          module hash: if the ledger has others when the proposal executes, the approval fails. \
          Kind: custom ledger. If a reply from this ledger is lost, that transfer stays open \
-         until an SNS upgrade settles it. After approval anyone can create pools pairing \
-         \"ckUSDC\" with any other approved token."
+         until an SNS upgrade settles it. Warning: a stopped ledger is enough to leave \
+         transfers open this way, and anyone can pile them up, 32 per principal. After \
+         approval anyone can create pools pairing \"ckUSDC\" with any other approved token."
     );
 }
 

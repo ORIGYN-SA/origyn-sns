@@ -25,7 +25,7 @@ pub enum CommonError {
         token: Principal,
     },
     AmountZero,
-    /// An amount does not fit 128 bits (swap amounts: 127 bits).
+    /// An amount does not fit 128 bits (swap, deposit and liquidity amounts: 127 bits).
     AmountTooLarge,
     /// A subaccount that does not have 32 bytes.
     InvalidSubaccount,
@@ -37,6 +37,18 @@ pub enum CommonError {
     /// The token has too many open transfers; try again later.
     TokenBusy {
         token: Principal,
+    },
+    /// The token's ledger failed a call: it may be stopped or broken. New transfers of the
+    /// token wait until the ledger answers again, which the DEX checks once a minute. Trading
+    /// on DEX balances goes on.
+    LedgerDown {
+        token: Principal,
+    },
+    /// The caller has `max` transfers of this token that only an SNS upgrade can settle. Its
+    /// new transfers of the token wait until some of them are settled.
+    TooManyStuckTransfers {
+        token: Principal,
+        max: u32,
     },
     /// The DEX found its own state inconsistent, which never happens: a bug. Nothing moved
     /// that the reply does not name; the canister log has the details.
@@ -75,6 +87,13 @@ macro_rules! with_common_errors {
             TokenBusy {
                 token: candid::Principal,
             },
+            LedgerDown {
+                token: candid::Principal,
+            },
+            TooManyStuckTransfers {
+                token: candid::Principal,
+                max: u32,
+            },
             InternalError {
                 message: String,
             },
@@ -100,6 +119,10 @@ macro_rules! with_common_errors {
                     }
                     Common::TooManyInFlight => Self::TooManyInFlight,
                     Common::TokenBusy { token } => Self::TokenBusy { token },
+                    Common::LedgerDown { token } => Self::LedgerDown { token },
+                    Common::TooManyStuckTransfers { token, max } => {
+                        Self::TooManyStuckTransfers { token, max }
+                    }
                     Common::InternalError { message } => Self::InternalError { message },
                 }
             }

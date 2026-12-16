@@ -404,6 +404,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 .ledger
                 .icrc2_transfer_from(token.ledger, arg, timeout)
                 .await;
+            self.note_outcome(call.token, token.ledger, &outcome);
             let answered = answer(outcome);
             let reply = answered.reply();
             let now = self.env.now();
@@ -488,6 +489,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
             .ledger
             .icrc2_allowance(token.ledger, args, timeout)
             .await;
+        self.note_outcome(request.token, token.ledger, &outcome);
         let message = match outcome {
             LedgerOutcome::Ok(Allowance {
                 allowance,
