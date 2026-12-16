@@ -4,7 +4,15 @@ use types::{HttpRequest, HttpResponse};
 use crate::http::{self, Runtime};
 use crate::state::read_state;
 
-#[query(hidden = true, guard = "crate::limits::quota::<HttpRequest>")]
+/// The HTTP routes. Any canister may call this query, and the DEX pays for that call. Candid
+/// parses an argument's type table before it charges any quota, so the guard keeps the
+/// request it decoded under its limits and the query takes it (`limits::kept`): the argument
+/// is decoded once.
+#[query(
+    hidden = true,
+    guard = "crate::limits::quota_kept::<HttpRequest>",
+    decode_with = "crate::limits::kept"
+)]
 fn http_request(request: HttpRequest) -> HttpResponse {
     let runtime = Runtime {
         now: ic_cdk::api::time(),

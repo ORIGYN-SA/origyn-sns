@@ -26,9 +26,11 @@
 //! A method that takes no argument has only its length checked: the cdk never reads its
 //! argument.
 //!
-//! `swap`, `quote` and `quote_many` name `quota_kept` instead, and `kept` as their decoder:
-//! the guard keeps the argument it decoded and the method takes it, so the argument is
-//! decoded once.
+//! `swap`, `quote`, `quote_many` and `http_request` name `quota_kept` instead, and `kept` as
+//! their decoder: the guard keeps the argument it decoded and the method takes it, so the
+//! argument is decoded once. Candid parses the type table and builds its types before it
+//! charges the decoding quota, so no quota bounds that work: for `http_request`, which any
+//! canister may call, the byte cap and the one decode do.
 
 pub mod door;
 mod header;
