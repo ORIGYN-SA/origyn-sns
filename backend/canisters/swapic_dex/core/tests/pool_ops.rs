@@ -28,11 +28,11 @@ use swapic_dex_core::ops::{
     SettledDeposit, SwapArgs, SwapFailure, Unexpected,
 };
 use swapic_dex_core::pool::{self, HopOutcome, StepBudget, SwapAmount};
-use swapic_dex_core::replay::{self, RerunFailure};
+use swapic_dex_core::replay::{self, ReplayError, RerunFailure};
 use swapic_dex_core::route::RouteRequest;
 use swapic_dex_core::store::{Changes, Overlay, OverlayError, Store};
 use swapic_dex_core::types::{
-    Account, Fee, FeeTier, IdKind, PauseSwitch, PoolId, PositionId, TickSpacing, TokenId,
+    Account, EventId, Fee, FeeTier, IdKind, PauseSwitch, PoolId, PositionId, TickSpacing, TokenId,
     TransferId,
 };
 
@@ -1789,7 +1789,8 @@ fn rerun_executes_every_engine_event_and_applies_settled_withdrawals() {
     dex.check();
 }
 
-/// A record whose intent no longer runs is reported as refused, at that event only.
+/// A swap whose intent no longer runs stops the re-run and the rebuild at that event, naming
+/// why: its event stores no crossed tick rows, and only its run writes them.
 #[test]
 fn rerun_reports_a_refused_intent() {
     let (mut dex, trader) = router();
@@ -1801,14 +1802,18 @@ fn rerun_reports_a_refused_intent() {
         panic!("a swap");
     };
     swapped.amount_limit = u128::MAX;
-    let report = replay::rerun(&events).unwrap();
-    let [divergence] = &report.divergences[..] else {
-        panic!("one divergence");
-    };
-    assert_eq!(divergence.event.0, u64::try_from(last).unwrap());
-    assert!(matches!(
-        divergence.refused,
-        Some(RerunFailure::Swap(SwapFailure::TooLittleReceived { .. }))
-    ));
-    assert_eq!(divergence.payload, None);
+    let event = EventId(u64::try_from(last).unwrap());
+    for refused in [
+        replay::rerun(&events).map(drop),
+        replay::rebuild(events.clone()).map(drop),
+    ] {
+        let Err(ReplayError::SwapRefused { event: at, failure }) = refused else {
+            panic!("the swap is refused: {refused:?}");
+        };
+        assert_eq!(at, event);
+        assert!(matches!(
+            *failure,
+            RerunFailure::Swap(SwapFailure::TooLittleReceived { .. })
+        ));
+    }
 }

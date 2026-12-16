@@ -151,6 +151,11 @@ impl fmt::Display for CommandError {
                 "the events do not rebuild a state: the changes of event {} do not apply: {error:?}",
                 event.0
             ),
+            Self::Replay(ReplayError::SwapRefused { event, failure }) => write!(
+                f,
+                "the events do not rebuild a state: the swap of event {} does not run again, so its crossed tick rows are unknown: {failure:?}",
+                event.0
+            ),
             Self::Holdings(violation) => {
                 write!(f, "the books do not add up within 128 bits: {violation:?}")
             }

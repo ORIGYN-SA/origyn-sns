@@ -161,14 +161,17 @@ impl Dex {
             parent_hash: self.tip,
         };
         let bytes = events::encode(&event).unwrap();
-        assert_eq!(
-            events::decode(&bytes).unwrap(),
-            event,
-            "an event must survive encoding"
-        );
+        let stored = events::decode(&bytes).unwrap();
+        let recorded = Event {
+            changes: events::recorded_changes(&event.kind, &event.changes).into_owned(),
+            ..event.clone()
+        };
+        assert_eq!(stored, recorded, "an event must store its recorded form");
+        // The state gets every row, as the canister's commit writes them; the log keeps the
+        // stored form, a swap's crossed tick rows left out.
         apply(&mut self.live, &event.changes).unwrap();
         self.tip = events::hash(&bytes);
-        self.events.push(event);
+        self.events.push(stored);
     }
 
     pub fn token(&self, index: u8) -> TokenId {

@@ -1,7 +1,10 @@
 //! Events: the envelope, every kind, the CBOR encoding and the hash chain.
 //!
-//! Every state change is one event that holds what happened (`kind`) and the exact rows it
-//! wrote (`changes`). Applying the changes of every event in order rebuilds the state.
+//! Every state change is one event that holds what happened (`kind`) and the rows it wrote
+//! (`changes`). Every event stores all its rows but a swap, which leaves out the tick rows of
+//! the ticks it crosses (`recorded_changes`): a swap crosses up to `max_swap_steps` ticks,
+//! so those rows would let anyone fill the log cheaply. The replay runs each swap again to
+//! write them, so applying every event in order still rebuilds the state.
 //!
 //! Encoding: CBOR through minicbor, with numbered fields. Structs are arrays in field
 //! order; enums are a two-element array of the variant number and its fields. Wide numbers,
@@ -10,6 +13,8 @@
 //! stored bytes (zeros for the first event), so the log is a hash chain.
 
 mod kind;
+
+use std::borrow::Cow;
 
 use candid::Principal;
 use minicbor::decode::{self, Decoder};
@@ -40,7 +45,8 @@ pub struct Event {
     pub caller: Principal,
     #[n(2)]
     pub kind: EventKind,
-    /// Every row the event wrote, with its value after.
+    /// Every row the event wrote, with its value after. Once stored, the rows
+    /// `recorded_changes` keeps: a swap's crossed tick rows are left out.
     #[n(3)]
     pub changes: Changes,
     #[cbor(n(4), with = "minicbor::bytes")]
@@ -71,9 +77,60 @@ pub enum DecodeError {
     TrailingBytes { at: usize },
 }
 
-/// The bytes to store for `event`.
+/// The bytes to store for `event`, with the changes `recorded_changes` keeps. So a swap's
+/// stored bytes, and the hash the next event names, hold no crossed tick rows, while the
+/// commit still writes every row of `event.changes` to the state.
 pub fn encode(event: &Event) -> Result<Vec<u8>, EncodeError> {
-    minicbor::to_vec(event).map_err(|_| EncodeError)
+    match recorded_changes(&event.kind, &event.changes) {
+        Cow::Borrowed(_) => minicbor::to_vec(event),
+        Cow::Owned(changes) => minicbor::to_vec(Event {
+            time: event.time,
+            caller: event.caller,
+            kind: event.kind.clone(),
+            changes,
+            parent_hash: event.parent_hash,
+        }),
+    }
+    .map_err(|_| EncodeError)
+}
+
+/// The changes an event of `kind` stores, out of the `changes` its commit writes: all of
+/// them, but for a swap, which stores no tick rows. A swap writes a tick row only for each
+/// tick it crosses, and the replay derives those rows again by running the swap. Borrowed
+/// when nothing is left out.
+pub fn recorded_changes<'a>(kind: &EventKind, changes: &'a Changes) -> Cow<'a, Changes> {
+    if matches!(kind, EventKind::Swapped(_)) && !changes.ticks.is_empty() {
+        Cow::Owned(without_ticks(changes))
+    } else {
+        Cow::Borrowed(changes)
+    }
+}
+
+/// `changes` with no tick rows. Every other field is named, so a new kind of row does not
+/// compile until it is placed here.
+fn without_ticks(changes: &Changes) -> Changes {
+    let Changes {
+        config,
+        counters,
+        tokens,
+        pools,
+        ticks: _,
+        positions,
+        balances,
+        protocol_fees,
+        transfers,
+    } = changes;
+    Changes {
+        config: config.clone(),
+        counters: *counters,
+        tokens: tokens.clone(),
+        pools: pools.clone(),
+        ticks: Vec::new(),
+        positions: positions.clone(),
+        balances: balances.clone(),
+        protocol_fees: protocol_fees.clone(),
+        transfers: transfers.clone(),
+    }
 }
 
 /// The event stored as `bytes`. Never panics, whatever the bytes.

@@ -14,13 +14,18 @@
 //! Both also hold every event to the authority of its recorded caller under the config just
 //! before it, so an event that the canister's own checks would have refused to that caller
 //! is a divergence even when its rows add up.
+//!
+//! A swap's event stores no crossed tick rows. Its re-run is compared with the stored rows
+//! in that same form, and the state goes on with the stored rows plus the tick rows the
+//! re-run wrote. A swap whose re-run is refused stops the re-run, as nothing else can write
+//! those rows.
 
 use candid::Principal;
 
-use super::{diff, ReplayError, StateDiff};
+use super::{apply_completed, diff, ReplayError, StateDiff, TickRows};
 use crate::events::{
-    Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded, LiquidityRemoved,
-    PauseBy, RefundReason, Swapped, TokenFeeBy,
+    self, Delivery, DepositReceipt, Event, EventKind, FeesCollected, LiquidityAdded,
+    LiquidityRemoved, PauseBy, RefundReason, Swapped, TokenFeeBy,
 };
 use crate::governance::{self, ActionError, Approval, Change, LedgerFacts, REQUIRED_STANDARDS};
 use crate::journal::{
@@ -117,7 +122,8 @@ pub(crate) struct Rerun {
 /// rebuilt just before it: `PoolCreated`, `Swapped`, `LiquidityAdded`, `LiquidityRemoved`,
 /// `FeesCollected`, `Deposited`, `TransferSettled` of a deposit, and `DepositRefunded`. Every
 /// other event's recorded changes are applied as recorded. Errors only when the recorded
-/// changes themselves do not apply.
+/// changes themselves do not apply, or when a swap's re-run is refused (`SwapRefused`): its
+/// crossed tick rows are then unknown.
 pub fn rerun(events: &[Event]) -> Result<RerunReport, ReplayError> {
     rerun_with(events, None, &mut |_, _| {})
 }
@@ -151,6 +157,8 @@ pub(crate) fn rerun_with(
                 state: StateDiff::default(),
             });
         }
+        // The tick rows a swap's re-run wrote, which its event leaves out.
+        let mut derived = None;
         if let Some((arm, result)) = execute(&store, event, id, dex) {
             match arm {
                 Arm::Engine => report.rerun = report.rerun.saturating_add(1),
@@ -159,7 +167,15 @@ pub(crate) fn rerun_with(
             let divergence = match result {
                 Ok(mut rerun) => {
                     hook(id, &mut rerun);
-                    compare(&store, event, id, rerun)?
+                    let divergence = compare(&store, event, id, &rerun)?;
+                    derived = swapped(event).then_some(rerun.changes.ticks);
+                    divergence
+                }
+                Err(failure) if swapped(event) => {
+                    return Err(ReplayError::SwapRefused {
+                        event: id,
+                        failure: Box::new(failure),
+                    })
                 }
                 Err(failure) => Some(Divergence {
                     event: id,
@@ -171,11 +187,34 @@ pub(crate) fn rerun_with(
             report.divergences.extend(divergence);
         }
         before.pass(&store, event);
-        apply(&mut store, &event.changes)
-            .map_err(|error| ReplayError::Apply { event: id, error })?;
+        apply_completed(&mut store, event, id, derived)?;
         report.events = report.events.saturating_add(1);
     }
     Ok(report)
+}
+
+/// Whether `event` is a swap, whose event leaves out the crossed tick rows.
+fn swapped(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Swapped(_))
+}
+
+/// The tick rows a swap's event leaves out: the rows the swap writes when it runs again on
+/// `store`, the state just before event `id`, or why it does not run. `None` for every other
+/// kind, which stores all its rows.
+pub(super) fn swap_ticks(
+    store: &MemStore,
+    event: &Event,
+    id: EventId,
+) -> Option<Result<TickRows, RerunFailure>> {
+    let EventKind::Swapped(swapped) = &event.kind else {
+        return None;
+    };
+    let mut ov = Overlay::new(store);
+    let commit = Commit {
+        now: event.time,
+        event: id,
+    };
+    Some(swap(&mut ov, swapped, commit).map(|_| ov.into_changes().ticks))
 }
 
 /// Who sent an event and when: every event one message writes has both.
@@ -307,22 +346,25 @@ fn only_pauses(before: &PauseState, after: &PauseState) -> bool {
     .all(|(was, now)| !was || *now)
 }
 
-/// The divergence between a re-run and its record, if any.
+/// The divergence between a re-run and its record, if any. The re-run's changes are
+/// compared in the form the event stores them (`events::recorded_changes`): a swap's
+/// crossed tick rows are left out of both sides, so a swap whose event stores any differs.
 fn compare(
     store: &MemStore,
     event: &Event,
     id: EventId,
-    rerun: Rerun,
+    rerun: &Rerun,
 ) -> Result<Option<Divergence>, ReplayError> {
-    let payload = (rerun.kind != event.kind).then(|| (event.kind.clone(), rerun.kind));
-    if payload.is_none() && rerun.changes == event.changes {
+    let payload = (rerun.kind != event.kind).then(|| (event.kind.clone(), rerun.kind.clone()));
+    let stored = events::recorded_changes(&event.kind, &rerun.changes);
+    if payload.is_none() && *stored == event.changes {
         return Ok(None);
     }
     let mut recorded = store.clone();
     apply(&mut recorded, &event.changes)
         .map_err(|error| ReplayError::Apply { event: id, error })?;
     let mut again = store.clone();
-    let (refused, state) = match apply(&mut again, &rerun.changes) {
+    let (refused, state) = match apply(&mut again, &stored) {
         Ok(()) => (None, diff(&recorded, &again)),
         Err(error) => (Some(RerunFailure::Apply(error)), StateDiff::default()),
     };

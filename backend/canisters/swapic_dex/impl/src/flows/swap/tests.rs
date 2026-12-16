@@ -9,7 +9,7 @@ use swapic_dex_api_canister::quote::QuoteOk;
 use swapic_dex_api_canister::{
     Credit, Delivery as WireDelivery, QuoteArgs, Withdrawal, WithdrawalStatus,
 };
-use swapic_dex_core::events::RefundReason;
+use swapic_dex_core::events::{self, RefundReason};
 use swapic_dex_core::math::sqrt_price_math::{get_amount0_delta, get_amount1_delta};
 use swapic_dex_core::math::tick_math::get_sqrt_price_at_tick;
 use swapic_dex_core::types::{Account, IdCounters, LedgerKind, Limits, PoolState, TokenInfo};
@@ -1959,5 +1959,68 @@ fn a_refunded_wallet_swap_gives_its_output_room_back() {
         })
     ));
     assert_eq!((used_room(token1), used_room(token2)), (0, 0));
+    assert_books();
+}
+
+/// A swap's event stores no crossed tick rows, yet its commit writes them all: the stored
+/// state holds exactly the rows the core swap wrote, crossed ticks included; the log's event
+/// leaves only the tick rows out; the tip and the certified data are the hash of those stored
+/// bytes; and the state the log rebuilds is the stored state, row for row.
+#[test]
+fn fix_events_the_state_keeps_the_crossed_tick_rows_the_event_leaves_out() {
+    let market = market();
+    fund(&market.env, bob(), market.tokens[0], 10_000_000);
+    market.env.set_caller(bob().owner);
+    for lower in (60..360).step_by(60) {
+        let args = OpenPositionArgs {
+            pool: key(1, 2),
+            tick_lower: lower,
+            tick_upper: lower + 60,
+            amounts: amounts(1_000_000, 0),
+            from: dex_balance(),
+            deadline: None,
+        };
+        run(crate::flows::open_position(&market.custody, &args)).unwrap();
+    }
+    market.env.set_caller(alice().owner);
+    fund(&market.env, alice(), market.tokens[1], 100_000_000);
+    let args = exact_input(&[2, 1], 50_000_000, 0, dex_balance(), to_dex());
+    let ticks_before = store_rows().ticks;
+    let built = read_state(|state| {
+        let commit = next_commit(&market.custody);
+        build(&state.store, alice().owner, DEX, commit, &args, None)
+    })
+    .unwrap();
+    let crossed = built.changes.ticks.clone();
+    assert!(crossed.len() >= 5, "{crossed:?}");
+    let start = log_len();
+    swap_now(&market, &args).unwrap();
+
+    let bytes = read_state(|state| state.log.get(EventId(start))).unwrap();
+    let stored = events::decode(&bytes).unwrap();
+    assert_eq!(stored.changes.ticks, Vec::new());
+    let without_ticks = Changes {
+        ticks: Vec::new(),
+        ..built.changes.clone()
+    };
+    assert_eq!(stored.changes, without_ticks);
+    assert!(bytes.len() < 400, "{} bytes", bytes.len());
+    for (pool, tick, row) in &crossed {
+        assert_eq!(read_state(|state| state.store.tick(*pool, *tick)), *row);
+        let before = ticks_before
+            .iter()
+            .find(|(at, index, _)| (at, index) == (pool, tick))
+            .map(|(_, _, row)| *row);
+        assert_ne!(before, *row, "tick {tick} was crossed");
+    }
+    let tip = events::hash(&bytes);
+    assert_eq!(read_state(|state| state.store.tip()), tip);
+    assert_eq!(market.env.certified_data(), Some(tip));
+    let log: Vec<events::Event> = (0..log_len())
+        .map(|id| events::decode(&read_state(|state| state.log.get(EventId(id))).unwrap()).unwrap())
+        .collect();
+    let rebuilt = swapic_dex_core::replay::rebuild(log).unwrap();
+    let diff = read_state(|state| swapic_dex_core::replay::diff(&rebuilt, &state.store));
+    assert!(diff.is_empty(), "{diff:?}");
     assert_books();
 }

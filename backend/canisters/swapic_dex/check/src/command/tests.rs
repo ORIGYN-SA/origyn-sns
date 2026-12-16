@@ -1,5 +1,6 @@
+use swapic_dex_core::replay::RerunFailure;
 use swapic_dex_core::store::ApplyError;
-use swapic_dex_core::types::{EventId, TokenId};
+use swapic_dex_core::types::{EventId, PoolId, TokenId};
 
 use super::*;
 use crate::hash::Hash256;
@@ -110,6 +111,20 @@ fn every_error_reads_as_one_plain_sentence() {
                 ledger()
             ),
         ]
+    );
+}
+
+/// A swap whose run is refused stops the rebuild: a failed check, named in one sentence.
+#[test]
+fn fix_events_a_refused_swap_fails_the_check_in_one_sentence() {
+    let error = CommandError::from(ReplayError::SwapRefused {
+        event: EventId(7),
+        failure: Box::new(RerunFailure::MissingPool(PoolId(3))),
+    });
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(
+        error.to_string(),
+        "the events do not rebuild a state: the swap of event 7 does not run again, so its crossed tick rows are unknown: MissingPool(PoolId(3))"
     );
 }
 

@@ -8,6 +8,7 @@ mod findings;
 mod fix_admission;
 mod fix_build;
 mod fix_check;
+mod fix_events;
 mod fix_governance;
 mod fix_money;
 mod fix_review;

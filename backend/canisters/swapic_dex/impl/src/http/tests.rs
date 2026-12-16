@@ -1,5 +1,5 @@
 use swapic_dex_core::store::Overlay;
-use swapic_dex_core::types::PauseState;
+use swapic_dex_core::types::{EventId, PauseState};
 
 use super::*;
 use crate::testing::{add_pool, add_token, installed_state, ledger, TestEnv};
@@ -40,6 +40,12 @@ fn metrics_show_the_runtime_the_version_and_the_counts() {
         )
         .unwrap();
 
+    // The log's index (a 40 byte header and 8 bytes per event) and its data (a 32 byte
+    // header and the stored events).
+    let stored: usize = (0..5)
+        .map(|id| state.log.get(EventId(id)).unwrap().len())
+        .sum();
+    let event_log_bytes = 40 + 8 * 5 + 32 + u64::try_from(stored).unwrap();
     assert_eq!(
         metrics(&state, &runtime()),
         Metrics {
@@ -48,6 +54,7 @@ fn metrics_show_the_runtime_the_version_and_the_counts() {
             now: 5,
             cycles: 6,
             stable_memory_bytes: 7,
+            event_log_bytes,
             heap_memory_bytes: 8,
             event_count: 5,
             token_count: 2,
@@ -73,6 +80,8 @@ fn the_metrics_route_answers_with_json() {
     assert_eq!(response.status_code, 200);
     let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(body["event_count"], 1);
+    assert_eq!(body["stable_memory_bytes"], 7);
+    assert_eq!(body["event_log_bytes"], state.log.bytes());
     assert_eq!(body["guardians"], 3);
     assert_eq!(body["version"], "0.1.0");
 }

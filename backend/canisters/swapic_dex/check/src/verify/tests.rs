@@ -2134,3 +2134,112 @@ fn review_a_difference_on_every_attempt_stands_when_the_log_keeps_changing() {
     assert_eq!(error, CommandError::KeptChanging { attempts: ATTEMPTS });
     assert_eq!(error.exit_code(), 2);
 }
+
+/// The session, then three one-spacing positions of user 1 above the price and its swap of
+/// token 1 for token 0 across them. Returns the DEX and the ticks the swap crossed, whose
+/// rows its stored event leaves out.
+fn crossing_session() -> (FakeDex, Vec<i32>) {
+    let mut dex = FakeDex::session();
+    let owner = account(1, None);
+    for lower in [60, 120, 180] {
+        dex.commit(owner.owner, |ov, commit| {
+            let args = ops::OpenPositionArgs {
+                owner,
+                source: PaidFrom::DexBalance,
+                pool: PoolId(0),
+                tick_lower: lower,
+                tick_upper: lower + 60,
+                amounts: ops::LiquidityAmounts {
+                    amount0_desired: 50_000,
+                    amount1_desired: 0,
+                    amount0_min: 0,
+                    amount1_min: 0,
+                },
+                deadline: None,
+                deposits: [None, None],
+            };
+            EventKind::LiquidityAdded(Box::new(ops::open_position(ov, &args, commit).unwrap()))
+        });
+    }
+    let before = dex.live.scan_ticks();
+    dex.commit(owner.owner, |ov, commit| {
+        let request = RouteRequest::ExactInput {
+            token_in: ledger(2),
+            path: vec![PathKey {
+                intermediary_token: ledger(1),
+                fee: testkit::POOL_FEE,
+            }],
+        };
+        let route = route::validate(&request, &*ov).unwrap();
+        let args = SwapArgs {
+            from: owner,
+            source: PaidFrom::DexBalance,
+            to: Destination::DexBalance(owner),
+            amount: 200_000,
+            limit: 0,
+            deadline: None,
+            deposit: None,
+        };
+        EventKind::Swapped(Box::new(ops::swap(ov, &route, &args, commit).unwrap()))
+    });
+    // A swap never adds or removes a tick: the rows that changed are the crossed ones.
+    let crossed = dex
+        .live
+        .scan_ticks()
+        .into_iter()
+        .zip(before)
+        .filter(|(after, before)| after != before)
+        .map(|((_, tick, _), _)| tick)
+        .collect();
+    (dex, crossed)
+}
+
+/// A swap's event stores no crossed tick rows, and verify still checks them: a session whose
+/// swap crosses two ticks passes, every live tick compared with the rows the swap's run
+/// writes again. A live DEX that kept the old rows of the crossed ticks, as one that applied
+/// the stored rows alone would, fails on each of them.
+#[test]
+fn fix_events_a_swap_across_ticks_verifies_and_its_ticks_are_checked() {
+    let (dex, crossed) = crossing_session();
+    assert_eq!(crossed, vec![60, 120]);
+    let swap = dex.blocks.len() - 1;
+    let stored: Event = events::decode(&dex.blocks[swap]).unwrap();
+    assert!(matches!(stored.kind, EventKind::Swapped(_)));
+    assert_eq!(stored.changes.ticks, Vec::new());
+    let honest = outcome(&FakeSource::new(dex));
+    assert!(honest.passed(), "{:?}", honest.lines());
+    assert_eq!(honest.compared.ticks, 5);
+
+    // The same log, with a live state that applied each event's stored rows alone.
+    let (dex, _) = crossing_session();
+    let mut stale = FakeDex::empty();
+    for block in &dex.blocks {
+        stale.store(&events::decode(block).unwrap());
+    }
+    assert_eq!(stale.tip, dex.tip);
+    let outcome = outcome(&FakeSource::new(stale));
+    assert!(!outcome.passed());
+    assert_eq!(outcome.rerun.divergences, Vec::<String>::new());
+    // Each crossed tick differs, and so do the fees the positions' views compute from them.
+    let ticks: Vec<(String, String)> = outcome
+        .differences
+        .iter()
+        .filter(|difference| difference.object.starts_with("tick "))
+        .map(|difference| (difference.object.clone(), difference.field.clone()))
+        .collect();
+    let expected: Vec<(String, String)> = crossed
+        .iter()
+        .map(|tick| {
+            let object = format!("tick {tick} of pool 0 ({} {} 3000)", ledger(1), ledger(2));
+            (object, "fee_growth_outside1_x128".to_owned())
+        })
+        .collect();
+    assert_eq!(ticks, expected);
+    assert!(
+        outcome.differences.iter().all(|difference| {
+            difference.object.starts_with("tick ") || difference.field == "tokens_owed1"
+        }),
+        "{:?}",
+        outcome.differences
+    );
+}

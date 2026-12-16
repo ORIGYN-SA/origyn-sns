@@ -745,13 +745,18 @@ fn hardening_77_every_transfer_outcome_has_an_event() {
     assert_eq!(numbers, vec![16, 17, 18, 20, 19, 17]);
 }
 
+/// Every kind round trips in its stored form: all its rows, but a swap's tick rows.
 #[test]
 fn every_kind_round_trips_in_an_event() {
     let mut parent = GENESIS_PARENT;
     for kind in sample_kinds() {
         let event = sample_event(kind, parent);
         let bytes = encode(&event).unwrap();
-        assert_eq!(decode(&bytes).unwrap(), event);
+        let stored = Event {
+            changes: recorded_changes(&event.kind, &event.changes).into_owned(),
+            ..event.clone()
+        };
+        assert_eq!(decode(&bytes).unwrap(), stored);
         let summary = EventSummary {
             time: event.time,
             caller: event.caller,
@@ -759,6 +764,50 @@ fn every_kind_round_trips_in_an_event() {
         };
         assert_eq!(decode_summary(&bytes), Ok(summary));
         parent = hash(&bytes);
+    }
+}
+
+/// A swap's event stores every row its commit wrote but the crossed tick rows; every other
+/// kind stores them all, and a swap that crossed no tick stores its rows unchanged.
+#[test]
+fn fix_events_a_swap_stores_every_row_but_its_tick_rows() {
+    for kind in sample_kinds() {
+        let event = sample_event(kind, GENESIS_PARENT);
+        let stored = decode(&encode(&event).unwrap()).unwrap();
+        if let EventKind::Swapped(_) = event.kind {
+            assert!(matches!(
+                recorded_changes(&event.kind, &event.changes),
+                Cow::Owned(_)
+            ));
+            assert_eq!(stored.changes.ticks, Vec::new());
+            let ticks = event.changes.ticks.clone();
+            assert_eq!(
+                Changes {
+                    ticks,
+                    ..stored.changes.clone()
+                },
+                event.changes
+            );
+            let no_ticks = Changes {
+                ticks: Vec::new(),
+                ..event.changes.clone()
+            };
+            assert!(matches!(
+                recorded_changes(&event.kind, &no_ticks),
+                Cow::Borrowed(_)
+            ));
+        } else {
+            assert!(matches!(
+                recorded_changes(&event.kind, &event.changes),
+                Cow::Borrowed(_)
+            ));
+            assert_eq!(stored, event);
+        }
+        // Every field but the changes is stored as it is.
+        assert_eq!(
+            (stored.time, stored.caller, &stored.kind, stored.parent_hash),
+            (event.time, event.caller, &event.kind, event.parent_hash)
+        );
     }
 }
 

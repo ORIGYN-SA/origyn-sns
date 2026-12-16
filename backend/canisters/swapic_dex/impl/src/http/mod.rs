@@ -27,6 +27,10 @@ pub struct Metrics {
     pub now: u64,
     pub cycles: u128,
     pub stable_memory_bytes: u64,
+    /// The bytes of the event log, index and stored events: the log only grows, and a full
+    /// one refuses every commit outside an upgrade, so alert on this well before it nears
+    /// the memory manager's limit.
+    pub event_log_bytes: u64,
     pub heap_memory_bytes: u64,
     pub event_count: u64,
     pub token_count: u32,
@@ -58,6 +62,7 @@ pub fn metrics<M: Memory>(state: &State<M>, runtime: &Runtime) -> Metrics {
         now: runtime.now,
         cycles: runtime.cycles,
         stable_memory_bytes: runtime.stable_memory_bytes,
+        event_log_bytes: state.log.bytes(),
         heap_memory_bytes: runtime.heap_memory_bytes,
         event_count: state.log.len(),
         token_count: counters.next_token_id.0,

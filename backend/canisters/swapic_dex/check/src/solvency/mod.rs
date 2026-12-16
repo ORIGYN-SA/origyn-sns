@@ -21,8 +21,8 @@ use candid::Principal;
 use serde::Serialize;
 use swapic_dex_core::invariants::{self, Violation};
 use swapic_dex_core::journal::TransferKind;
-use swapic_dex_core::replay::{self, ReplayError};
-use swapic_dex_core::store::{apply, MemStore, StoreScan};
+use swapic_dex_core::replay;
+use swapic_dex_core::store::{MemStore, StoreScan};
 use swapic_dex_core::types::{EventId, TokenId};
 
 use crate::command::{
@@ -226,12 +226,8 @@ pub async fn solvency<S: Source>(
         .await
         .map_err(|error| stood(error.into()))?;
     for (event, number) in last.events.iter().zip(0u64..).skip(held) {
-        apply(&mut store, &event.changes).map_err(|error| {
-            stood(CommandError::Replay(ReplayError::Apply {
-                event: EventId(number),
-                error,
-            }))
-        })?;
+        replay::apply_event(&mut store, event, EventId(number))
+            .map_err(|error| stood(error.into()))?;
         window.add(&store, Some(event.time)).map_err(stood)?;
     }
     let tokens: Vec<TokenSolvency> = read
