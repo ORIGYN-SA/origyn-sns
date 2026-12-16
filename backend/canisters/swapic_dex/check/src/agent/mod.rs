@@ -97,10 +97,14 @@ fn decode_reply<R: CandidType + DeserializeOwned>(reply: &[u8]) -> Result<R, can
     candid::decode_one_with_config(reply, &reply_decoder())
 }
 
-/// A certificate the DEX sent, decoded before anything verifies it, so within bounds: at
-/// most `MAX_CERTIFICATE_BYTES` and `MAX_CERTIFICATE_DEPTH` levels, and no allocation sized
-/// from a length a header states (ciborium reads a stated length piece by piece, so a header
-/// that states more than the bytes hold ends at their end).
+/// A certificate the DEX sent, and the certificate its delegation holds, decoded before
+/// anything verifies them, so within bounds: at most `MAX_CERTIFICATE_BYTES` and
+/// `MAX_CERTIFICATE_DEPTH` levels, and no allocation sized from a length a header states
+/// (ciborium reads a stated length piece by piece, so a header that states more than the
+/// bytes hold ends at their end). ic-agent then decodes the delegation's certificate again,
+/// and the canister ranges it reads in its tree, with serde_cbor; it decodes the certificates
+/// of state tree reads and update calls only that way, within serde_cbor's limit of 128
+/// levels, from a reply of at most `MAX_REPLY_BYTES`.
 fn decode_certificate(bytes: &[u8]) -> Result<Certificate, String> {
     if bytes.len() > MAX_CERTIFICATE_BYTES {
         return Err(format!(
@@ -108,17 +112,21 @@ fn decode_certificate(bytes: &[u8]) -> Result<Certificate, String> {
             bytes.len()
         ));
     }
+    let value = bounded_cbor(bytes).map_err(|error| format!("it does not decode: {error}"))?;
+    certificate_from(value).map_err(|error| format!("it does not decode: {error}"))
+}
+
+/// `bytes` as one CBOR value of at most `MAX_CERTIFICATE_DEPTH` levels, with nothing after
+/// it.
+fn bounded_cbor(bytes: &[u8]) -> Result<Value, String> {
     let mut rest = bytes;
     let value: Value =
         ciborium::de::from_reader_with_recursion_limit(&mut rest, MAX_CERTIFICATE_DEPTH)
-            .map_err(|error| format!("it does not decode: {error}"))?;
+            .map_err(|error| error.to_string())?;
     if !rest.is_empty() {
-        return Err(format!(
-            "it does not decode: {} bytes follow the certificate",
-            rest.len()
-        ));
+        return Err(format!("{} bytes follow the certificate", rest.len()));
     }
-    certificate_from(value).map_err(|error| format!("it does not decode: {error}"))
+    Ok(value)
 }
 
 /// The certificate a CBOR value holds: a map of its tree, its signature and, for a subnet
@@ -153,11 +161,16 @@ fn certificate_from(value: Value) -> Result<Certificate, String> {
                 .map_err(|error| format!("its delegation: {error}"))?,
         ),
     };
-    Ok(Certificate {
+    let certificate = Certificate {
         tree: tree.ok_or_else(|| "it has no tree".to_owned())?,
         signature: signature.ok_or_else(|| "it has no signature".to_owned())?,
         delegation,
-    })
+    };
+    if let Some(delegation) = &certificate.delegation {
+        bounded_cbor(&delegation.certificate)
+            .map_err(|error| format!("its delegation's certificate: {error}"))?;
+    }
+    Ok(certificate)
 }
 
 /// A hash tree node in the IC's CBOR form: `[0]`, `[1, left, right]`, `[2, label, tree]`,

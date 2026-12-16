@@ -1200,3 +1200,31 @@ fn the_time_of_a_certificate_is_its_leb128_leaf() {
         Err("it holds no time".to_owned())
     );
 }
+
+#[test]
+fn review_the_certificate_a_delegation_holds_is_decoded_within_bounds_too() {
+    // The DEX's certificate is well formed, but the certificate its delegation holds nests
+    // past the depth, states a map of 2^64 - 1 entries in 9 bytes, or has bytes after it:
+    // refused before ic-agent decodes it.
+    let certificate = certificate(label("time", leaf(vec![1])));
+    let mut deep = vec![0x81_u8; 1_000];
+    deep.push(0x00);
+    let cases: [&[u8]; 3] = [
+        &deep,
+        &[0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0xa0, 0x00],
+    ];
+    for inner in cases {
+        let started = Instant::now();
+        let reason = refusal(&delegated_certificate_cbor(&certificate, &[9; 29], inner));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(
+            reason.starts_with("it does not decode: its delegation's certificate: "),
+            "{reason}"
+        );
+    }
+    // A certificate within the bounds in the delegation decodes.
+    let inner = certificate_cbor(&certificate);
+    let delegated = decode_certificate(&delegated_certificate_cbor(&certificate, &[9; 29], &inner));
+    assert_eq!(delegated.unwrap().delegation.unwrap().certificate, inner);
+}
