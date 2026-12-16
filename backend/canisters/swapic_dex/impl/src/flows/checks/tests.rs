@@ -53,6 +53,36 @@ fn past_u128() -> Nat {
     Nat::from(u128::MAX) + 1u8
 }
 
+/// What a wallet source deposits is never 0, on routes of every length: exact input's input
+/// is refused at 0 (`AmountZero`) and an exact output's maximum input at 0
+/// (`TooMuchRequested`); at 1 each passes and deposits 1.
+#[test]
+fn fix_review_no_swap_that_passes_its_checks_deposits_nothing() {
+    let _market = market();
+    let zero_maximum = SwapFailure::TooMuchRequested {
+        amount_in: Nat::from(1u8),
+        amount_in_maximum: Nat::from(0u8),
+    };
+    for ledgers in [&[1, 2][..], &[1, 2, 3], &[1, 2, 3, 4], &[1, 2, 3, 4, 5]] {
+        let input = exact_input(ledgers, 0, 0, wallet(), to_dex());
+        assert_eq!(
+            refusal_of(checked_swap(&input)),
+            amount_error(AmountArgument::AmountIn, AmountProblem::Zero)
+        );
+        let output = exact_output(ledgers, 10, 0, wallet(), to_dex());
+        assert_eq!(
+            refusal_of(checked_swap(&output)),
+            refused(zero_maximum.clone())
+        );
+        for args in [
+            exact_input(ledgers, 1, 0, wallet(), to_dex()),
+            exact_output(ledgers, 10, 1, wallet(), to_dex()),
+        ] {
+            assert_eq!(checked_swap(&args).unwrap().deposit_amount(), 1);
+        }
+    }
+}
+
 #[test]
 fn an_exact_input_swap_gives_the_core_arguments() {
     let Market { tokens, .. } = market();

@@ -411,6 +411,47 @@ fn fix_review_an_exact_output_needs_its_maximum_in_the_dex_balance() {
     assert_books();
 }
 
+/// An exact output takes at least 1 of its input, so one whose maximum input is 0 is refused
+/// in the checks, with `TooMuchRequested` for that least input: before admission, before any
+/// deposit and before the route is walked, from a wallet as from a DEX balance, on one hop and
+/// on two. Admission refuses every call that reaches a ledger here, so the reply shows the
+/// checks came first. Nothing is reserved or stored, no ledger is called and no line is
+/// logged. With a maximum of 1 the checks pass, and admission refuses.
+#[test]
+fn fix_review_an_exact_output_with_a_zero_maximum_is_refused_before_admission() {
+    let market = market();
+    set_limits(&market.env, |limits: &mut Limits| {
+        limits.max_in_flight_per_caller = 0;
+    });
+    let refusal = SwapFailure::TooMuchRequested {
+        amount_in: nat(1),
+        amount_in_maximum: nat(0),
+    };
+    let ends = [
+        (wallet(), to_dex()),
+        (wallet(), to_wallet()),
+        (dex_balance(), to_dex()),
+        (dex_balance(), to_wallet()),
+    ];
+    for ledgers in [&[1, 2][..], &[1, 2, 3]] {
+        for (from, to) in ends.clone() {
+            let args = exact_output(ledgers, 10, 0, from, to);
+            let (failure, lines) = error_lines(|| refused_moving_nothing(&market, &args));
+            assert_eq!(failure, refusal, "{ledgers:?}");
+            assert!(lines.is_empty(), "{lines:?}");
+            let rooms = market.tokens[..3].iter().map(|token| used_room(*token));
+            assert!(rooms.into_iter().all(|room| room == 0));
+            assert_eq!(waiting(), 0);
+        }
+    }
+    let args = exact_output(&[1, 2], 10, 1, wallet(), to_dex());
+    assert_eq!(
+        swap_now(&market, &args),
+        Err(SwapError::Rejected(SwapFailure::TooManyInFlight))
+    );
+    assert!(market.icrc.calls().is_empty());
+}
+
 /// Alice swaps from her DEX balance to bob's wallet and the ledger refuses the transfer: the
 /// output comes back to alice's DEX balance, the payer's, never to bob's.
 #[test]

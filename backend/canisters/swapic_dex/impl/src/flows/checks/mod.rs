@@ -188,7 +188,7 @@ impl CheckedAdd {
 
 /// The checks of `swap`: the deadline, the swaps switch, the route's paused tokens, the
 /// deposits and withdrawals switches a wallet needs, the amounts, the accounts, the
-/// recipient, then the route.
+/// recipient, the route, then an exact output's maximum input.
 pub fn check_swap(
     store: &impl Store,
     caller: Principal,
@@ -217,6 +217,7 @@ pub fn check_swap(
         .and_then(|info| info.minting_account);
     recipient(&to, dex, &[minting_account])?;
     let route = wire.validate(store)?;
+    zero_maximum(&route, limit)?;
     Ok(CheckedSwap {
         route,
         ledger_in,
@@ -509,6 +510,21 @@ fn nonzero(argument: AmountArgument, value: &Nat, max: u128) -> Result<u128, Amo
             problem: AmountProblem::Zero,
         }),
         amount => Ok(amount),
+    }
+}
+
+/// An exact output takes at least 1 of its input, so a maximum input of 0 can never run: it is
+/// refused with `TooMuchRequested` before any deposit, admission or math. From a wallet
+/// nothing could be deposited (`deposit_amount` would be 0), and from a DEX balance the route
+/// would be walked with no tokens. The route is not walked, so `amount_in` is that least
+/// input, 1. Exact input's deposit is its input, which `swap_amounts` refuses at 0.
+fn zero_maximum(route: &ValidatedRoute, limit: u128) -> Result<(), Refusal<SwapFailure>> {
+    match (route.mode(), limit) {
+        (SwapMode::ExactOutput, 0) => Err(Refusal::Failure(SwapFailure::TooMuchRequested {
+            amount_in: nat_from_u128(1),
+            amount_in_maximum: nat_from_u128(0),
+        })),
+        _ => Ok(()),
     }
 }
 
