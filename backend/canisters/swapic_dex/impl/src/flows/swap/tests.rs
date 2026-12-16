@@ -257,17 +257,16 @@ fn a_wallet_swap_deposits_the_input_and_withdraws_what_lands() {
 fn the_minimum_out_counts_what_lands_after_the_fee() {
     let market = market();
     let route_out = amount(&quote_in(&[1, 2], 1_000).amount_out);
-    let args = exact_input(&[1, 2], 1_000, route_out - 9, wallet(), to_wallet());
+    fund(&market.env, alice(), market.tokens[0], 1_000);
+    let args = exact_input(&[1, 2], 1_000, route_out - 9, dex_balance(), to_wallet());
     assert_eq!(
-        swap_now(&market, &args),
-        Err(SwapError::Rejected(SwapFailure::TooLittleReceived {
+        refused_moving_nothing(&market, &args),
+        SwapFailure::TooLittleReceived {
             amount_out: nat(route_out - 10),
             amount_out_minimum: nat(route_out - 9),
-        }))
+        }
     );
-    assert!(market.icrc.calls().is_empty(), "refused before any deposit");
     let args = exact_input(&[1, 2], 1_000, route_out, dex_balance(), to_dex());
-    fund(&market.env, alice(), market.tokens[0], 1_000);
     let ok = swap_now(&market, &args).unwrap();
     assert_eq!(ok.amount_out, nat(route_out), "a DEX balance pays no fee");
     assert_books();
@@ -352,19 +351,29 @@ fn an_unused_input_at_or_below_the_fee_stays_in_the_dex_balance() {
     assert_books();
 }
 
+/// A wallet swap deposits before the swap's math runs, so an output that nothing would land
+/// of after the fee is found once the deposit landed: the deposit goes back, here to the DEX
+/// balance, as 8 is below the fee of a withdrawal. From a DEX balance the same swap is refused
+/// with nothing moved.
 #[test]
-fn nothing_landing_after_the_fee_is_refused_before_any_deposit() {
+fn nothing_landing_after_the_fee_gives_the_deposit_back() {
     let market = market();
     let route_out = amount(&quote_in(&[1, 2], 8).amount_out);
+    let below_fee = SwapFailure::AmountOutBelowFee {
+        amount_out: nat(route_out),
+        fee: nat(10),
+    };
+    market.icrc.reply_transfer_from(executed_at(3));
     let args = exact_input(&[1, 2], 8, 0, wallet(), to_wallet());
-    assert_eq!(
-        swap_now(&market, &args),
-        Err(SwapError::Rejected(SwapFailure::AmountOutBelowFee {
-            amount_out: nat(route_out),
-            fee: nat(10),
-        }))
-    );
-    assert!(market.icrc.calls().is_empty());
+    let reply = swap_now(&market, &args);
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, below_fee);
+    assert_eq!(*refund, credit(alice(), 1, 8, 8));
+    let args = exact_input(&[1, 2], 8, 0, dex_balance(), to_wallet());
+    assert_eq!(refused_moving_nothing(&market, &args), below_fee);
+    assert_books();
 }
 
 #[test]
@@ -1115,11 +1124,18 @@ fn icpswap_2026_12_02_zero_output_swap_changes_nothing_from_a_wallet() {
         "{reasons:?}"
     );
     assert!(records().is_empty() && waiting() == 0);
-    // Tried again, the swap is refused before its deposit is asked for.
-    assert_eq!(
-        refused_moving_nothing(&market, &args),
-        SwapFailure::ZeroOutput { pool: key(1, 2) }
-    );
+    // Tried again, the deposit comes first and goes back again: no dry run guesses the
+    // output before it.
+    market.icrc.reply_transfer_from(executed_at(9));
+    market.icrc.reply_transfer(executed_at(10));
+    let reply = swap_now(&market, &args);
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, SwapFailure::ZeroOutput { pool: key(1, 2) });
+    assert_eq!(*refund, withdrawal(1, 1, 10, 10));
+    assert_eq!(swaps_since(start), 0);
+    assert!(records().is_empty() && waiting() == 0);
     assert_books();
 }
 

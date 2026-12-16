@@ -393,8 +393,8 @@ pub fn check_collect_fees(
     })
 }
 
-/// A stand-in for a wallet deposit not made yet, so that a dry run credits what the deposit
-/// will.
+/// A stand-in for a wallet deposit not made yet, so that the liquidity add's dry run credits
+/// what the deposit will.
 pub fn provisional_receipt(token: TokenId, from: Account, amount: u128) -> DepositReceipt {
     DepositReceipt {
         token,
