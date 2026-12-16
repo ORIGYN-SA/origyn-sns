@@ -6,6 +6,7 @@
 pub mod check_tool;
 pub mod custody;
 pub mod fake_ledger;
+pub mod gate;
 pub mod governance;
 pub mod ledgers;
 pub mod safety;
