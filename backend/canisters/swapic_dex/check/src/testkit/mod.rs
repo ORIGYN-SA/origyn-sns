@@ -188,6 +188,9 @@ pub struct FakeDex {
     pub tip: [u8; 32],
     /// The time of every commit while set: the commits of one message share it.
     pub at: Option<u64>,
+    /// The time of the last certificate the fake network handed out: a commit made after
+    /// it is stamped later, as the IC's clock runs on.
+    pub after: u64,
 }
 
 impl FakeDex {
@@ -198,6 +201,7 @@ impl FakeDex {
             blocks: Vec::new(),
             tip: events::GENESIS_PARENT,
             at: None,
+            after: 0,
         }
     }
 
@@ -244,7 +248,7 @@ impl FakeDex {
         write: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> EventKind,
     ) {
         let event = self.next_event();
-        let now = self.at.unwrap_or(START + event.0 * SECOND);
+        let now = self.at.unwrap_or_else(|| self.next_time());
         let mut overlay = Overlay::new(&self.live);
         let kind = write(&mut overlay, Commit { now, event });
         let event = Event {
@@ -257,10 +261,22 @@ impl FakeDex {
         self.store(&event);
     }
 
+    /// The time of the next commit: a second per event since the install, and after the
+    /// last certificate.
+    fn next_time(&self) -> u64 {
+        (START + self.next_event().0 * SECOND).max(self.after + 1)
+    }
+
+    /// The time of the last event, or 0 before the first.
+    pub fn last_time(&self) -> u64 {
+        self.blocks
+            .last()
+            .map_or(0, |block| events::decode(block).unwrap().time)
+    }
+
     /// Commits what `write` commits as one message: every event gets the time of the first.
     pub fn message(&mut self, write: impl FnOnce(&mut Self)) {
-        let event = self.next_event();
-        self.at = Some(START + event.0 * SECOND);
+        self.at = Some(self.next_time());
         write(self);
         self.at = None;
     }
@@ -695,9 +711,13 @@ impl FakeSource {
     }
 
     /// The time the next certificate states: one second after the last.
+    /// The time of the next certificate: a second after the last one and after every event
+    /// the DEX wrote so far.
     fn tick(&self) -> u64 {
-        let now = self.clock.get() + SECOND;
+        let mut dex = self.dex.borrow_mut();
+        let now = self.clock.get().max(dex.last_time()) + SECOND;
         self.clock.set(now);
+        dex.after = now;
         now
     }
 

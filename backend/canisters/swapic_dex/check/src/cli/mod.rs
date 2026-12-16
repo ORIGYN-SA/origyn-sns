@@ -115,9 +115,10 @@ pub enum Command {
     /// withdrawals. With no transfer open, the ledger must hold exactly the books. While
     /// transfers are open, it may hold anything from the books less the open withdrawals to
     /// the books plus the open deposits. Less is a shortfall, which fails the check; more is a
-    /// surplus, shown for information only. Each balance is judged against every state of
-    /// the DEX from the first page to a page certified after the last balance read. A ledger
-    /// that cannot be read is named and not checked.
+    /// surplus, shown for information only. Each balance is judged against the DEX's state
+    /// on the first page and every state it wrote up to that balance's read, as a page
+    /// certified after the last balance read shows them. A ledger that cannot be read is
+    /// named and not checked.
     Solvency,
 
     /// Check each approved ledger's code and controllers

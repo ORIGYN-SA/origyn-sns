@@ -365,7 +365,9 @@ fn fix_module_hash_change_during_run_fails() {
     assert!(!controllers.passed());
     // A node whose certificate is older than the last page is asked again.
     let source = FakeSource::session();
-    let floor = CertTime(source.clock.get() + 3_000_000_000);
+    // The fake's next certificate comes a second after its last event.
+    let last = source.clock.get().max(source.dex.borrow().last_time());
+    let floor = CertTime(last + 3_000_000_000);
     let late = run(read_code_again(&source, &first.value, floor)).unwrap();
     assert_eq!(late, first.value);
     assert_eq!(source.count("pause"), 2);

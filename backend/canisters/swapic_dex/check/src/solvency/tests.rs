@@ -392,23 +392,24 @@ fn open_amounts_past_128_bits_fail() {
 }
 
 #[test]
-fn an_event_after_the_reads_widens_the_window() {
+fn an_event_after_the_reads_is_not_in_their_bounds() {
     let source = FakeSource::session();
     let events = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
     let books = source.dex.borrow().books(TokenId(0));
-    // The last page brings one more deposit of 1 unit, written after the ledgers answered.
+    // The last page brings one more deposit of 1 unit, written after the ledgers answered:
+    // the ledger had not seen it, so it is no part of the bounds.
     source.grow.set(1);
     let outcome = outcome(&source);
     assert!(outcome.passed());
     assert_eq!(outcome.log.events, events + 1);
     assert_eq!(outcome.states, 2);
     let token = token_of(&outcome, 1);
-    assert_eq!((token.lower_bound, token.upper_bound), (books, books + 1));
-    assert_eq!(token.books, books + 1);
-    assert_eq!(token.standing, Standing::WithinBounds);
+    assert_eq!((token.lower_bound, token.upper_bound), (books, books));
+    assert_eq!(token.books, books);
+    assert_eq!(token.standing, Standing::Exact);
     assert_eq!(token_of(&outcome, 2).standing, Standing::Exact);
     assert!(outcome.lines().contains(
-        &"window: the DEX wrote 1 events while the tool read the ledgers, so each balance is judged against the 2 states from the first page to the last".to_owned()
+        &"window: the DEX wrote 1 events while the tool read the ledgers, so each balance is judged against the state of the first page and the states written up to its own read".to_owned()
     ));
 }
 
@@ -716,4 +717,54 @@ fn a_failed_pin_stands_when_a_later_read_stops_solvency() {
             error: swapic_dex_core::store::ApplyError::TokenLedgerChanged(TokenId(0)),
         })
     );
+}
+
+#[test]
+fn review_a_balance_is_judged_only_against_states_before_its_read() {
+    // Token 0's books are B and nothing is open, but its ledger holds B - 600: short by
+    // 600 when read. After both reads, before the last page, a withdrawal of 590 plus a fee
+    // of 10 starts: its state allows B - 600, but the ledger had not seen it when read.
+    let source = FakeSource::session();
+    let books = source.dex.borrow().books(TokenId(0));
+    set_ledger(&source, 1, books - 600);
+    let mut written = false;
+    source.on_call(move |source, method| {
+        if method == "get_event_bytes" && source.count("icrc1_balance_of") == 2 && !written {
+            written = true;
+            source
+                .dex
+                .borrow_mut()
+                .withdraw(TokenId(0), account(1, None), 590, 10);
+        }
+    });
+    let short = outcome(&source);
+    assert_eq!(short.states, 2);
+    let token = token_of(&short, 1);
+    assert_eq!(token.standing, Standing::Shortfall { missing: 600 });
+    assert_eq!((token.lower_bound, token.upper_bound), (books, books));
+    assert_eq!((token.books, token.open_withdrawals), (books, 0));
+    assert_eq!(token_of(&short, 2).standing, Standing::Exact);
+    assert_eq!(short.exit_code(), 1);
+    assert_eq!(
+        short.lines().last().unwrap(),
+        "result: FAILED, 1 tokens short"
+    );
+
+    // The same withdrawal started before the read, and executed by the ledger: within the
+    // bounds of the state the read saw.
+    let source = FakeSource::session();
+    set_ledger(&source, 1, books - 600);
+    source.on_call(move |source, method| {
+        if method == "icrc1_balance_of" && source.count("icrc1_balance_of") == 1 {
+            source
+                .dex
+                .borrow_mut()
+                .withdraw(TokenId(0), account(1, None), 590, 10);
+        }
+    });
+    let held = outcome(&source);
+    assert!(held.passed(), "{:?}", held.lines());
+    let token = token_of(&held, 1);
+    assert_eq!(token.standing, Standing::WithinBounds);
+    assert_eq!((token.lower_bound, token.upper_bound), (books - 600, books));
 }

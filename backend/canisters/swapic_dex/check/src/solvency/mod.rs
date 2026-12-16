@@ -9,9 +9,11 @@
 //! to the DEX, or a deposit that landed while its call still waits): information only.
 //!
 //! The DEX keeps writing events while the tool reads the ledgers, so each balance is judged
-//! against every state of the window the run saw: from the log's first download to a page
-//! certified after the last balance read. A balance is short only when it lies below the
-//! lower bound of every one of those states.
+//! against the states the ledger could have seen when it answered: the state of the log's
+//! first download, and each state the DEX wrote after it, up to the time of that balance's
+//! certificate. A page certified after the last balance read brings those states. A balance
+//! is short only when it lies below the lower bound of every one of them. A state written
+//! after a read never counts for it: the ledger had not seen it.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +30,7 @@ use crate::command::{
 };
 use crate::log;
 use crate::pins::{self, LogReport, Pins};
-use crate::source::{Source, SourceError};
+use crate::source::{CertTime, Source, SourceError};
 
 #[cfg(test)]
 mod tests;
@@ -37,13 +39,14 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Standing {
-    /// No transfer is open and the balance equals the books, in every state of the window.
+    /// No transfer is open and the balance equals the books, in every state it is judged
+    /// against.
     Exact,
-    /// The balance lies within the bounds of the window.
+    /// The balance lies within the bounds of the states it is judged against.
     WithinBounds,
-    /// The balance is `missing` below the lower bound of every state of the window.
+    /// The balance is `missing` below the lower bound of every state it is judged against.
     Shortfall { missing: u128 },
-    /// The balance is `extra` above the upper bound of every state of the window.
+    /// The balance is `extra` above the upper bound of every state it is judged against.
     Surplus { extra: u128 },
 }
 
@@ -53,15 +56,15 @@ pub struct TokenSolvency {
     pub ledger: Principal,
     pub symbol: String,
     pub ledger_balance: u128,
-    /// The books in the last state of the window.
+    /// The books in the last state the balance is judged against.
     pub books: u128,
-    /// `amount + fee` of every open withdrawal, in the last state of the window.
+    /// `amount + fee` of every open withdrawal, in that state.
     pub open_withdrawals: u128,
-    /// `amount` of every open deposit, in the last state of the window.
+    /// `amount` of every open deposit, in that state.
     pub open_deposits: u128,
-    /// The lowest lower bound of the states of the window.
+    /// The lowest lower bound of the states the balance is judged against.
     pub lower_bound: u128,
-    /// The highest upper bound of the states of the window.
+    /// The highest upper bound of those states.
     pub upper_bound: u128,
     pub standing: Standing,
 }
@@ -79,8 +82,9 @@ pub struct UnreadLedger {
 pub struct SolvencyOutcome {
     #[serde(flatten)]
     pub log: LogReport,
-    /// The states the balances were judged against: the state of the first download, and
-    /// one more after each event the DEX wrote while the tool read.
+    /// The states the run saw: the state of the first download, and one more after each
+    /// event the DEX wrote until the last page. Each balance is judged against those written
+    /// up to its own read.
     pub states: usize,
     pub tokens: Vec<TokenSolvency>,
     pub unread: Vec<UnreadLedger>,
@@ -93,8 +97,8 @@ struct Open {
     deposits: u128,
 }
 
-/// One token in the window: the widest bounds over its states, and its books and open
-/// transfers in the last state.
+/// One token over some states: the widest bounds, and its books and open transfers in the
+/// last of them.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
     lower: u128,
@@ -103,37 +107,61 @@ struct Bounds {
     open: Open,
 }
 
-/// The states of the DEX the run saw while it read the ledgers.
-#[derive(Default)]
-struct Window {
-    states: usize,
+impl Bounds {
+    /// These bounds widened by `later`'s, with `later`'s books and open transfers.
+    fn widen(self, later: Self) -> Self {
+        Self {
+            lower: self.lower.min(later.lower),
+            upper: self.upper.max(later.upper),
+            ..later
+        }
+    }
+}
+
+/// One state of the DEX: the time of the event that made it, `None` for the state of the
+/// first download, and each token's bounds in it.
+struct State {
+    time: Option<u64>,
     tokens: BTreeMap<TokenId, Bounds>,
 }
 
+/// The states of the DEX the run saw while it read the ledgers, in log order.
+#[derive(Default)]
+struct Window {
+    states: Vec<State>,
+}
+
 impl Window {
-    /// Widens every token's bounds by those of `store`.
-    fn add(&mut self, store: &MemStore) -> Result<(), CommandError> {
+    /// Adds the state `store`, made by an event written at `time` (`None` for the state of
+    /// the first download).
+    fn add(&mut self, store: &MemStore, time: Option<u64>) -> Result<(), CommandError> {
         let books = invariants::holdings(store).map_err(CommandError::Holdings)?;
         let open = open_transfers(store)?;
+        let mut tokens = BTreeMap::new();
         for (id, _) in store.scan_tokens() {
             let books = books.get(&id).copied().unwrap_or(0);
             let open = open.get(&id).copied().unwrap_or_default();
             let (lower, upper) = state_bounds(books, open, id)?;
-            let bounds = self.tokens.entry(id).or_insert(Bounds {
+            let bounds = Bounds {
                 lower,
                 upper,
                 books,
                 open,
-            });
-            *bounds = Bounds {
-                lower: bounds.lower.min(lower),
-                upper: bounds.upper.max(upper),
-                books,
-                open,
             };
+            tokens.insert(id, bounds);
         }
-        self.states = self.states.saturating_add(1);
+        self.states.push(State { time, tokens });
         Ok(())
+    }
+
+    /// `token`'s bounds over the states a balance certified at `read` could have seen: the
+    /// state of the first download and every later one written at or before `read`.
+    fn seen_by(&self, token: TokenId, read: CertTime) -> Option<Bounds> {
+        self.states
+            .iter()
+            .filter(|state| state.time.is_none_or(|time| time <= read.0))
+            .filter_map(|state| state.tokens.get(&token).copied())
+            .reduce(Bounds::widen)
     }
 }
 
@@ -148,8 +176,9 @@ fn state_bounds(books: u128, open: Open, token: TokenId) -> Result<(u128, u128),
 /// Runs `solvency` on a log of at most `max_events` events. The books come from the log and
 /// the balances from the ledgers, as certified update calls, one per token. Then a page
 /// certified after the last balance read brings the events the DEX wrote meanwhile, and
-/// each balance is judged against every state from the first download to that page. A
-/// ledger that cannot be read is named, and the others keep their verdicts.
+/// each balance is judged against the state of the first download and the states written
+/// up to its own read. A ledger that cannot be read is named, and the others keep their
+/// verdicts.
 pub async fn solvency<S: Source>(
     source: &S,
     max_events: u64,
@@ -162,7 +191,7 @@ pub async fn solvency<S: Source>(
     let mut store =
         replay::rebuild(first.events.iter().cloned()).map_err(|error| stood(error.into()))?;
     let mut window = Window::default();
-    window.add(&store).map_err(stood)?;
+    window.add(&store, None).map_err(stood)?;
     let mut floor = first.certified_at;
     let mut read = Vec::new();
     let mut unread = Vec::new();
@@ -179,7 +208,9 @@ pub async fn solvency<S: Source>(
             Ok(balance) => {
                 floor = floor.max(balance.time);
                 match u128::try_from(&balance.value.0) {
-                    Ok(amount) => read.push((id, info.ledger, info.symbol.clone(), amount)),
+                    Ok(amount) => {
+                        read.push((id, info.ledger, info.symbol.clone(), amount, balance.time))
+                    }
                     Err(_) => unread.push(not_read(format!(
                         "the ledger answered a balance of {}, which does not fit 128 bits",
                         balance.value.0.to_str_radix(10)
@@ -201,21 +232,21 @@ pub async fn solvency<S: Source>(
                 error,
             }))
         })?;
-        window.add(&store).map_err(stood)?;
+        window.add(&store, Some(event.time)).map_err(stood)?;
     }
     let code = pins::read_code_again(source, &pins.code, last.certified_at)
         .await
         .map_err(stood)?;
     let tokens = read
         .into_iter()
-        .filter_map(|(id, ledger, symbol, balance)| {
-            let bounds = window.tokens.get(&id)?;
-            Some(token(ledger, symbol, balance, *bounds))
+        .filter_map(|(id, ledger, symbol, balance, time)| {
+            let bounds = window.seen_by(id, time)?;
+            Some(token(ledger, symbol, balance, bounds))
         })
         .collect();
     Ok(SolvencyOutcome {
         log: LogReport::new(source.root_key(), &last, code, pins.tip),
-        states: window.states,
+        states: window.states.len(),
         tokens,
         unread,
     })
@@ -348,9 +379,8 @@ impl SolvencyOutcome {
         let mut lines = self.log.lines();
         if self.states > 1 {
             lines.push(format!(
-                "window: the DEX wrote {} events while the tool read the ledgers, so each balance is judged against the {} states from the first page to the last",
-                self.states.saturating_sub(1),
-                self.states
+                "window: the DEX wrote {} events while the tool read the ledgers, so each balance is judged against the state of the first page and the states written up to its own read",
+                self.states.saturating_sub(1)
             ));
         }
         lines.extend(self.tokens.iter().map(TokenSolvency::line));
