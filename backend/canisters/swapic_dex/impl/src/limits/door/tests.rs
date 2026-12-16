@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use candid::{encode_one, Nat};
 use swapic_dex_api_canister as api;
 use swapic_dex_api_canister::swap::SwapError;
@@ -16,9 +18,58 @@ fn commit(market: &Market) -> Commit {
     }
 }
 
-/// The door's answer to `args` from `alice()`.
+/// A meter that lets every step run.
+fn unmetered() -> bool {
+    true
+}
+
+thread_local! {
+    /// The steps `counted` still lets run.
+    static STEPS_LEFT: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A meter that lets `STEPS_LEFT` steps run, then says stop for good.
+fn counted() -> bool {
+    STEPS_LEFT.with(|left| match left.get().checked_sub(1) {
+        Some(rest) => {
+            left.set(rest);
+            true
+        }
+        None => false,
+    })
+}
+
+/// The door's answer to `args` from `alice()`, its meter letting `steps` steps run.
+fn metered_door(market: &Market, args: &SwapArgs, steps: u32) -> Result<(), DoorRefusal> {
+    STEPS_LEFT.with(|left| left.set(steps));
+    read_state(|state| {
+        check(
+            &state.store,
+            alice().owner,
+            DEX,
+            commit(market),
+            args,
+            counted,
+        )
+    })
+}
+
+/// The door's answer to `args` from `alice()`, with a failure as the swap's reply.
 fn door(market: &Market, args: &SwapArgs) -> Result<(), SwapFailure> {
-    read_state(|state| check(&state.store, alice().owner, DEX, commit(market), args))
+    read_state(|state| {
+        check(
+            &state.store,
+            alice().owner,
+            DEX,
+            commit(market),
+            args,
+            unmetered,
+        )
+    })
+    .map_err(|refused| match refused {
+        DoorRefusal::Failure(failure) => failure,
+        other => panic!("the door refused {other:?}"),
+    })
 }
 
 /// What the swap method answers `args` from `alice()`.
@@ -183,7 +234,16 @@ fn the_door_refuses_an_exact_output_swap_whose_maximum_the_balance_lacks() {
 fn the_door_refuses_an_argument_the_guard_refuses() {
     let market = market();
     let refused = |bytes: &[u8]| {
-        read_state(|state| super::refusal(&state.store, alice().owner, DEX, commit(&market), bytes))
+        read_state(|state| {
+            super::refusal(
+                &state.store,
+                alice().owner,
+                DEX,
+                commit(&market),
+                bytes,
+                unmetered,
+            )
+        })
     };
     let too_long = vec![0; 805];
     let expected = decode::<SwapArgs>(&too_long).unwrap_err();
@@ -214,9 +274,102 @@ fn the_door_refuses_an_argument_the_guard_refuses() {
     fund(&market.env, alice(), market.tokens[0], 1_000);
     assert_eq!(refused(&bytes), None);
     // Another caller's balance is not the caller's.
-    let other = read_state(|state| check(&state.store, user(9), DEX, commit(&market), &args));
+    let other = read_state(|state| {
+        check(
+            &state.store,
+            user(9),
+            DEX,
+            commit(&market),
+            &args,
+            unmetered,
+        )
+    });
     assert!(matches!(
         other,
-        Err(SwapFailure::InsufficientDexBalance { .. })
+        Err(DoorRefusal::Failure(
+            SwapFailure::InsufficientDexBalance { .. }
+        ))
     ));
+}
+
+/// The quote of `args`' route.
+fn quote_of(args: &SwapArgs) -> api::quote::QuoteOk {
+    let api::SwapRoute::ExactInput(params) = &args.route else {
+        panic!("an exact input route")
+    };
+    read_state(|state| {
+        crate::flows::quote(
+            &state.store,
+            &api::QuoteArgs::ExactInput {
+                token_in: params.token_in,
+                path: params.path.clone(),
+                amount_in: params.amount_in.clone(),
+            },
+        )
+    })
+    .unwrap()
+}
+
+/// A meter that stops the route before its end makes the door refuse the swap, whatever the
+/// swap would have answered; one that lets every step run changes nothing. The door never
+/// lets through a swap it did not check to the end.
+#[test]
+fn the_door_refuses_a_swap_its_meter_stops() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 10_000);
+    let runs = exact_input(&[1, 2, 3, 4, 5], 1_000, 0, dex_balance(), to_dex());
+    let quote = quote_of(&runs);
+    let steps: u32 = quote.hops.iter().map(|hop| hop.steps).sum();
+    assert!(steps >= 4, "{steps} steps");
+    // Would fail at its end, for its minimum.
+    let minimum = u128::try_from(&quote.amount_out.0).unwrap() + 1;
+    let fails = exact_input(&[1, 2, 3, 4, 5], 1_000, minimum, dex_balance(), to_dex());
+    for left in 0..steps {
+        assert_eq!(
+            metered_door(&market, &runs, left),
+            Err(DoorRefusal::OverBudget)
+        );
+        assert_eq!(
+            metered_door(&market, &fails, left),
+            Err(DoorRefusal::OverBudget)
+        );
+    }
+    assert_eq!(metered_door(&market, &runs, steps), Ok(()));
+    assert!(matches!(
+        metered_door(&market, &fails, steps),
+        Err(DoorRefusal::Failure(SwapFailure::TooLittleReceived { .. }))
+    ));
+    // The meter is asked only for a step: a swap refused before its route never asks it.
+    set_paused(&market.env, PauseSwitch::Swaps, true);
+    assert_eq!(
+        metered_door(&market, &runs, 0),
+        Err(DoorRefusal::Failure(SwapFailure::Paused(
+            api::PauseSwitch::Swaps
+        )))
+    );
+    set_paused(&market.env, PauseSwitch::Swaps, false);
+    assert_eq!(
+        DoorRefusal::OverBudget.to_string(),
+        "swap: this swap needs more steps than one ingress swap can check; split it into \
+         smaller swaps"
+    );
+    assert_eq!(balance(alice(), market.tokens[0]), 10_000);
+}
+
+/// The swap's own step limit stays a failure of the swap while the meter still lets steps
+/// run.
+#[test]
+fn the_door_tells_the_step_limit_from_its_meter() {
+    let market = market();
+    fund(&market.env, alice(), market.tokens[0], 10_000);
+    let args = exact_input(&[1, 2, 3], 1_000, 0, dex_balance(), to_dex());
+    set_limits(&market.env, |limits| limits.max_swap_steps = 1);
+    assert_eq!(
+        metered_door(&market, &args, 2),
+        Err(DoorRefusal::Failure(SwapFailure::TooManySteps { limit: 1 }))
+    );
+    assert_eq!(
+        metered_door(&market, &args, 0),
+        Err(DoorRefusal::OverBudget)
+    );
 }

@@ -13,6 +13,7 @@ mod debug_approve_token;
 mod debug_custody;
 mod debug_fill_ticks;
 mod debug_replace_config_bytes;
+mod debug_set_door_budget;
 mod debug_set_paused;
 mod debug_state_dump;
 mod hooked_ledger;
@@ -21,6 +22,7 @@ mod trap_after_next_ledger_call;
 
 use candid::Principal;
 
+pub use debug_set_door_budget::{door_budget, last_check, record_check};
 pub use hooked_ledger::HookedLedger;
 
 /// The ic-cdk guard of `debug_replace_config_bytes`: the caller must control the DEX.

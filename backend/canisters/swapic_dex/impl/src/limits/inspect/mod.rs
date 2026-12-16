@@ -90,11 +90,12 @@ pub const HIDDEN_QUERIES: [&str; 2] = ["http_request", "__get_candid_interface_t
 /// config does not decode, so this reads no config for it; its guard takes only a
 /// controller.
 #[cfg(feature = "inttest")]
-const DEBUG_METHODS: [(&str, Ingress); 9] = [
+const DEBUG_METHODS: [(&str, Ingress); 10] = [
     ("debug_approve_token", Ingress::SnsGovernance),
     ("debug_custody", Ingress::Query),
     ("debug_fill_ticks", Ingress::SnsGovernance),
     ("debug_replace_config_bytes", Ingress::Signed),
+    ("debug_set_door_budget", Ingress::SnsGovernance),
     ("debug_set_paused", Ingress::SnsGovernance),
     ("debug_set_token_paused", Ingress::SnsGovernance),
     ("debug_state_dump", Ingress::Query),
@@ -216,19 +217,41 @@ fn inspect_message() {
         ic_cdk::trap(refusal.to_string());
     }
     if method == "swap" {
+        #[cfg(feature = "inttest")]
+        crate::inttest::record_check(0);
         let dex = ic_cdk::api::canister_self();
         let refused = read_state(|state| {
             let commit = Commit {
                 now: ic_cdk::api::time(),
                 event: EventId(state.log.len()),
             };
-            door::refusal(&state.store, caller, dex, commit, &arg)
+            door::refusal(&state.store, caller, dex, commit, &arg, door_meter)
         });
         if let Some(refusal) = refused {
             ic_cdk::trap(door_reason(&refusal));
         }
     }
     ic_cdk::api::accept_message();
+}
+
+/// The door's meter: whether the message has run fewer instructions than the door's budget.
+/// The count only grows, so once it says stop it keeps saying so.
+fn door_meter() -> bool {
+    let ran = ic_cdk::api::instruction_counter();
+    #[cfg(feature = "inttest")]
+    crate::inttest::record_check(ran);
+    ran < door_budget()
+}
+
+#[cfg(not(feature = "inttest"))]
+fn door_budget() -> u64 {
+    door::DOOR_BUDGET
+}
+
+/// In integration builds a test may lower the budget (`debug_set_door_budget`).
+#[cfg(feature = "inttest")]
+fn door_budget() -> u64 {
+    crate::inttest::door_budget()
 }
 
 /// The reason a door refusal traps with.
@@ -238,11 +261,13 @@ fn door_reason(refusal: &door::DoorRefusal) -> String {
 }
 
 /// The reason a door refusal traps with, and in integration test builds the instructions the
-/// door ran, which no other way shows: `canister_inspect_message` costs the DEX nothing.
+/// door ran and the count at its meter's last ask, which no other way shows:
+/// `canister_inspect_message` costs the DEX nothing.
 #[cfg(feature = "inttest")]
 fn door_reason(refusal: &door::DoorRefusal) -> String {
-    let instructions = ic_cdk::api::instruction_counter();
-    format!("{refusal} [the door ran {instructions} instructions]")
+    let ran = ic_cdk::api::instruction_counter();
+    let checked = crate::inttest::last_check();
+    format!("{refusal} [the door ran {ran} instructions, {checked} at its last step check]")
 }
 
 #[cfg(test)]

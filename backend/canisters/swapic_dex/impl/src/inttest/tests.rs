@@ -16,11 +16,12 @@ const CONTROLLER_GUARD: &str = "super::caller_is_controller";
 const CONTROLLER_ONLY: &str = "debug_replace_config_bytes";
 
 /// The endpoints of an integration build, in name order.
-const ENDPOINTS: [&str; 9] = [
+const ENDPOINTS: [&str; 10] = [
     "debug_approve_token",
     "debug_custody",
     "debug_fill_ticks",
     "debug_replace_config_bytes",
+    "debug_set_door_budget",
     "debug_set_paused",
     "debug_set_token_paused",
     "debug_state_dump",
