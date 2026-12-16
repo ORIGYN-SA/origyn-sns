@@ -19,6 +19,7 @@ pub mod lifecycle;
 pub mod limits;
 pub mod memory;
 pub mod queries;
+pub mod reply;
 pub mod state;
 #[cfg(test)]
 pub mod testing;
