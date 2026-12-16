@@ -300,9 +300,11 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 /// It reads each journal record and each waiting entry once, and updates one count map entry
 /// or two for each, so it is linear in them. Both are bounded for each approved token: the
 /// records that are not Stuck and the waiting entries hold places in its room, and admission
-/// refuses new transfers of a token with `MAX_STUCK_PER_TOKEN` Stuck records, so it holds at
-/// most that many, its room more and what SNS executors leave. Tokens are approved only by
-/// SNS proposals.
+/// refuses new deposits of a token with `MAX_STUCK_PER_TOKEN` Stuck records, so free calls
+/// leave at most that many, its room more. Past that cap only withdrawals and SNS executors
+/// add Stuck records: each needs an outage of the ledger, and a withdrawal locks
+/// `amount + fee` of its owner's balance until it is settled. Tokens are approved only by SNS
+/// proposals.
 pub(super) fn counts() -> Counts {
     let records = read_state(|state| state.store.scan_transfers());
     let (waiting, damaged) = with_waiting(|waiting| (waiting.entries(), waiting.damaged_count()));
@@ -338,9 +340,9 @@ fn anything_open() -> bool {
 
 /// Whether any journal record is not Stuck, read a page at a time. It stops at the first
 /// record that is not Stuck, so it reads the Stuck records before it, at most every record:
-/// linear in the journal, which `counts` shows is bounded by `MAX_STUCK_PER_TOKEN` and the
-/// room of each token. The rest of a settle run reads at most `SCAN_PER_RUN` records,
-/// `settle_batch` waiting entries and one fee for each down ledger.
+/// linear in the journal, which admission bounds (see `counts`). The rest of a settle run
+/// reads at most `SCAN_PER_RUN` records, `settle_batch` waiting entries and one fee for each
+/// down ledger.
 fn any_record_to_settle() -> bool {
     let mut after = None;
     loop {

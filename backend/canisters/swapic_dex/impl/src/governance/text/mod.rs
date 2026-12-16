@@ -189,7 +189,7 @@ pub fn approve_token(
 /// What voters must know of a ledger kind. On a custom ledger a lost reply leaves its transfer
 /// open until an SNS upgrade, and a stopped ledger is enough for that, so the text warns
 /// that anyone can pile such transfers up to the cap on each principal and the cap on the
-/// token, which stops its new transfers for everyone.
+/// token, which stops its new deposits for everyone; withdrawals go on.
 fn kind_text(kind: LedgerKind) -> String {
     match kind {
         LedgerKind::Dfinity => "DFINITY ledger code; compare this hash with DFINITY's \
@@ -200,7 +200,8 @@ fn kind_text(kind: LedgerKind) -> String {
              until an SNS upgrade settles it. Warning: a stopped ledger is enough to leave \
              transfers open this way, and anyone can pile them up, {MAX_STUCK_PER_USER} per \
              principal and {MAX_STUCK_PER_TOKEN} in all; at {MAX_STUCK_PER_TOKEN} no new \
-             transfer of the token starts until an SNS upgrade settles some"
+             deposit of the token starts until an SNS upgrade settles some, while \
+             withdrawals go on"
         ),
     }
 }

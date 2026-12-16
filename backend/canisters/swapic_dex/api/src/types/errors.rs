@@ -45,8 +45,8 @@ pub enum CommonError {
         token: Principal,
     },
     /// The caller has `max` transfers of this token that only an SNS upgrade can settle, or
-    /// the token has `max` such transfers in all. New transfers of the token wait until some
-    /// of them are settled.
+    /// the token has `max` such transfers in all, which holds back only new deposits. New
+    /// transfers wait until some of them are settled.
     TooManyStuckTransfers {
         token: Principal,
         max: u32,

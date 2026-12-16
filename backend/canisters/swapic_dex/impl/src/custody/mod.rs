@@ -67,12 +67,13 @@ pub const MAX_STUCK_PER_USER: u32 = 32;
 
 /// The most Stuck records of one token in all, every user's and the protocol's. Principals
 /// cost nothing, so `MAX_STUCK_PER_USER` alone does not bound them. At this cap no new
-/// transfer of the token starts until an SNS upgrade settles some (`TooManyStuckTransfers`
-/// with this `max`); the executors of SNS governance are not held back. Transfers that hold a
-/// place in the token's room when the cap is reached may still go Stuck after it, so a token
-/// holds at most this many Stuck records, its room more and what SNS executors leave. With
-/// the room, this bounds the journal records of each token, and so what `restore` and each
-/// settle run read.
+/// deposit of the token starts until an SNS upgrade settles some (`TooManyStuckTransfers`
+/// with this `max`): it refuses only calls that open a deposit (entries), never a call that
+/// only withdraws, so holders can always take their tokens out; the executors of SNS
+/// governance are not held back either. Deposits need nothing at stake, so this cap is what
+/// bounds the Stuck records free calls can leave. A Stuck withdrawal needs an outage of the
+/// ledger and locks `amount + fee` of its owner's balance until it is settled, and the cap of
+/// each user still applies to it.
 pub const MAX_STUCK_PER_TOKEN: u32 = 10_000;
 
 /// How long after a call's bounded wait surely ended the DEX treats its answer as lost: 60
@@ -168,8 +169,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
     /// The caps of a call that reaches a ledger, checked after every other check and before
     /// anything moves, in order: the ledger of each token is up (`LedgerDown`), `caller` has
-    /// fewer than `MAX_STUCK_PER_USER` Stuck records of each token and each token has fewer
-    /// than `MAX_STUCK_PER_TOKEN` in all (`TooManyStuckTransfers`), the room of each token
+    /// fewer than `MAX_STUCK_PER_USER` Stuck records of each token and, for a call that opens
+    /// a deposit, each token has fewer than `MAX_STUCK_PER_TOKEN` in all
+    /// (`TooManyStuckTransfers`), the room of each token
     /// (`TokenBusy`), the open deposits of `caller` in each token it deposits, and the calls
     /// in flight of `caller` and in total (`TooManyInFlight`). `openings` names each transfer
     /// the call opens. A call that opens a deposit is an entry for all its tokens: it may use
@@ -299,14 +301,18 @@ fn check_ledgers_up(openings: &[Opening]) -> Result<(), CommonError> {
 
 /// Refuses `TooManyStuckTransfers` for the first token of `openings` of which `caller` has
 /// `MAX_STUCK_PER_USER` Stuck records (the payer of a Stuck deposit, the owner of a Stuck
-/// withdrawal), or that has `MAX_STUCK_PER_TOKEN` Stuck records in all. The user's cap is
-/// checked first, so a user at both learns its own. Two counts per token, never the journal.
+/// withdrawal), or, when the call opens any deposit, that has `MAX_STUCK_PER_TOKEN` Stuck
+/// records in all. As `check_room` judges it, a call that opens a deposit is an entry for all
+/// its tokens; a call that only withdraws is never refused by the token's cap. The user's cap
+/// is checked first, so a user at both learns its own. Two counts per token, never the
+/// journal.
 fn check_stuck(caller: Principal, openings: &[Opening]) -> Result<(), CommonError> {
+    let entry = openings.iter().any(Opening::is_deposit);
     let capped = |opening: &Opening| {
         let token = opening.token();
         if heap::stuck(caller, token) >= MAX_STUCK_PER_USER {
             Some(MAX_STUCK_PER_USER)
-        } else if heap::stuck_in_token(token) >= MAX_STUCK_PER_TOKEN {
+        } else if entry && heap::stuck_in_token(token) >= MAX_STUCK_PER_TOKEN {
             Some(MAX_STUCK_PER_TOKEN)
         } else {
             None

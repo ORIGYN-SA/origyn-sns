@@ -162,9 +162,9 @@ fn snapshot_approve_token_for_a_custom_ledger_without_controllers() {
              Kind: custom ledger. If a reply from this ledger is lost, that transfer stays open \
              until an SNS upgrade settles it. Warning: a stopped ledger is enough to leave \
              transfers open this way, and anyone can pile them up, 32 per principal and 10000 \
-             in all; at 10000 no new transfer of the token starts until an SNS upgrade settles \
-             some. After approval anyone can create pools pairing \"ckUSDC\" with any other \
-             approved token."
+             in all; at 10000 no new deposit of the token starts until an SNS upgrade settles \
+             some, while withdrawals go on. After approval anyone can create pools pairing \
+             \"ckUSDC\" with any other approved token."
         )
     );
 }
