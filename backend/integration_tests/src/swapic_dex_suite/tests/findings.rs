@@ -679,21 +679,32 @@ fn finding_17_tick_ladder_fails_before_pull() {
         ladder_of(c, &pool, 5_000);
         assert_eq!(all_ticks(c, &pool).len(), 10_000);
         let payer = alice();
+        c.deposit_ok(pool.token1, payer, 100_000_000);
         c.ready_to_deposit(pool.token1, payer, 100_000_000);
-        let wallet = c.wallet(pool.token1, payer);
+        let (wallet, balance) = (c.wallet(pool.token1, payer), c.balance(payer, pool.token1));
         let limit = c.dex.config().limits.max_swap_steps;
         let budget = SwapFailure::TooManySteps { limit };
         let route = exact_input(pool.token1, &[(pool.token0, FEE_LOWEST)], 100_000_000, 0);
-        // Refused by the door, which runs the swap to its step limit within its own budget:
-        // no deposit is asked, nothing moves, and the DEX pays nothing.
-        let args = swap_args(route.clone(), from_wallet(payer), to_wallet(payer));
-        door_refuses(c, payer, &args, &budget);
-        // From a canister, refused in the dry run, before any deposit.
-        let caller = caller_canister(&c.dex);
-        let reply = from_canister(c, &caller, &args);
+        // From a DEX balance it is refused in the dry run: nothing moves.
+        let args = swap_args(route.clone(), from_dex(payer), to_wallet(payer));
+        let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
         assert_eq!(reply, Err(SwapError::Rejected(budget.clone())));
-        assert_eq!(c.quote(&quote_of(&route)), Err(budget));
+        assert_eq!(c.quote(&quote_of(&route)), Err(budget.clone()));
         assert_eq!(c.wallet(pool.token1, payer), wallet);
+        // From a wallet the dry run comes after the deposit, which goes back: the wallet pays
+        // the two fees.
+        let args = swap_args(route, from_wallet(payer), to_wallet(payer));
+        let reply = c.swap(payer.owner, &args);
+        let Err(SwapError::Refunded { error, refund }) = reply else {
+            panic!("not refunded: {reply:?}");
+        };
+        assert_eq!(error, budget);
+        let Delivery::Wallet(sent) = *refund else {
+            panic!("not sent back to the wallet: {refund:?}");
+        };
+        assert_eq!(raw(&sent.amount), 100_000_000 - pool.token1.fee);
+        assert_eq!(c.wallet(pool.token1, payer), wallet - 2 * pool.token1.fee);
+        assert_eq!(c.balance(payer, pool.token1), balance);
     });
 }
 

@@ -321,7 +321,7 @@ fn collect<S: Store>(
 
 /// The code and the controllers an ApproveToken proposal pins, so that voters approve the
 /// ledger they reviewed: the management canister must report exactly this module hash and
-/// these controllers, in any order, when the proposal is made and again when it executes.
+/// these controllers, in any order, when the proposal executes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pins {
     module_hash: [u8; 32],
@@ -570,7 +570,7 @@ impl<S: Store> Planner<'_, S> {
                     fee,
                     by: TokenFeeBy::Sns,
                 };
-                self.change(change, text::refresh_token_fee(&info, fee))
+                self.change(change, text::refresh_token_fee(&info))
             }
             SettingsAction::SetLimits(update) => self.set_limits(update),
             SettingsAction::SetProtocolFee { divisor } => {
@@ -603,7 +603,7 @@ impl<S: Store> Planner<'_, S> {
             Read::Skip => return Err(Problem::ChangedDuringReads),
         };
         pins.check(&facts)?;
-        let text = text::approve_token(&approval, &facts);
+        let text = text::approve_token(&approval, &pins.module_hash, &pins.controllers);
         let facts = Box::new(facts);
         self.change(Change::ApproveToken { approval, facts }, text)
     }

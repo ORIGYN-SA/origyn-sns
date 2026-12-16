@@ -16,6 +16,7 @@ swapic_dex_api_canister = { path = "../api" }
 swapic_dex_core = { path = "../core" }
 candid = { workspace = true }
 candid_parser = { workspace = true }
+ciborium = { workspace = true }
 clap = { version = "4.6.0", features = ["derive"] }
 hex = { workspace = true }
 ic-agent = "0.40.1"

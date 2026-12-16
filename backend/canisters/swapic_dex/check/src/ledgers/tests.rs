@@ -106,6 +106,13 @@ fn reason(check: &LedgerCheck) -> String {
     }
 }
 
+fn not_checked(check: &LedgerCheck) -> String {
+    match &check.verdict {
+        Verdict::NotChecked { reason } => reason.clone(),
+        other => panic!("expected not checked, got {other:?}"),
+    }
+}
+
 fn ack_hint(n: u8, hash: Hash256, controllers: &str) -> String {
     format!(
         "; check the ledger, then record it as reviewed with: ledgers --ack {} {hash} --controllers {controllers}",
@@ -146,6 +153,10 @@ fn ledgers_as_approved_are_unchanged() {
             format!(
                 "module hash: {}; the code was not checked against an expected hash (--expect-module-hash)",
                 dex_hash()
+            ),
+            format!(
+                "controllers: [{}]; not checked against expected controllers (--expect-controllers)",
+                testkit::governance()
             ),
             format!(
                 "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {events}:{}",
@@ -666,35 +677,37 @@ fn new_code_of_a_ledger_that_is_not_an_sns_ledger_is_not_explained() {
 }
 
 #[test]
-fn new_code_while_sns_w_does_not_answer_is_not_explained() {
+fn new_code_while_sns_w_does_not_answer_is_not_checked() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     *source.snses.borrow_mut() = Err(sns_w_down());
     let outcome = outcome(&source);
     assert!(!outcome.passed());
+    assert_eq!(outcome.exit_code(), 2);
     assert_eq!(
-        reason(&check_of(&outcome, 1)),
+        not_checked(&check_of(&outcome, 1)),
         format!(
-            "SNS-W did not answer ({}), so the new code {} is not explained{}",
-            sns_w_down(),
+            "the code changed to {} and SNS-W did not answer ({}), so the change is not checked; run ledgers again later",
             hash(0x77),
-            ack_hint(1, hash(0x77), &approved_controller(1).to_text())
+            sns_w_down()
         )
     );
 }
 
 #[test]
-fn new_code_while_the_upgrade_path_does_not_come_is_not_explained() {
+fn new_code_while_the_upgrade_path_does_not_come_is_not_checked() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     sns(&source, &[1]);
     main_path(&source, &[0x01, 0x77]);
     *source.upgrade_steps_error.borrow_mut() = Some(sns_w_down());
-    assert!(
-        reason(&check_of(&outcome(&source), 1)).starts_with(&format!(
-            "SNS-W did not answer ({}), so the new code",
+    assert_eq!(
+        not_checked(&check_of(&outcome(&source), 1)),
+        format!(
+            "the code changed to {} and SNS-W did not answer ({}), so the change is not checked; run ledgers again later",
+            hash(0x77),
             sns_w_down()
-        ))
+        )
     );
 }
 
@@ -730,7 +743,7 @@ fn sns_w_is_asked_once_for_its_snses_and_once_per_path() {
     assert_eq!(count_calls(&source, "list_deployed_snses"), 1);
     assert_eq!(
         outcome.lines().last().unwrap(),
-        "result: FAILED, 2 ledgers changed and not explained"
+        "result: NOT COMPLETE, 2 ledgers not checked"
     );
 }
 
@@ -752,7 +765,7 @@ fn a_long_upgrade_path_is_walked_page_by_page() {
 }
 
 #[test]
-fn an_upgrade_path_that_does_not_end_is_not_explained() {
+fn an_upgrade_path_that_does_not_end_is_not_checked() {
     let source = FakeSource::session();
     upgrade(&source, 1);
     sns(&source, &[1]);
@@ -761,11 +774,12 @@ fn an_upgrade_path_that_does_not_end_is_not_explained() {
         .upgrade_paths
         .borrow_mut()
         .insert(None, long_path(steps + 2));
-    assert!(
-        reason(&check_of(&outcome(&source), 1)).starts_with(&format!(
-            "SNS-W's upgrade path did not end within 50 calls of 200 steps, so the new code {} is not explained",
+    assert_eq!(
+        not_checked(&check_of(&outcome(&source), 1)),
+        format!(
+            "the code changed to {} and SNS-W's upgrade path did not end within 50 calls of 200 steps, so the change is not checked; run ledgers again later",
             hash(0x77)
-        ))
+        )
     );
     assert_eq!(count_calls(&source, "list_upgrade_steps"), MAX_STEP_CALLS);
 }
@@ -956,9 +970,9 @@ fn ack_records_the_named_pair_and_explains_it() {
     assert_eq!(reviewed.ledgers.get(&ledger(2)), Some(&values));
     assert!(outcome.passed());
     assert_eq!(check_of(&outcome, 2).verdict, Verdict::ChangedReviewed);
-    // After the event log, module hash and history lines.
+    // After the event log, module hash, controllers and history lines.
     assert_eq!(
-        outcome.lines()[3],
+        outcome.lines()[4],
         format!(
             "recorded as reviewed: {}: module hash {}, controllers [{}, {}]",
             ledger(2),
@@ -1160,4 +1174,157 @@ fn the_outcome_serializes_for_json() {
     );
     assert_eq!(value["ledgers"][0]["verdict"], "unchanged");
     assert_eq!(value["acked"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_ledger_that_fails_stands_when_a_later_read_stops_ledgers() {
+    // Ledger 1 has new controllers; ledger 2's state tree answer does not verify.
+    let source = FakeSource::session();
+    set_ledger(&source, 1, Some(hash(1)), vec![user(0x99)]);
+    source.on_call(|source, method| {
+        if method == "read_state" && source.count("read_state") == 2 {
+            source.untrusted.set(Some("read_state"));
+        }
+    });
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+        &pins(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].starts_with(&format!("TOK1 ({}): changed and NOT explained", ledger(1))),
+        "{failed:?}"
+    );
+    assert!(matches!(
+        **then,
+        CommandError::Source(SourceError::Untrusted { .. })
+    ));
+
+    // A ledger whose state tree does not answer is not checked, and the others keep their
+    // verdicts.
+    let source = FakeSource::session();
+    set_ledger(&source, 2, Some(hash(2)), vec![user(0x99)]);
+    source.on_call(|source, method| {
+        if method == "read_state" {
+            let first = source.count("read_state") == 1;
+            source.failing.set(first.then_some("read_state"));
+        }
+    });
+    let outcome = outcome(&source);
+    assert_eq!(outcome.exit_code(), 1);
+    assert!(matches!(
+        check_of(&outcome, 1).verdict,
+        Verdict::NotChecked { .. }
+    ));
+    assert!(matches!(
+        check_of(&outcome, 2).verdict,
+        Verdict::ChangedNotExplained { .. }
+    ));
+    assert_eq!(outcome.failures(), vec![check_of(&outcome, 2).line()]);
+    assert_eq!(
+        check_of(&outcome, 1).line(),
+        format!(
+            "TOK1 ({}): NOT CHECKED: the call read_state to {} failed: the fake network refused (approved module hash {}, controllers [{}])",
+            ledger(1),
+            ledger(1),
+            hash(1),
+            approved_controller(1)
+        )
+    );
+
+    // A rewritten history stands when the approvals fail after it.
+    let mut dex = FakeDex::installed();
+    dex.approve(1, LedgerKind::Dfinity);
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut token = ov.token(TokenId(0)).unwrap();
+        token.ledger_module_hash = None;
+        ov.set_token(TokenId(0), token);
+        EventKind::PauseChanged {
+            by: PauseBy::Sns,
+            paused: Default::default(),
+        }
+    });
+    let source = FakeSource::new(dex);
+    let pins = crate::pins::Pins {
+        tip: Some(crate::pins::TipPin {
+            events: 1,
+            tip: hash(0x99),
+        }),
+        ..pins()
+    };
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+        &pins,
+    ))
+    .unwrap_err();
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(failed[0].starts_with("history: the first 1 events chain to "));
+    assert!(matches!(**then, CommandError::Approvals(_)));
+}
+
+#[test]
+fn review_an_sns_w_answer_that_does_not_verify_stops_ledgers() {
+    // Ledger 1 has new controllers; ledger 2 has new code, and SNS-W's answer about it does
+    // not verify, for its SNSes or for the upgrade path. The run stops (exit 1) with ledger
+    // 1's failure standing, never as a ledger not checked (exit 2).
+    for method in ["list_deployed_snses", "list_upgrade_steps"] {
+        let source = FakeSource::session();
+        set_ledger(&source, 1, Some(hash(1)), vec![user(0x99)]);
+        upgrade(&source, 2);
+        sns(&source, &[2]);
+        main_path(&source, &[0x02, 0x77]);
+        source.untrusted.set(Some(method));
+        let error = run(ledgers(
+            &source,
+            &mut Reviewed::default(),
+            None,
+            DEFAULT_MAX_EVENTS,
+            &pins(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.exit_code(), 1, "{method}");
+        let CommandError::FailedThenStopped { failed, then } = &error else {
+            panic!("{method}: {error:?}");
+        };
+        assert_eq!(failed.len(), 1, "{method}");
+        assert!(
+            failed[0].starts_with(&format!("TOK1 ({}): changed and NOT explained", ledger(1))),
+            "{method}: {failed:?}"
+        );
+        assert!(
+            matches!(**then, CommandError::Source(SourceError::Untrusted { ref answer, .. }) if answer.contains(method)),
+            "{method}: {then:?}"
+        );
+    }
+
+    // Alone, it stops the run with exit 1 too.
+    let source = FakeSource::session();
+    upgrade(&source, 1);
+    source.untrusted.set(Some("list_deployed_snses"));
+    let error = run(ledgers(
+        &source,
+        &mut Reviewed::default(),
+        None,
+        DEFAULT_MAX_EVENTS,
+        &pins(),
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::Source(SourceError::Untrusted { .. })
+    ));
+    assert_eq!(error.exit_code(), 1);
 }

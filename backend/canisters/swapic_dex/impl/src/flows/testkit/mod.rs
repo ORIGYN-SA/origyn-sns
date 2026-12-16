@@ -29,10 +29,11 @@ use swapic_dex_core::types::{
 };
 
 use crate::custody::{with_waiting, Custody};
+use crate::env::Env;
 use crate::ledger::LedgerOutcome;
 use crate::lifecycle::install;
 use crate::state::{mutate_state, read_state, StableStore};
-use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger};
+use crate::testing::{init_args, ledger, token_info, user, TestEnv, TestLedger, GOVERNANCE};
 
 pub type TestCustody = Custody<TestEnv, TestLedger>;
 
@@ -84,6 +85,15 @@ fn commit_direct(env: &TestEnv, kind: EventKind, changes: Changes) {
     mutate_state(|state| state.commit(env, kind, changes)).unwrap();
 }
 
+/// Commits `changes` with `kind` as SNS governance, the only caller that may send it; the
+/// env's caller is the same afterwards.
+fn commit_as_governance(env: &TestEnv, kind: EventKind, changes: Changes) {
+    let caller = env.caller();
+    env.set_caller(GOVERNANCE);
+    commit_direct(env, kind, changes);
+    env.set_caller(caller);
+}
+
 fn changes(write: impl FnOnce(&mut Overlay<'_, StableStore<DefaultMemoryImpl>>)) -> Changes {
     read_state(|state| {
         let mut overlay = Overlay::new(&state.store);
@@ -115,7 +125,7 @@ pub fn approve_info(env: &TestEnv, info: TokenInfo) -> TokenId {
         ledger_controllers: token.ledger_controllers,
         ledger_module_hash: token.ledger_module_hash,
     };
-    commit_direct(env, kind, changes);
+    commit_as_governance(env, kind, changes);
     id
 }
 
@@ -162,7 +172,7 @@ pub fn set_paused(env: &TestEnv, switch: PauseSwitch, paused: bool) {
         by: PauseBy::Sns,
         paused: config.paused,
     };
-    commit_direct(env, kind, changes(|overlay| overlay.set_config(config)));
+    commit_as_governance(env, kind, changes(|overlay| overlay.set_config(config)));
 }
 
 /// Pauses or resumes one token, as an SNS proposal would.
@@ -175,7 +185,7 @@ pub fn pause_token(env: &TestEnv, token: TokenId, paused: bool) {
         paused,
         by: TokenPauseBy::Sns,
     };
-    commit_direct(env, kind, changes);
+    commit_as_governance(env, kind, changes);
 }
 
 /// Changes the limits, as an SNS proposal would.
@@ -183,7 +193,7 @@ pub fn set_limits(env: &TestEnv, change: impl FnOnce(&mut Limits)) {
     let mut config = config();
     change(&mut config.limits);
     let limits = config.limits;
-    commit_direct(
+    commit_as_governance(
         env,
         EventKind::LimitsSet { limits },
         changes(|overlay| overlay.set_config(config)),
@@ -218,7 +228,7 @@ pub fn create_pool_at(custody: &TestCustody, a: u8, b: u8, sqrt_price_x96: U256)
 pub fn set_protocol_fee(env: &TestEnv, divisor: u8) {
     let mut config = config();
     config.protocol_fee_divisor = divisor;
-    commit_direct(
+    commit_as_governance(
         env,
         EventKind::ProtocolFeeSet { divisor },
         changes(|overlay| overlay.set_config(config)),

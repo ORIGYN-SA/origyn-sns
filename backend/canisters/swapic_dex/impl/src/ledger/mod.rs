@@ -58,8 +58,8 @@ pub enum LedgerOutcome<T, E = Infallible> {
     /// The call reached the ledger, which rejected it or failed (`CanisterReject`,
     /// `CanisterError`: an explicit reject, a trap, a stopped ledger). Neither code proves
     /// that nothing ran: a ledger can commit a transfer, await a call of its own and then
-    /// trap or reject, so the transfer may have happened. Custody decides by the ledger's
-    /// kind.
+    /// trap or reject, so the transfer may have happened. DFINITY's ledgers do so when they
+    /// archive old blocks. Custody treats it as an unknown answer on every ledger kind.
     CalleeFailed {
         reject_code: u32,
         message: ErrorText,

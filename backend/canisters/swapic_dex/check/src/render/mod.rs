@@ -3,6 +3,7 @@
 
 use candid::{Int, Nat, Principal};
 use swapic_dex_api_canister::Account as WireAccount;
+use swapic_dex_core::governance::is_hidden;
 use swapic_dex_core::types::Account;
 
 #[cfg(test)]
@@ -21,6 +22,23 @@ pub fn int(value: &Int) -> String {
 /// Text in quotes, with control characters escaped.
 pub fn text(value: &str) -> String {
     format!("{value:?}")
+}
+
+/// `value` with the backslash and every character `is_hidden` names (controls such as the
+/// newline and ESC, format characters, the line and paragraph separators, the default
+/// ignorables) written as `\u{..}`. Text from the DEX, a node, a gateway or a ledger can
+/// then neither start a line of the output nor reach the terminal as a command.
+pub fn visible(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character == '\\' || is_hidden(character) {
+                character.escape_unicode().to_string()
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
 }
 
 /// `none`, or the value.

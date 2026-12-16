@@ -286,8 +286,10 @@ fn exact_input<S: Store>(
     Ok((run, landed))
 }
 
-/// Exact output: the route produces the amount plus the fee for a wallet, must stay within
-/// the maximum input, and only then is the input debited.
+/// Exact output: the caller's DEX balance must hold the maximum input before any math runs,
+/// as exact input debits its input first, so a caller without the tokens cannot make the DEX
+/// walk the route. The route then produces the amount plus the fee for a wallet, must stay
+/// within the maximum input, and only then is the input debited.
 fn exact_output<S: Store>(
     ov: &mut Overlay<'_, S>,
     route: &ValidatedRoute,
@@ -296,6 +298,14 @@ fn exact_output<S: Store>(
     out_fee: u128,
     budget: &mut StepBudget,
 ) -> Result<(RouteRun, u128), SwapFailure> {
+    let balance = ov.balance(&args.from, route.token_in());
+    if balance < args.limit {
+        return Err(SwapFailure::InsufficientDexBalance {
+            token: route.token_in(),
+            balance,
+            required: args.limit,
+        });
+    }
     let produce = match args.to {
         Destination::DexBalance(_) => args.amount,
         Destination::Wallet(_) => args

@@ -7,7 +7,9 @@ use candid::{encode_one, CandidType, Nat};
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::TransferArg;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
-use swapic_dex_api_canister::{LimitsUpdate, SettingsAction};
+use swapic_dex_api_canister::deposit::DepositError;
+use swapic_dex_api_canister::withdraw::WithdrawError;
+use swapic_dex_api_canister::{CommonError, LimitsUpdate, SettingsAction};
 use swapic_dex_core::events::EventKind;
 use swapic_dex_core::journal::{LedgerError, LedgerReply};
 use swapic_dex_core::types::TransferId;
@@ -101,7 +103,8 @@ fn fix_withdrawal_takeover_with_lowered_timeout_pays_once() {
         assert!(!c.finished(&call));
         assert_eq!(fake.received_through(Method::Transfer).len(), 1);
 
-        // A's wait ends with its answer lost: the withdrawal waits for the settle timer.
+        // A's wait ends with its answer lost: the withdrawal waits for the settle timer. The
+        // lost answer closed the token, so the first run only reads the fee and reopens it.
         c.advance(20);
         let id = CustodyEnv::pending_withdrawal(c.outcome(call));
         let mut runs = 0;
@@ -128,6 +131,18 @@ fn fix_withdrawal_takeover_with_lowered_timeout_pays_once() {
             "the DEX never saw B execute"
         );
 
+        // B's lost answer closed the token: the first settle run only reads the fee and
+        // reopens it, and sends nothing.
+        let down = CommonError::LedgerDown {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.withdraw(alice(), token, AMOUNT, None),
+            Err(WithdrawError::Rejected(down))
+        );
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
+        assert_eq!(fake.received_through(Method::Transfer).len(), 2);
         // The next identical call gets Duplicate of B, and the record closes as paid.
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
@@ -205,8 +220,20 @@ fn fix_landed_deposit_resend_refused_for_its_fee_waits_and_credits_once() {
         assert_executed(&c.dex.propose_settings(vec![refresh]));
         assert_eq!(c.fee_of(token), NEW_FEE);
 
-        // The resend names the first fee and gets BadFee: the record waits.
+        // The lost answer closed the token: the first settle run only reads the fee and
+        // reopens it, and sends nothing.
+        let down = CommonError::LedgerDown {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.deposit(alice(), token, AMOUNT),
+            Err(DepositError::Rejected(down))
+        );
         let calls = fake.received().len();
+        c.run_settle_timer();
+        assert_eq!(fake.received().len(), calls);
+        assert_eq!(c.status_of(id), Open::Pending);
+        // The resend names the first fee and gets BadFee: the record waits.
         c.run_settle_timer();
         let resent = fake.received()[calls..].to_vec();
         let [Received {
@@ -308,6 +335,18 @@ fn fix_landed_deposit_resend_refused_for_its_fee_is_stuck_after_the_window() {
         c.approve_dex(token, alice(), AMOUNT + new_fee);
         let spare = c.wallet(token, alice());
 
+        // The lost answer closed the token: the first settle run only reads the fee and
+        // reopens it, and sends nothing.
+        let down = CommonError::LedgerDown {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.deposit(alice(), token, AMOUNT),
+            Err(DepositError::Rejected(down))
+        );
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
+        assert_eq!(c.wallet(token, alice()), spare);
         // The resend names the first fee and gets BadFee: the record waits.
         c.run_settle_timer();
         let refused = |kind: &EventKind| {

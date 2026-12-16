@@ -257,7 +257,7 @@ impl FakeLedger {
     }
 
     /// The ICRC-2 checks the DEX made when an approval proposal read this ledger: one in the
-    /// validator and one in the executor.
+    /// executor; the validator reads no ledger.
     pub fn approval_checks(&self) -> Vec<Received> {
         self.received_all()
             .into_iter()

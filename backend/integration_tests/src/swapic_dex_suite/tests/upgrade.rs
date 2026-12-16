@@ -312,18 +312,25 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
             subaccount: None,
         };
         c.deposit_ok(token, alice(), 100_000);
+        // Each lost answer closes the token until a settle run's fee read opens it; that run
+        // sends nothing again.
         let withdrawal = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         c.ready_to_deposit(token, bob(), 2_000);
         let deposit = c.lost_deposit(bob(), token, 2_000);
+        c.run_settle_timer();
+        assert_eq!(c.status_of(withdrawal), Open::Pending);
         // A deposit whose callback trapped after the ledger took it: only its waiting entry
         // is left.
         c.ready_to_deposit(token, dave, 3_000);
         c.trap_after_next_ledger_call();
         let call = c.submit_deposit(dave, token, 3_000);
         assert!(c.raw_outcome(call).is_err());
-        // A Stuck withdrawal of another token stays open across the upgrade.
+        // A Stuck withdrawal of another token stays Stuck across the upgrade; it holds no room,
+        // so it is not counted open.
         c.deposit_ok(c.fake_other, alice(), 100_000);
         let stuck = c.lost_withdrawal(alice(), c.fake_other, 1_000);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
         let before = c.custody();
         assert_eq!(before.waiting.len(), 1);
 
@@ -335,9 +342,8 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
         let after = c.custody();
         assert!(after.timer_at.is_some());
         assert_eq!(after.waiting, before.waiting);
-        let mut expected = vec![(token.ledger, 3), (c.fake_other.ledger, 1)];
-        expected.sort();
-        assert_eq!(open_counts(c), expected);
+        assert_eq!(open_counts(c), vec![(token.ledger, 3)]);
+        assert_eq!(c.status_of(stuck), Open::Stuck);
 
         // Every transfer started before the upgrade settles once.
         c.advance(TIMEOUT_SECONDS);
@@ -350,7 +356,7 @@ fn hardening_51_an_upgrade_with_open_transfers_starts_the_settle_timer_again() {
         assert_eq!(c.balance(bob(), token), 2_000);
         assert_eq!(c.balance(dave, token), 3_000);
         assert_eq!(c.status_of(stuck), Open::Stuck);
-        assert_eq!(open_counts(c), vec![(c.fake_other.ledger, 1)]);
+        assert_eq!(open_counts(c), vec![]);
     });
 }
 
@@ -371,8 +377,11 @@ fn an_upgrade_that_resolves_a_pending_transfer_fails_and_the_transfer_still_sett
             }]));
 
         // Only a Stuck transfer can be resolved: the old code runs on, and the DEX settles
-        // the transfer itself.
+        // the transfer itself. The lost answer closed the token: the first settle run's fee
+        // read opens it, and the next sends the call again.
         assert_unchanged(&c.dex, &config, &events);
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert_eq!(c.transfer(id), None);

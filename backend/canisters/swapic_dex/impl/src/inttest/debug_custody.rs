@@ -23,7 +23,8 @@ pub struct DebugWaitingDeposit {
 pub struct DebugCustody {
     /// When the settle timer runs next, if it is scheduled.
     pub timer_at: Option<u64>,
-    /// The open transfers of each token: journal records and waiting deposits.
+    /// The open transfers of each token: journal records that are not Stuck, and waiting
+    /// deposits. A Stuck record holds no room, so it is not counted.
     pub open: Vec<(Principal, u32)>,
     pub waiting: Vec<DebugWaitingDeposit>,
 }

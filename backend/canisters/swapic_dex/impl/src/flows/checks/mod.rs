@@ -26,13 +26,14 @@ use swapic_dex_core::types::{
     Account, Config, PauseSwitch, PoolId, PoolState, PositionId, PositionState, TokenId,
 };
 
+use crate::custody::MAX_AMOUNT;
 use crate::wire::{
     account_from_wire, account_to_wire, internal_error, liquidity_failure, nat_from_u128,
     pause_switch_to_wire, pool_key_failure, route_error, u128_from_nat,
 };
 
 /// The largest swap amount, as the API states: `i128::MAX`, as Uniswap's signed amounts.
-pub const MAX_SWAP_AMOUNT: u128 = i128::MAX.unsigned_abs();
+pub const MAX_SWAP_AMOUNT: u128 = MAX_AMOUNT;
 
 /// An amount argument, by its name in the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +188,7 @@ impl CheckedAdd {
 
 /// The checks of `swap`: the deadline, the swaps switch, the route's paused tokens, the
 /// deposits and withdrawals switches a wallet needs, the amounts, the accounts, the
-/// recipient, then the route.
+/// recipient, the route, then an exact output's maximum input.
 pub fn check_swap(
     store: &impl Store,
     caller: Principal,
@@ -216,6 +217,7 @@ pub fn check_swap(
         .and_then(|info| info.minting_account);
     recipient(&to, dex, &[minting_account])?;
     let route = wire.validate(store)?;
+    zero_maximum(&route, limit)?;
     Ok(CheckedSwap {
         route,
         ledger_in,
@@ -392,8 +394,8 @@ pub fn check_collect_fees(
     })
 }
 
-/// A stand-in for a wallet deposit not made yet, so that a dry run credits what the deposit
-/// will.
+/// A stand-in for a wallet deposit not made yet, so that the liquidity add's dry run credits
+/// what the deposit will.
 pub fn provisional_receipt(token: TokenId, from: Account, amount: u128) -> DepositReceipt {
     DepositReceipt {
         token,
@@ -511,6 +513,21 @@ fn nonzero(argument: AmountArgument, value: &Nat, max: u128) -> Result<u128, Amo
     }
 }
 
+/// An exact output takes at least 1 of its input, so a maximum input of 0 can never run: it is
+/// refused with `TooMuchRequested` before any deposit, admission or math. From a wallet
+/// nothing could be deposited (`deposit_amount` would be 0), and from a DEX balance the route
+/// would be walked with no tokens. The route is not walked, so `amount_in` is that least
+/// input, 1. Exact input's deposit is its input, which `swap_amounts` refuses at 0.
+fn zero_maximum(route: &ValidatedRoute, limit: u128) -> Result<(), Refusal<SwapFailure>> {
+    match (route.mode(), limit) {
+        (SwapMode::ExactOutput, 0) => Err(Refusal::Failure(SwapFailure::TooMuchRequested {
+            amount_in: nat_from_u128(1),
+            amount_in_maximum: nat_from_u128(0),
+        })),
+        _ => Ok(()),
+    }
+}
+
 /// A swap's fixed amount and its limit: exact input's input and minimum output, exact
 /// output's output and maximum input.
 fn swap_amounts(route: &api::SwapRoute) -> Result<(u128, u128), AmountError> {
@@ -531,13 +548,15 @@ fn swap_amounts(route: &api::SwapRoute) -> Result<(u128, u128), AmountError> {
     }
 }
 
+/// The amounts of an add, each at most `MAX_AMOUNT` as swap amounts are: the desired amounts
+/// are what a wallet source deposits.
 fn liquidity_amounts(amounts: &api::LiquidityAmounts) -> Result<LiquidityAmounts, AmountError> {
     use AmountArgument::{Amount0Desired, Amount0Min, Amount1Desired, Amount1Min};
     Ok(LiquidityAmounts {
-        amount0_desired: amount(Amount0Desired, &amounts.amount0_desired, u128::MAX)?,
-        amount1_desired: amount(Amount1Desired, &amounts.amount1_desired, u128::MAX)?,
-        amount0_min: amount(Amount0Min, &amounts.amount0_min, u128::MAX)?,
-        amount1_min: amount(Amount1Min, &amounts.amount1_min, u128::MAX)?,
+        amount0_desired: amount(Amount0Desired, &amounts.amount0_desired, MAX_AMOUNT)?,
+        amount1_desired: amount(Amount1Desired, &amounts.amount1_desired, MAX_AMOUNT)?,
+        amount0_min: amount(Amount0Min, &amounts.amount0_min, MAX_AMOUNT)?,
+        amount1_min: amount(Amount1Min, &amounts.amount1_min, MAX_AMOUNT)?,
     })
 }
 
