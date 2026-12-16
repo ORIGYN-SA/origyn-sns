@@ -287,7 +287,7 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 
 /// Refuses `LedgerDown` for the first token of `openings` whose ledger is down. Nothing is
 /// admitted or written before it.
-fn check_ledgers_up(openings: &[Opening]) -> Result<(), CommonError> {
+pub fn check_ledgers_up(openings: &[Opening]) -> Result<(), CommonError> {
     match openings
         .iter()
         .find(|opening| heap::is_down(opening.token()))

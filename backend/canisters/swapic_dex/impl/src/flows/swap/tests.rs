@@ -2049,3 +2049,55 @@ fn fix_review_a_dex_balance_swap_is_admitted_before_its_route_is_built() {
     assert_eq!(used_room(market.tokens[2]), 0);
     assert_eq!(balance(alice(), market.tokens[0]), 1_000);
 }
+
+/// Review R4: the output's ledger goes down while a wallet swap's deposit is on its way (a
+/// lost answer to bob's withdrawal of that token closes its switch). The deposit lands, the
+/// swap does not run and the deposit goes back with `LedgerDown`: nothing is sent to the
+/// output's ledger.
+#[test]
+fn fix_review_a_wallet_swap_whose_output_ledger_went_down_sends_the_deposit_back() {
+    let market = market();
+    let held = market.icrc.hold_transfer_from();
+    let args = exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet());
+    let mut call = {
+        let custody = market.custody.clone();
+        start(async move { swap(&custody, &args).await })
+    };
+    fund(&market.env, bob(), market.tokens[1], 10_000);
+    market.env.set_caller(bob().owner);
+    market.icrc.reply_transfer(lost());
+    let pending = run(market.custody.withdraw(api::withdraw::WithdrawArgs {
+        token: ledger(2),
+        amount: nat(1_000),
+        subaccount: None,
+        to: None,
+    }));
+    assert!(pending.is_ok(), "{pending:?}");
+    market.env.set_caller(alice().owner);
+
+    let (start, calls) = (log_len(), market.icrc.calls().len());
+    market.icrc.reply_transfer(executed_at(8));
+    held.send(executed_at(7)).unwrap();
+    let reply = call.poll().unwrap();
+    let Err(SwapError::Refunded { error, refund }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, SwapFailure::LedgerDown { token: ledger(2) });
+    let WireDelivery::Wallet(refund) = *refund else {
+        panic!("the refund goes to the wallet: {refund:?}");
+    };
+    assert_eq!((refund.token, amount(&refund.amount)), (ledger(1), 990));
+    let sent = &market.icrc.calls()[calls..];
+    assert!(
+        matches!(sent, [LedgerCall::Transfer { ledger: to, .. }] if *to == ledger(1)),
+        "{sent:?}"
+    );
+    let reasons = refunds_since(start);
+    assert!(
+        matches!(&reasons[..], [RefundReason::OperationFailed { .. }]),
+        "{reasons:?}"
+    );
+    assert_eq!(swaps_since(start), 0);
+    assert_eq!(balance(alice(), market.tokens[0]), 0);
+    assert_books();
+}

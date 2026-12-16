@@ -23,6 +23,7 @@
 use std::cell::RefCell;
 use std::num::NonZeroU128;
 use std::rc::{Rc, Weak};
+use std::slice;
 
 use candid::{Nat, Principal};
 use futures::future::join_all;
@@ -51,8 +52,8 @@ use super::heap::{self, Counted, Held, HoldGuard, LandedGuard, Reservation};
 use super::waiting::{DepositRequest, WaitingDeposit};
 use super::withdrawals::SaveError;
 use super::{
-    icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody, Opening,
-    MAX_AMOUNT,
+    check_ledgers_up, icrc_account, remove_waiting, repeated, usable_token, with_waiting, Custody,
+    Opening, MAX_AMOUNT,
 };
 use crate::env::Env;
 use crate::guards::{reject_anonymous, InFlightGuard};
@@ -181,8 +182,12 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let (request, ledger, _guard) = self
             .start_deposit(caller, &args)
             .map_err(DepositError::Rejected)?;
-        // After an allowance read, the deposit's checks and the log's exit share run again on
-        // what holds then.
+        // After an allowance read, the deposit's checks, the log's exit share and the token's
+        // switch run again on what holds then: no deposit is sent to a ledger that went down.
+        let opening = Opening::Deposit {
+            token: request.token,
+            ledger,
+        };
         let still_admitted = || {
             read_state(|state| {
                 checked_deposit(&state.store, caller, &args)?;
@@ -191,7 +196,8 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
                 } else {
                     Err(CommonError::EventLogNearlyFull)
                 }
-            })
+            })?;
+            check_ledgers_up(slice::from_ref(&opening))
         };
         let outcome = self
             .deposit_one(request, &DepositHolds::default(), &still_admitted)

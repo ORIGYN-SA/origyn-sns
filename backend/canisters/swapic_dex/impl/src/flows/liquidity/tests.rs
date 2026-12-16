@@ -2380,3 +2380,61 @@ fn fix_review_a_refused_delivery_goes_back_to_the_owner() {
     assert!(records().is_empty());
     assert_books();
 }
+
+/// Review R4: a wallet add of 1/6, token 6 on a ledger of another kind, whose ledger goes down
+/// during token 6's allowance read (a lost answer to bob's withdrawal of token 6 closes its
+/// switch). No deposit of token 6 is sent: the add is refused with `LedgerDown`, and token 1's
+/// landed deposit goes back.
+#[test]
+fn fix_review_a_ledger_down_during_the_allowance_read_refunds_the_landed_leg() {
+    let market = market();
+    let [token1, ..] = market.tokens;
+    let token6 = approve_info(
+        &market.env,
+        TokenInfo {
+            ledger_kind: LedgerKind::Other,
+            ..token_info(ledger(6))
+        },
+    );
+    create_pool(&market.custody, 1, 6);
+    fund(&market.env, bob(), token6, 10_000);
+    let read = market.icrc.hold_allowance();
+    market.icrc.reply_transfer_from(executed_at(11));
+    let args = open_args((1, 6), 1_000, 1_000, wallet());
+    let custody = market.custody.clone();
+    let mut call = start(async move { open_position(&custody, &args).await });
+    assert!(call.poll().is_none(), "the read waits");
+
+    market.env.set_caller(bob().owner);
+    market.icrc.reply_transfer(lost());
+    let lost_withdrawal = run(market.custody.withdraw(api::withdraw::WithdrawArgs {
+        token: ledger(6),
+        amount: nat(1_000),
+        subaccount: None,
+        to: None,
+    }));
+    assert!(lost_withdrawal.is_ok(), "{lost_withdrawal:?}");
+    market.env.set_caller(alice().owner);
+
+    market.icrc.reply_transfer(executed_at(12));
+    read.send(allowed()).unwrap();
+    let reply = call.poll().unwrap();
+    let Err(AddLiquidityError::Refunded { error, refunds }) = reply else {
+        panic!("the landed leg goes back: {reply:?}");
+    };
+    assert_eq!(error, LiquidityFailure::LedgerDown { token: ledger(6) });
+    assert_eq!(refunds.len(), 1);
+    let sent: Vec<Principal> = market
+        .icrc
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            LedgerCall::TransferFrom { ledger, .. } => Some(ledger),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [ledger(1)], "no deposit of token 6 was sent");
+    assert_eq!(used_room(token1), 0);
+    assert_eq!(balance(alice(), token6), 0);
+    assert_books();
+}

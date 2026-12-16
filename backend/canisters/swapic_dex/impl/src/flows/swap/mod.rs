@@ -3,8 +3,9 @@
 //! and the caps before the route is walked. From DEX balances: then the core swap on an
 //! overlay and the commit, with no await between them. From a wallet: the wallet deposit of
 //! the route's input, then the checks and the core swap once, on fresh state, in one commit
-//! that also credits the deposit, or the deposit's refund when the swap cannot run. Then the
-//! withdrawals of the output and of an exact output's unused input, sent together.
+//! that also credits the deposit, or the deposit's refund when the swap cannot run or its
+//! wallet output's ledger went down meanwhile. Then the withdrawals of the output and of an
+//! exact output's unused input, sent together.
 //!
 //! Once the swap is committed the reply is `Ok`, with each withdrawal's status, so a retry
 //! never swaps twice.
@@ -28,7 +29,8 @@ use super::{
     unsaved_failure, GivenBack,
 };
 use crate::custody::{
-    Custody, DepositOutcome, LandedDeposit, Opening, Reservation, Unsaved, LOST_NOT_SAVED_MESSAGE,
+    check_ledgers_up, Custody, DepositOutcome, LandedDeposit, Opening, Reservation, Unsaved,
+    LOST_NOT_SAVED_MESSAGE,
 };
 use crate::env::Env;
 use crate::guards::reject_anonymous;
@@ -69,15 +71,23 @@ where
     let output = matches!(checked.args.to, Destination::Wallet(_))
         .then(|| custody.reserve_withdrawal(checked.route.token_out()));
     // A deposit that awaits an allowance read runs the swap's checks again before it is sent,
-    // and the log's exit share.
-    let still_admitted = || check_now().map(drop).and_then(|()| check_entry_room());
+    // the log's exit share, and whether the ledgers of the swap are still up.
+    let still_admitted = || {
+        check_now()
+            .map(drop)
+            .and_then(|()| check_entry_room())
+            .and_then(|()| check_ledgers_up(&reached(&checked)).map_err(SwapFailure::from))
+    };
     let landed = deposit(custody, &checked, &still_admitted).await?;
     let block = DepositBlock {
         token: checked.ledger_in,
         block_index: nat_from_u128(landed.block_index()),
     };
     let paid = Paid { landed, block };
-    match build_now(Some(paid.landed.receipt())) {
+    // The output's ledger may have closed while the deposit was on its way: a wallet output is
+    // never sent to a ledger that is down, the deposit goes back instead.
+    let built = output_up(&checked).and_then(|()| build_now(Some(paid.landed.receipt())));
+    match built {
         Ok(built) => finish(custody, built, Some(paid), output).await,
         Err(failure) => {
             drop(output);
@@ -154,6 +164,16 @@ fn reached(checked: &CheckedSwap) -> Vec<Opening> {
         ledger: checked.ledger_out,
     });
     input.into_iter().chain(output).collect()
+}
+
+/// Refuses `LedgerDown` when the swap delivers to a wallet and the output's ledger is down.
+/// Admission checked it, but a wallet source awaits its deposit after that.
+fn output_up(checked: &CheckedSwap) -> Result<(), SwapFailure> {
+    let output: Vec<Opening> = reached(checked)
+        .into_iter()
+        .filter(|opening| !opening.is_deposit())
+        .collect();
+    check_ledgers_up(&output).map_err(SwapFailure::from)
 }
 
 /// The wallet deposit of the route's input.

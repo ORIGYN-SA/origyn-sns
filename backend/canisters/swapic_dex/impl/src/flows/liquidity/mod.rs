@@ -38,7 +38,7 @@ use super::{
     admit, check_entry_room, commit_failure, deposit_blocks, deposit_requests, give_back,
     next_commit, operation_failed, unsaved_failure, GivenBack,
 };
-use crate::custody::{Custody, DepositOutcome, LandedDeposit, Opening, Unsaved};
+use crate::custody::{check_ledgers_up, Custody, DepositOutcome, LandedDeposit, Opening, Unsaved};
 use crate::env::Env;
 use crate::guards::reject_anonymous;
 use crate::ledger::LedgerClient;
@@ -256,12 +256,14 @@ where
     let requests = deposit_requests(checked.add.from(), Purpose::AddLiquidity, wallet(&checked));
     let tokens: Vec<TokenId> = requests.iter().map(|request| request.token).collect();
     // A deposit that awaits an allowance read runs the add's checks again before it is sent,
-    // and the log's exit share.
+    // the log's exit share, and whether the ledgers of the add are still up: no leg is sent
+    // to a ledger that went down meanwhile.
     let still_admitted = || {
         read_state(|state| call.check(&state.store, caller, custody.env().now()))
             .map(drop)
             .map_err(Refusal::into_failure)
             .and_then(|()| check_entry_room())
+            .and_then(|()| check_ledgers_up(&reached(&checked)).map_err(LiquidityFailure::from))
     };
     let outcomes = custody.deposit_all(requests, &still_admitted).await;
     let Deposits { landed, failed } = sort(&checked, tokens.into_iter().zip(outcomes));
