@@ -438,10 +438,11 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
         assert_eq!(before.code, 1, "{}{}", before.stdout, before.stderr);
         let new_code_line = line_of(&before.stdout, c.fake.ledger);
         assert!(
-            new_code_line.contains(": changed and NOT explained: "),
+            new_code_line.contains(&format!(
+                ": NOT CHECKED: the code changed to {new_hash} and SNS-W did not answer ("
+            )),
             "{new_code_line}"
         );
-        assert!(new_code_line.contains(&format!("now module hash {new_hash}")));
         let new_controllers_line = line_of(&before.stdout, c.fake_other.ledger);
         assert!(
             new_controllers_line.contains(&format!(
@@ -451,9 +452,9 @@ fn row_17_a_ledger_with_new_code_or_new_controllers_is_not_explained_until_revie
             "{new_controllers_line}"
         );
         assert!(line_of(&before.stdout, c.icrc.ledger).ends_with(": unchanged"));
-        assert!(before
-            .stdout
-            .ends_with("result: FAILED, 2 ledgers changed and not explained\n"));
+        assert!(before.stdout.ends_with(
+            "result: FAILED, 1 ledgers changed and not explained, 1 ledger not checked\n"
+        ));
 
         assert_eq!(wrong_controllers.code, 2);
         assert!(
