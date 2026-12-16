@@ -1,5 +1,5 @@
 //! The admission items of the fix round, on PocketIC: deposits on a ledger of another kind
-//! whose answers are lost, Stuck at once, fill only their part of a token's room, so
+//! whose answers are lost, Stuck at once, hold no place in a token's room, so deposits and
 //! withdrawals of the token still start (FR12); and a deposit costs the same with 500 deposit
 //! calls waiting as with none, because admission reads counts and never the waiting list.
 
@@ -58,11 +58,12 @@ fn recorded(name: &str, measured: u128, recorded: u128) {
     );
 }
 
-/// On a ledger of another kind a lost deposit answer is Stuck at once, and it holds a place in
-/// its token's room until an SNS upgrade. With a room of 8 and at most 4 open deposits a payer:
-/// a payer with no allowance opens nothing, a stopped ledger opens nothing, Stuck deposits fill
-/// at most 6 places, and withdrawals of the token still start. Stuck records leave their
-/// payer's open deposits (the owner's decision of 2026-12-11), so one payer makes all 6.
+/// On a ledger of another kind a lost deposit answer is Stuck at once. A Stuck record holds no
+/// place in its token's room: it counts only against its payer, at most 32 a payer and token.
+/// With a room of 8 and at most 4 open deposits a payer: a payer with no allowance opens
+/// nothing; a stopped ledger opens nothing and closes the token until the ledger answers the
+/// settle timer's fee read; bob's 6 Stuck deposits leave the room empty, so his next deposit,
+/// another payer's and alice's withdrawals all go through.
 #[test]
 fn fix_stuck_deposits_leave_room_for_withdrawals() {
     let limits = Limits {
@@ -87,7 +88,8 @@ fn fix_stuck_deposits_leave_room_for_withdrawals() {
             c.deposit(unfunded, token, AMOUNT),
             Err(DepositError::DepositFailed(refused))
         );
-        // A stopped ledger refuses the read: nothing opens either.
+        // A stopped ledger refuses the read: nothing opens either, and the token stays closed
+        // after the ledger starts again, until the settle timer's fee read gets an answer.
         c.stop_ledger(token);
         let reply = c.deposit(bob(), token, AMOUNT);
         assert!(
@@ -95,33 +97,38 @@ fn fix_stuck_deposits_leave_room_for_withdrawals() {
             "{reply:?}"
         );
         c.start_ledger(token);
+        let down = CommonError::LedgerDown {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.deposit(bob(), token, AMOUNT),
+            Err(DepositError::Rejected(down))
+        );
+        c.run_settle_timer();
         assert_eq!(fake.received_through(Method::TransferFrom).len(), sent);
         assert_eq!(open_of(c, token), 0);
 
-        // Lost answers: bob's Stuck deposits never count against his cap of 4, so his 6 fill
-        // the 6 places of 8 that deposits may use. Then his next deposit and another payer's
-        // are refused.
-        ready_for(c, token, bob(), 6);
+        // Lost answers: bob's 6 Stuck deposits leave the room empty, and his next deposit and
+        // another payer's land.
+        ready_for(c, token, bob(), 7);
         let stuck: Vec<u64> = (0..6)
             .map(|_| c.lost_deposit(bob(), token, AMOUNT))
             .collect();
         for id in &stuck {
             assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");
         }
-        assert_eq!(open_of(c, token), 6);
-        let busy = Err(DepositError::Rejected(CommonError::TokenBusy {
-            token: token.ledger,
-        }));
-        assert_eq!(c.deposit(bob(), token, AMOUNT), busy);
+        assert_eq!(open_of(c, token), 0);
+        let landed = c.deposit(bob(), token, AMOUNT);
+        assert!(landed.is_ok(), "{landed:?}");
         let other = payer(5);
         ready_for(c, token, other, 1);
-        assert_eq!(c.deposit(other, token, AMOUNT), busy);
+        let landed = c.deposit(other, token, AMOUNT);
+        assert!(landed.is_ok(), "{landed:?}");
 
-        // The quarter kept for exits: alice's withdrawals of the token still complete.
         for _ in 0..2 {
             CustodyEnv::completed_block(&c.withdraw(alice(), token, AMOUNT, None));
         }
-        assert_eq!(open_of(c, token), 6);
+        assert_eq!(open_of(c, token), 0);
         c.assert_bystander_unharmed();
     });
 }

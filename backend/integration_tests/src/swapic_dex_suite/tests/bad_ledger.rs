@@ -8,6 +8,7 @@ use candid::Nat;
 use icrc_ledger_types::icrc1::account::Account;
 use icrc_ledger_types::icrc1::transfer::TransferError;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
+use pocket_ic::common::rest::RawMessageId;
 use swapic_dex_api_canister::deposit::{self, DepositError};
 use swapic_dex_api_canister::withdraw::{self, WithdrawError};
 use swapic_dex_api_canister::{CommonError, LedgerKind, Limits, PauseState, TransferResolution};
@@ -21,7 +22,7 @@ use crate::swapic_dex_suite::setup::fake_ledger::{
     Method, Misbehaviour, OutgoingCall, Query, ReceivedArg,
 };
 use crate::swapic_dex_suite::setup::governance::{
-    approve_token, assert_failed, assert_refused, FakeSpec, SETTINGS,
+    approve_token, assert_failed, assert_refused, failure, FakeSpec, SETTINGS,
 };
 use crate::swapic_dex_suite::setup::resolving_args;
 
@@ -160,14 +161,12 @@ fn row_1_a_ledger_that_never_answers_blocks_only_its_own_token() {
                     assert_eq!(c.balance(bob(), token), 2_000);
                     CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
                 }
-                // Its Stuck transfers keep the token busy until an SNS upgrade resolves them.
+                // Its Stuck transfers wait for an SNS upgrade, but they hold no place in the
+                // token's room: the token works again.
                 LedgerKind::Other => {
                     settles_once_or_sticks(c, token, &[withdrawal, deposit]);
                     fake.release();
-                    assert_eq!(
-                        c.withdraw(alice(), token, 1_000, None),
-                        Err(WithdrawError::Rejected(busy))
-                    );
+                    CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
                 }
             }
         }
@@ -223,6 +222,9 @@ fn finding_c3_late_answer_pays_once() {
     });
 }
 
+/// Row 3: a ledger that traps. A ledger may trap after moving the tokens, so a trap is a lost
+/// answer on every ledger kind, and it closes the token until the ledger answers the settle
+/// timer's fee read. Both calls start before either trap answers.
 #[test]
 fn row_3_a_ledger_that_traps_on_every_call() {
     with_custody(|c| {
@@ -232,42 +234,41 @@ fn row_3_a_ledger_that_traps_on_every_call() {
             c.deposit_ok(token, alice(), 100_000);
             c.ready_to_deposit(token, bob(), 1_000);
             let lost = c.lost_withdrawal(alice(), token, 1_000);
-            let resends = match token.kind {
-                LedgerKind::Dfinity => 2,
-                LedgerKind::Other => 0,
-            };
-            fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1 + resends);
+            fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1);
             fake.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
-            let withdrawal = c.withdraw(alice(), token, 2_000, None);
-            let deposit = c.deposit(bob(), token, 1_000);
+            let withdrawal = c.submit_withdraw(alice(), token, 2_000, None);
+            let deposit = c.submit_deposit(bob(), token, 1_000);
+            c.rounds(5);
+            let withdrawal = CustodyEnv::pending_withdrawal(c.outcome(withdrawal));
+            let deposit = CustodyEnv::pending_deposit(c.outcome(deposit));
+            let down = CommonError::LedgerDown {
+                token: token.ledger,
+            };
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(down))
+            );
             match token.kind {
                 LedgerKind::Dfinity => {
-                    // A DFINITY ledger that traps ran nothing: the calls fail at once.
-                    assert!(
-                        matches!(withdrawal, Err(WithdrawError::LedgerCallFailed { .. })),
-                        "{withdrawal:?}"
-                    );
-                    assert!(
-                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
-                        "{deposit:?}"
-                    );
-                    assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
-                    assert_eq!(c.wallet(token, bob()), 1_000 + FAKE_FEE);
-                    // After a lost answer a trap proves nothing about the lost attempt.
-                    for _ in 0..resends {
-                        c.run_settle_timer();
-                        assert_eq!(c.status_of(lost), Open::Pending);
-                    }
+                    // While the token is closed the settle timer sends nothing again; its fee
+                    // read gets an answer and opens the token.
+                    let sent = fake.received().len();
                     c.run_settle_timer();
-                    assert_eq!(c.transfer(lost), None);
-                    assert_eq!(c.wallet(token, alice()), 1_000);
+                    assert_eq!(fake.received().len(), sent);
+                    for id in [lost, withdrawal, deposit] {
+                        assert_eq!(c.status_of(id), Open::Pending, "transfer {id}");
+                    }
+                    // The resends: Duplicate settles the lost one, and the trapped calls,
+                    // which ran nothing, run once now.
+                    c.run_settle_timer();
+                    for id in [lost, withdrawal, deposit] {
+                        assert_eq!(c.transfer(id), None, "transfer {id}");
+                    }
+                    assert_eq!(c.wallet(token, alice()), 3_000);
+                    assert_eq!(c.balance(alice(), token), 100_000 - 3_000 - 2 * FAKE_FEE);
+                    assert_eq!(c.balance(bob(), token), 1_000);
                 }
-                LedgerKind::Other => {
-                    // Another ledger may trap after moving the tokens: Stuck.
-                    let withdrawal = CustodyEnv::pending_withdrawal(withdrawal);
-                    let deposit = CustodyEnv::pending_deposit(deposit);
-                    settles_once_or_sticks(c, token, &[lost, withdrawal, deposit]);
-                }
+                LedgerKind::Other => settles_once_or_sticks(c, token, &[lost, withdrawal, deposit]),
             }
         }
         c.assert_bystander_unharmed();
@@ -326,14 +327,21 @@ fn row_5_an_oversized_reply_is_an_unknown_answer_and_the_heap_stays_flat() {
             "{heap:?}"
         );
 
-        // Over the limit the ledger's reply traps, which undoes its transfer: a definite
-        // reject on a DFINITY ledger, Stuck on another.
+        // Over the limit the ledger's reply traps, which undoes its transfer and the fake
+        // ledger's plan with it, so every try traps again. A trap is a lost answer on every
+        // ledger kind. On a DFINITY ledger the withdrawal waits and the token closes; the fee
+        // read opens it, and the resend traps and closes it again. Stuck on another.
         fake.misbehave_next(Method::Transfer, Misbehaviour::Oversized(OVER_LIMIT), 1);
-        let reply = c.withdraw(alice(), token, 1_000, None);
-        assert!(
-            matches!(reply, Err(WithdrawError::LedgerCallFailed { .. })),
-            "{reply:?}"
-        );
+        let id = CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
+        let down = Err(WithdrawError::Rejected(CommonError::LedgerDown {
+            token: token.ledger,
+        }));
+        assert_eq!(c.withdraw(alice(), token, 1_000, None), down);
+        c.run_settle_timer();
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
+        assert_eq!(c.transfer(id).unwrap().attempts, 2);
+        assert_eq!(c.withdraw(alice(), token, 1_000, None), down);
         assert_eq!(c.wallet(token, alice()), 5_000);
         let other = c.fake_other;
         c.deposit_ok(other, alice(), 100_000);
@@ -1020,46 +1028,34 @@ fn assert_not_approved(c: &CustodyEnv, ledger: candid::Principal) {
     assert!(c.dex.tokens().iter().all(|view| view.ledger != ledger));
 }
 
-/// Row 16: the ledger lists ICRC-2 but its `icrc2_transfer_from` fails. The validator refuses
-/// the approval; when only the executor's check fails, the proposal fails.
+/// Row 16: the ledger lists ICRC-2 but its `icrc2_transfer_from` fails. The validator reads no
+/// ledger, so the proposal is made; the executor's check fails it.
 #[test]
 fn row_16_a_ledger_that_lists_icrc2_without_a_working_transfer_from_is_refused() {
     with_custody(|c| {
         c.bystander_deposits();
         let liar = install_liar(c, "LIAR", 8);
-        let approval = [approve_token(
+        let approval = vec![approve_token(
             liar.id,
             "LIAR",
             8,
             FAKE_FEE,
             LedgerKind::Dfinity,
         )];
-
         liar.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
-        assert_refused(
-            &c.dex.propose_settings(approval.to_vec()),
-            "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call \
-             (reject code 5)",
-        );
-
-        // The validator's check passes; the executor's traps.
-        liar.hold_next(1);
-        let call = c.dex.submit_actions(SETTINGS, &approval);
-        c.rounds(10);
-        liar.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
-        liar.release();
         assert_failed(
-            &c.dex.await_actions(call),
+            &c.dex.propose_settings(approval),
             "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call \
              (reject code 5)",
         );
-        assert_eq!(liar.approval_checks().len(), 3);
+        assert_eq!(liar.approval_checks().len(), 1);
         assert_not_approved(c, liar.id);
         c.assert_bystander_unharmed();
     });
 }
 
-/// Row 16: decimals or a fee other than the proposal states, and a fee beyond 128 bits.
+/// Row 16: decimals or a fee other than the proposal states, and a fee beyond 128 bits. The
+/// executor reads them and fails the proposal.
 #[test]
 fn row_16_a_ledger_that_reports_other_decimals_or_another_fee_is_refused() {
     with_custody(|c| {
@@ -1074,16 +1070,16 @@ fn row_16_a_ledger_that_reports_other_decimals_or_another_fee_is_refused() {
                 LedgerKind::Other,
             )]
         };
-        assert_refused(
+        assert_failed(
             &c.dex.propose_settings(approval(8, FAKE_FEE)),
             "the ledger has 18 decimals, not 8",
         );
-        assert_refused(
+        assert_failed(
             &c.dex.propose_settings(approval(18, FAKE_FEE + 1)),
             "the ledger's fee is 10, not 11",
         );
         liar.set_answer(Query::Fee, Some(beyond_128_bits()));
-        assert_refused(
+        assert_failed(
             &c.dex.propose_settings(approval(18, FAKE_FEE)),
             "icrc1_fee is larger than 128 bits",
         );
@@ -1092,8 +1088,8 @@ fn row_16_a_ledger_that_reports_other_decimals_or_another_fee_is_refused() {
     });
 }
 
-/// Row 16: a symbol over 32 bytes, stated in the proposal (refused before the DEX calls the
-/// ledger) or reported by the ledger.
+/// Row 16: a symbol over 32 bytes, stated in the proposal (the validator refuses it, calling no
+/// ledger) or reported by the ledger (the executor fails the proposal).
 #[test]
 fn row_16_a_symbol_over_32_bytes_is_refused() {
     with_custody(|c| {
@@ -1107,7 +1103,7 @@ fn row_16_a_symbol_over_32_bytes_is_refused() {
         );
         assert!(liar.received_all().is_empty());
         let short = approve_token(liar.id, "LIAR", 8, FAKE_FEE, LedgerKind::Dfinity);
-        assert_refused(
+        assert_failed(
             &c.dex.propose_settings(vec![short]),
             "the ledger's symbol has 33 bytes; at most 32 are allowed",
         );
@@ -1118,9 +1114,9 @@ fn row_16_a_symbol_over_32_bytes_is_refused() {
 
 /// Row 16: a symbol with a newline would add a fake numbered line to the text voters read, a
 /// bidi override would turn the text around, and a Hangul filler shows as nothing, so
-/// "ckBTC\u{3164}" looks like "ckBTC". Refused when the proposal states it (before the DEX
-/// calls the ledger, as the proposal's) and when the ledger reports it, and the refusal does
-/// not repeat the symbol.
+/// "ckBTC\u{3164}" looks like "ckBTC". The validator refuses it when the proposal states it,
+/// calling no ledger; the executor fails the proposal when the ledger reports it, and the
+/// reason does not repeat the symbol.
 #[test]
 fn row_16_a_symbol_with_a_hidden_character_is_refused() {
     with_custody(|c| {
@@ -1137,17 +1133,17 @@ fn row_16_a_symbol_with_a_hidden_character_is_refused() {
             assert!(liar.received_all().is_empty());
             let refusal = format!("the ledger's symbol holds the hidden character {code}");
             let plain = approve_token(liar.id, "X", 8, FAKE_FEE, LedgerKind::Dfinity);
-            let refused = c.dex.propose_settings(vec![plain]);
-            assert_refused(&refused, &refusal);
-            assert!(!refused.unwrap_err().contains(symbol));
+            let failed = c.dex.propose_settings(vec![plain]);
+            assert_failed(&failed, &refusal);
+            assert!(!failure(&failed.unwrap()).contains(symbol));
             assert_not_approved(c, liar.id);
         }
         c.assert_bystander_unharmed();
     });
 }
 
-/// Row 16: metadata of 800 KB (a 400 KB symbol, and the same name). Refused without the
-/// symbol in the refusal, and the heap stays flat over three tries.
+/// Row 16: metadata of 800 KB (a 400 KB symbol, and the same name). The proposal fails without
+/// the symbol in its reason, and the heap stays flat over three tries.
 #[test]
 fn row_16_huge_metadata_is_refused_and_the_heap_stays_flat() {
     const SYMBOL_BYTES: usize = 400_000;
@@ -1157,12 +1153,12 @@ fn row_16_huge_metadata_is_refused_and_the_heap_stays_flat() {
         let heap: Vec<u128> = (0..3)
             .map(|_| {
                 let approval = approve_token(liar.id, "LIAR", 8, FAKE_FEE, LedgerKind::Dfinity);
-                let refused = c.dex.propose_settings(vec![approval]);
-                assert_refused(
-                    &refused,
+                let failed = c.dex.propose_settings(vec![approval]);
+                assert_failed(
+                    &failed,
                     "the ledger's symbol has 400000 bytes; at most 32 are allowed",
                 );
-                assert!(refused.unwrap_err().len() < 1_000);
+                assert!(failure(&failed.unwrap()).len() < 1_000);
                 c.heap_bytes()
             })
             .collect();
@@ -1176,8 +1172,8 @@ fn row_16_huge_metadata_is_refused_and_the_heap_stays_flat() {
 }
 
 /// Row 16: a ledger that never answers one of the reads, and a stopped ledger that answers
-/// none. The validator waits out its bounded wait and refuses; the other tokens keep working
-/// meanwhile.
+/// none. The executor waits out its bounded wait and the proposal fails; the other tokens keep
+/// working meanwhile.
 #[test]
 fn row_16_a_ledger_that_never_answers_the_reads_is_refused() {
     with_custody(|c| {
@@ -1195,7 +1191,7 @@ fn row_16_a_ledger_that_never_answers_the_reads_is_refused() {
         c.rounds(10);
         c.deposit_ok(c.fake_other, bob(), 1_000);
         c.pass_call_timeout();
-        assert_refused(
+        assert_failed(
             &c.dex.await_actions(call),
             "action 1 of 1 (ApproveToken): icrc2_transfer_from: no reply before the wait ended \
              (reject code 6)",
@@ -1205,7 +1201,7 @@ fn row_16_a_ledger_that_never_answers_the_reads_is_refused() {
         c.pic()
             .stop_canister(liar.id, Some(c.minter))
             .expect("the ledger did not stop");
-        assert_refused(
+        assert_failed(
             &c.dex.propose_settings(approval.to_vec()),
             "action 1 of 1 (ApproveToken): icrc1_metadata: the canister failed the call (reject \
              code 5)",
@@ -1332,6 +1328,10 @@ fn row_18_a_ledger_that_calls_back_into_the_dex_cannot_spend_twice() {
     });
 }
 
+/// Row 19: a stopped ledger rejects every call, which the DEX cannot tell from a ledger that
+/// trapped after moving the tokens: the withdrawal is a lost answer on every ledger kind, and
+/// the token closes, so the next calls are refused before anything is sent. Once the ledger
+/// answers the settle timer's fee read, the token opens again.
 #[test]
 fn row_19_a_stopped_ledger_rejects_the_call() {
     with_custody(|c| {
@@ -1341,43 +1341,50 @@ fn row_19_a_stopped_ledger_rejects_the_call() {
             c.ready_to_deposit(token, bob(), 1_000);
             let lost = c.lost_withdrawal(alice(), token, 1_000);
             c.stop_ledger(token);
-            let withdrawal = c.withdraw(alice(), token, 2_000, None);
-            let deposit = c.deposit(bob(), token, 1_000);
+            let withdrawal =
+                CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 2_000, None));
+            let down = CommonError::LedgerDown {
+                token: token.ledger,
+            };
+            assert_eq!(
+                c.deposit(bob(), token, 1_000),
+                Err(DepositError::Rejected(down.clone()))
+            );
+            assert_eq!(
+                c.withdraw(alice(), token, 1_000, None),
+                Err(WithdrawError::Rejected(down))
+            );
+            assert_eq!(c.balance(alice(), token), 100_000 - 3_000 - 2 * FAKE_FEE);
             match token.kind {
                 LedgerKind::Dfinity => {
-                    assert!(
-                        matches!(withdrawal, Err(WithdrawError::LedgerCallFailed { .. })),
-                        "{withdrawal:?}"
-                    );
-                    assert!(
-                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
-                        "{deposit:?}"
-                    );
-                    assert_eq!(c.balance(alice(), token), 100_000 - 1_000 - FAKE_FEE);
-                    // The lost answer's resends are rejected too: it waits.
+                    // The fee read fails too: the token stays closed, and nothing is sent
+                    // again.
                     c.run_settle_timer();
-                    assert_eq!(c.status_of(lost), Open::Pending);
+                    for id in [lost, withdrawal] {
+                        assert_eq!(c.status_of(id), Open::Pending, "transfer {id}");
+                    }
+                    // The fee read answers and opens the token; then the resends settle the
+                    // lost one by Duplicate and run the rejected one once.
                     c.start_ledger(token);
                     c.run_settle_timer();
-                    assert_eq!(c.transfer(lost), None);
-                    assert_eq!(c.wallet(token, alice()), 1_000);
+                    c.run_settle_timer();
+                    for id in [lost, withdrawal] {
+                        assert_eq!(c.transfer(id), None, "transfer {id}");
+                    }
+                    assert_eq!(c.wallet(token, alice()), 3_000);
                 }
                 LedgerKind::Other => {
-                    // The deposit reads bob's allowance first: the stopped ledger refuses the
-                    // read, so the deposit fails with nothing saved and nothing Stuck.
-                    assert!(
-                        matches!(deposit, Err(DepositError::LedgerCallFailed { .. })),
-                        "{deposit:?}"
-                    );
-                    let withdrawal = CustodyEnv::pending_withdrawal(withdrawal);
                     for id in [lost, withdrawal] {
-                        assert_eq!(c.status_of(id), Open::Stuck);
+                        assert_eq!(c.status_of(id), Open::Stuck, "transfer {id}");
                     }
                     c.start_ledger(token);
-                    assert_eq!(c.wallet(token, bob()), 1_000 + FAKE_FEE);
+                    c.run_settle_timer();
                     settles_once_or_sticks(c, token, &[lost, withdrawal]);
                 }
             }
+            let landed = c.deposit(bob(), token, 1_000);
+            assert!(landed.is_ok(), "{landed:?}");
+            assert_eq!(c.balance(bob(), token), 1_000);
         }
         c.assert_bystander_unharmed();
     });
@@ -1416,9 +1423,26 @@ fn row_23_open_transfers_of_one_token_make_only_that_token_busy() {
         c.bystander_deposits();
         for token in [c.fake, c.fake_other] {
             c.deposit_ok(token, alice(), 100_000);
-            let ids: Vec<u64> = (0..3)
-                .map(|_| c.lost_withdrawal(alice(), token, 1_000))
-                .collect();
+            // Three open transfers fill the room: on a DFINITY ledger, lost answers that wait
+            // for the settle timer; on another, where a lost answer is Stuck at once and holds
+            // no room, three withdrawals the ledger holds.
+            let fake = c.fake_ledger(token);
+            let (lost, held) = match token.kind {
+                LedgerKind::Dfinity => {
+                    let ids: Vec<u64> = (0..3)
+                        .map(|_| c.lost_withdrawal(alice(), token, 1_000))
+                        .collect();
+                    (ids, Vec::new())
+                }
+                LedgerKind::Other => {
+                    fake.hold_next(3);
+                    let calls: Vec<RawMessageId> = (0..3)
+                        .map(|_| c.submit_withdraw(alice(), token, 1_000, None))
+                        .collect();
+                    c.rounds(5);
+                    (Vec::new(), calls)
+                }
+            };
             let busy = CommonError::TokenBusy {
                 token: token.ledger,
             };
@@ -1434,18 +1458,20 @@ fn row_23_open_transfers_of_one_token_make_only_that_token_busy() {
             c.deposit_ok(c.icrc, bob(), 100_000);
             CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, 1_000, None));
 
-            settles_once_or_sticks(c, token, &ids);
+            // The settle timer closes the lost ones; the held ones complete once the ledger
+            // answers. The token is free again.
             match token.kind {
-                // The settle timer closed them: the token is free again.
-                LedgerKind::Dfinity => {
-                    CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+                LedgerKind::Dfinity => settles_once_or_sticks(c, token, &lost),
+                LedgerKind::Other => {
+                    fake.release();
+                    c.rounds(10);
+                    for call in held {
+                        let reply: withdraw::Response = c.outcome(call);
+                        CustodyEnv::completed_block(&reply);
+                    }
                 }
-                // Stuck transfers stay open until an SNS upgrade resolves them.
-                LedgerKind::Other => assert_eq!(
-                    c.withdraw(alice(), token, 1_000, None),
-                    Err(WithdrawError::Rejected(busy))
-                ),
             }
+            CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
         }
         c.assert_bystander_unharmed();
     });
@@ -1590,10 +1616,19 @@ fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
             let wallet = c.wallet(c.icrc, bob());
             CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, take - REAL_FEE, None));
             assert_eq!(c.wallet(c.icrc, bob()), wallet + take - REAL_FEE);
-            // However much the ledger lets him pay, the pool pays no more than it holds.
+            // However much the ledger lets him pay, the pool pays no more than it holds: the
+            // ledger lies again and credits him 2^100 tokens, which he offers from his DEX
+            // balance.
             let left = held - take;
-            let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], left + 1, 1 << 100);
-            let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
+            let plenty = 1u128 << 100;
+            c.fake_ledger(token)
+                .set_allowance(bob(), c.dex_account(), plenty + token.fee);
+            c.fake_ledger(token)
+                .misbehave_next(Method::TransferFrom, lie(Nat::from(78u8)), 1);
+            let credited = c.deposit(bob(), token, plenty);
+            assert!(credited.is_ok(), "{credited:?}");
+            let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], left + 1, plenty);
+            let args = swap_args(route, from_dex(bob()), to_dex(bob()));
             let reply = c.moves_nothing(|| c.swap(bob().owner, &args));
             let short = SwapFailure::NotEnoughLiquidity { pool: pool.key };
             assert_eq!(reply, Err(SwapError::Rejected(short)));
