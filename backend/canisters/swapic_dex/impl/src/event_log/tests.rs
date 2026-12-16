@@ -3,6 +3,7 @@ use ic_stable_structures::VectorMemory;
 use swapic_dex_api_canister::UpgradeArgs;
 use swapic_dex_core::events::{self, EventKind};
 use swapic_dex_core::store::{Changes, Store};
+use swapic_dex_core::types::{Fee, PoolId, TickSpacing, TokenId};
 
 use super::*;
 use crate::lifecycle::{install, upgrade, Args};
@@ -177,4 +178,49 @@ fn an_ordinary_event_leaves_the_room_for_upgrades() {
     assert!(free(&log.index, log.log.index_size_bytes()) >= UPGRADE_ROOM_BYTES);
     log.append_upgraded(&vec![2; 100]).unwrap();
     assert_eq!(log.get(EventId(1)), Some(vec![2; 100]));
+}
+
+/// The share kept for exits, with the real `EXIT_ROOM_BYTES`: while the memory manager has
+/// that much free, an event that starts something new commits; one bucket less, and it is
+/// refused with nothing written, while other events still commit.
+#[test]
+fn fix_log_room_entries_stop_one_bucket_below_the_exit_share() {
+    let env = TestEnv::new();
+    let memory = SparseMemory::default();
+    let manager = MemoryManager::init(memory.clone());
+    let mut state = State::init(&manager);
+    install(&mut state, &env, Args::Init(init_args())).unwrap();
+    let bucket = BUCKET_PAGES * WASM_PAGE_BYTES;
+    let free = state.log.free_bytes();
+    assert_eq!(free % bucket, 0);
+    // Each memory the install used holds a bucket of the 32,768.
+    assert!(free >= (MAX_BUCKETS - 32) * bucket, "{free}");
+
+    let other = manager.get(MemoryId::new(254));
+    assert!(other.grow((free - EXIT_ROOM_BYTES) / WASM_PAGE_BYTES) >= 0);
+    assert_eq!(state.log.free_bytes(), EXIT_ROOM_BYTES);
+    assert!(state.has_entry_room());
+
+    assert!(other.grow(1) >= 0);
+    assert_eq!(state.log.free_bytes(), EXIT_ROOM_BYTES - bucket);
+    assert!(!state.has_entry_room());
+    let (len, tip) = (state.log.len(), state.store.tip());
+    let created = EventKind::PoolCreated {
+        pool: PoolId(0),
+        token0: TokenId(0),
+        token1: TokenId(1),
+        fee: Fee::new(3_000).unwrap(),
+        tick_spacing: TickSpacing::new(60).unwrap(),
+        sqrt_price_x96: alloy_primitives::U256::from(1u8) << 96,
+        tick: 0,
+    };
+    assert_eq!(
+        state.commit(&env, created, Changes::default()),
+        Err(CommitError::LogNearlyFull)
+    );
+    assert_eq!((state.log.len(), state.store.tip()), (len, tip));
+    assert_eq!(
+        state.commit(&env, cheap_event(), Changes::default()),
+        Ok(EventId(len))
+    );
 }

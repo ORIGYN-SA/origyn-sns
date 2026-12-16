@@ -29,6 +29,7 @@ fn every_common_error() -> Vec<CommonError> {
         CommonError::InternalError {
             message: "a token row is missing".to_string(),
         },
+        CommonError::EventLogNearlyFull,
     ]
 }
 

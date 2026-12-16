@@ -132,6 +132,11 @@ type CommonError = variant {
   // the token has `max` such transfers in all, which holds back only new deposits. New
   // transfers wait until some of them are settled.
   TooManyStuckTransfers : record { max : nat32; token : principal };
+  // The DEX's event log is nearly full and keeps its last room for exits: new swaps,
+  // liquidity adds, positions, pools, deposits and removes that leave liquidity in their
+  // position wait until an upgrade makes room. Withdrawals, removes of a whole position
+  // and fee collections go on.
+  EventLogNearlyFull;
   // An amount does not fit 128 bits (swap, deposit and liquidity amounts: 127 bits).
   AmountTooLarge;
   AnonymousCaller;
@@ -211,6 +216,7 @@ type CreatePoolError = variant {
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
+  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
   PoolAlreadyInitialized : record { pool_id : nat32 };
@@ -672,6 +678,7 @@ type LiquidityFailure = variant {
   TickUpperOutOfBounds : record { tick_upper : int32 };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
+  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
 };
@@ -979,6 +986,7 @@ type SwapFailure = variant {
   TokenNotApproved : record { token : principal };
   InternalError : record { message : text };
   TooManyStuckTransfers : record { max : nat32; token : principal };
+  EventLogNearlyFull;
   AmountTooLarge;
   AnonymousCaller;
 };

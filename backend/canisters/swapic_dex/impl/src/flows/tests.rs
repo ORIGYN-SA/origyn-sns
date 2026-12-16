@@ -19,6 +19,8 @@ use super::*;
 use crate::custody::{DepositOutcome, TakenDeposit};
 use crate::state::{read_state, CommitError};
 use crate::testing::{ledger, user, TestEnv};
+use swapic_dex_core::events::EventKind;
+use swapic_dex_core::types::Account;
 
 fn block(byte: u8, index: u128) -> DepositBlock {
     DepositBlock {
@@ -502,4 +504,310 @@ proptest! {
             std::panic::resume_unwind(panic);
         }
     }
+}
+
+/// Brings the canister's log just under the share it keeps for exits, as if the memory manager
+/// had one byte less free than that share. A unit test's stable memory is a vector that cannot
+/// grow to 256 GiB, so the test moves the share instead of filling the memory.
+fn log_nearly_full() {
+    crate::event_log::set_exit_room(read_state(|state| state.log.free_bytes()) + 1);
+    assert!(!read_state(|state| state.has_entry_room()));
+}
+
+/// Tokens `ledger(1)` and `ledger(2)` and their 0.3% pool, where `bob()` has the only
+/// position, of `DEPTH` of both; its id.
+fn one_pool(custody: &TestCustody, env: &TestEnv) -> u64 {
+    approve(env, 1);
+    approve(env, 2);
+    super::testkit::create_pool(custody, 1, 2);
+    provide(custody, env, (1, 2), DEPTH).position_id
+}
+
+fn withdraw_args(byte: u8, amount: u128) -> api::withdraw::WithdrawArgs {
+    api::withdraw::WithdrawArgs {
+        token: ledger(byte),
+        amount: Nat::from(amount),
+        subaccount: None,
+        to: None,
+    }
+}
+
+fn remove_args(
+    position_id: u64,
+    liquidity: Option<u128>,
+    to: api::Destination,
+) -> api::remove_liquidity::RemoveLiquidityArgs {
+    api::remove_liquidity::RemoveLiquidityArgs {
+        position_id,
+        liquidity: liquidity.map(Nat::from),
+        amount0_min: Nat::from(0u8),
+        amount1_min: Nat::from(0u8),
+        to,
+        deadline: None,
+    }
+}
+
+/// Once the log is nearly full, every call that starts something new is refused with
+/// `EventLogNearlyFull` before it calls a ledger, and nothing is written: swaps from either
+/// source, a deposit, a new position from either source, an add to a position, a remove that
+/// leaves liquidity in its position, and a pool creation.
+#[test]
+fn fix_log_room_new_entries_are_refused_and_write_nothing() {
+    let (custody, env, icrc) = setup();
+    let position = one_pool(&custody, &env);
+    approve(&env, 3);
+    let tokens = read_state(|state| [1, 2].map(|byte| state.store.token_by_ledger(&ledger(byte))));
+    for token in tokens {
+        fund(&env, alice(), token.unwrap(), 10_000);
+        fund(&env, bob(), token.unwrap(), 10_000);
+    }
+    log_nearly_full();
+    let (start, rows, calls) = (log_len(), store_rows(), icrc.calls().len());
+
+    for from in [dex_balance(), wallet()] {
+        let reply = run(swap(
+            &custody,
+            &exact_input(&[1, 2], 1_000, 0, from.clone(), to_dex()),
+        ));
+        assert_eq!(
+            reply,
+            Err(api::swap::SwapError::Rejected(
+                SwapFailure::EventLogNearlyFull
+            ))
+        );
+        let reply = run(open_position(
+            &custody,
+            &open_args((1, 2), 1_000, 1_000, from),
+        ));
+        assert_eq!(
+            reply,
+            Err(api::open_position::AddLiquidityError::Rejected(
+                api::LiquidityFailure::EventLogNearlyFull
+            ))
+        );
+    }
+    let reply = run(custody.deposit(api::deposit::DepositArgs {
+        token: ledger(1),
+        amount: Nat::from(1_000u32),
+        subaccount: None,
+    }));
+    assert_eq!(
+        reply,
+        Err(api::deposit::DepositError::Rejected(
+            api::CommonError::EventLogNearlyFull
+        ))
+    );
+    let reply = super::create_pool(
+        &custody,
+        &api::create_pool::CreatePoolArgs {
+            pool: key(1, 3),
+            sqrt_price_x96: crate::wire::nat_from_u256(PRICE_ONE),
+        },
+    );
+    assert_eq!(
+        reply,
+        Err(api::create_pool::CreatePoolError::EventLogNearlyFull)
+    );
+
+    env.set_caller(bob().owner);
+    let reply = run(add_liquidity(
+        &custody,
+        &api::add_liquidity::AddLiquidityArgs {
+            position_id: position,
+            amounts: amounts(1_000, 1_000),
+            from: dex_balance(),
+            deadline: None,
+        },
+    ));
+    assert_eq!(
+        reply,
+        Err(api::open_position::AddLiquidityError::Rejected(
+            api::LiquidityFailure::EventLogNearlyFull
+        ))
+    );
+    for to in [to_dex(), to_wallet()] {
+        let reply = run(remove_liquidity(
+            &custody,
+            &remove_args(position, Some(1_000), to),
+        ));
+        assert_eq!(reply, Err(api::LiquidityFailure::EventLogNearlyFull));
+    }
+
+    assert_eq!(log_len(), start);
+    assert_eq!(store_rows(), rows);
+    assert_eq!(icrc.calls().len(), calls, "no ledger was called");
+    assert_books();
+}
+
+/// Once the log is nearly full, exits still commit: a withdrawal, a fee collection, a remove of
+/// the whole position, each to a wallet or a DEX balance.
+#[test]
+fn fix_log_room_exits_go_on() {
+    let (custody, env, icrc) = setup();
+    let position = one_pool(&custody, &env);
+    let token1 = read_state(|state| state.store.token_by_ledger(&ledger(1))).unwrap();
+    fund(&env, alice(), token1, 100_000);
+    let swapped = run(swap(
+        &custody,
+        &exact_input(&[1, 2], 50_000, 0, dex_balance(), to_dex()),
+    ));
+    assert!(swapped.is_ok(), "{swapped:?}");
+    log_nearly_full();
+    let start = log_len();
+
+    icrc.reply_transfer(executed_at(1));
+    let withdrawn = run(custody.withdraw(withdraw_args(1, 1_000)));
+    assert!(withdrawn.is_ok(), "{withdrawn:?}");
+    assert_eq!(balance(alice(), token1), 100_000 - 50_000 - 1_000 - 10);
+
+    env.set_caller(bob().owner);
+    let collected = run(collect_fees(
+        &custody,
+        &api::collect_fees::CollectFeesArgs {
+            position_id: position,
+            to: to_dex(),
+        },
+    ))
+    .unwrap();
+    assert!(collected.fees0 > 0u8, "{collected:?}");
+    icrc.reply_transfer(executed_at(2));
+    icrc.reply_transfer(executed_at(3));
+    let removed = run(remove_liquidity(
+        &custody,
+        &remove_args(position, None, to_wallet()),
+    ));
+    assert!(removed.is_ok(), "{removed:?}");
+
+    let kinds = events_since(start);
+    assert!(
+        matches!(
+            &kinds[..],
+            [
+                EventKind::WithdrawStarted { .. },
+                EventKind::TransferSettled { .. },
+                EventKind::FeesCollected(_),
+                EventKind::LiquidityRemoved(removed),
+                EventKind::TransferSettled { .. },
+                EventKind::TransferSettled { .. },
+            ] if removed.closed
+        ),
+        "{kinds:?}"
+    );
+    assert_books();
+}
+
+/// A deposit sent to its ledger before the log was nearly full still settles: a deposit to the
+/// DEX balance lands and is credited, and a wallet swap whose deposit lands is refused at its
+/// commit and sends the deposit back.
+#[test]
+fn fix_log_room_a_started_deposit_still_settles() {
+    let (custody, env, icrc) = setup();
+    one_pool(&custody, &env);
+    let token1 = read_state(|state| state.store.token_by_ledger(&ledger(1))).unwrap();
+    let held_deposit = icrc.hold_transfer_from();
+    let mut deposit = {
+        let custody = custody.clone();
+        start(async move {
+            custody
+                .deposit(api::deposit::DepositArgs {
+                    token: ledger(1),
+                    amount: Nat::from(1_000u32),
+                    subaccount: None,
+                })
+                .await
+        })
+    };
+    let carol = Account::new(user(0xC0), None);
+    env.set_caller(carol.owner);
+    let held_swap = icrc.hold_transfer_from();
+    let mut swapping = {
+        let custody = custody.clone();
+        start(async move {
+            swap(
+                &custody,
+                &exact_input(&[1, 2], 1_000, 0, wallet(), to_wallet()),
+            )
+            .await
+        })
+    };
+    log_nearly_full();
+    let start = log_len();
+
+    held_deposit.send(executed_at(7)).unwrap();
+    let landed = deposit.poll().unwrap();
+    assert!(landed.is_ok(), "{landed:?}");
+    assert_eq!(balance(alice(), token1), 1_000);
+
+    icrc.reply_transfer(executed_at(9));
+    held_swap.send(executed_at(8)).unwrap();
+    let reply = swapping.poll().unwrap();
+    let Err(api::swap::SwapError::Refunded { error, .. }) = reply else {
+        panic!("the deposit goes back: {reply:?}");
+    };
+    assert_eq!(error, SwapFailure::EventLogNearlyFull);
+    assert_eq!(balance(carol, token1), 0);
+
+    let kinds = events_since(start);
+    assert!(
+        matches!(
+            &kinds[..],
+            [
+                EventKind::Deposited { .. },
+                EventKind::DepositRefunded { .. },
+                EventKind::TransferSettled { .. },
+            ]
+        ),
+        "{kinds:?}"
+    );
+    assert_books();
+}
+
+/// What an exit writes to the log, which sizes the share kept for exits (`EXIT_ROOM_BYTES`): a
+/// withdrawal with its settle, a fee collection to a wallet with its two settles, a remove of a
+/// whole position to a wallet with its two settles. Each is under 1 KiB.
+#[test]
+fn fix_log_room_an_exit_writes_under_a_kib() {
+    let (custody, env, icrc) = setup();
+    let position = one_pool(&custody, &env);
+    let token1 = read_state(|state| state.store.token_by_ledger(&ledger(1))).unwrap();
+    fund(&env, alice(), token1, 100_000);
+    run(swap(
+        &custody,
+        &exact_input(&[1, 2], 50_000, 0, dex_balance(), to_dex()),
+    ))
+    .unwrap();
+    let bytes = || read_state(|state| state.log.bytes());
+    let mut sizes = Vec::new();
+
+    let before = bytes();
+    icrc.reply_transfer(executed_at(1));
+    run(custody.withdraw(withdraw_args(1, 1_000))).unwrap();
+    sizes.push(bytes() - before);
+
+    env.set_caller(bob().owner);
+    let before = bytes();
+    icrc.reply_transfer(executed_at(2));
+    icrc.reply_transfer(executed_at(3));
+    run(collect_fees(
+        &custody,
+        &api::collect_fees::CollectFeesArgs {
+            position_id: position,
+            to: to_wallet(),
+        },
+    ))
+    .unwrap();
+    sizes.push(bytes() - before);
+
+    let before = bytes();
+    icrc.reply_transfer(executed_at(4));
+    icrc.reply_transfer(executed_at(5));
+    run(remove_liquidity(
+        &custody,
+        &remove_args(position, None, to_wallet()),
+    ))
+    .unwrap();
+    sizes.push(bytes() - before);
+
+    assert!(sizes.iter().all(|size| *size < 1_024), "{sizes:?}");
+    assert_books();
 }

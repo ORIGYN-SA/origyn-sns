@@ -82,6 +82,7 @@ fn failures() -> Vec<SwapFailure> {
         SwapFailure::InternalError {
             message: "a bug".to_owned(),
         },
+        SwapFailure::EventLogNearlyFull,
         SwapFailure::EmptyPath,
         SwapFailure::PathTooLong { max: 4, len: 5 },
         SwapFailure::RepeatedToken { token },

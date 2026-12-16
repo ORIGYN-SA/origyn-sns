@@ -31,6 +31,13 @@ pub struct Metrics {
     /// one refuses every commit outside an upgrade, so alert on this well before it nears
     /// the memory manager's limit.
     pub event_log_bytes: u64,
+    /// The bytes of stable memory the memory manager can still hand out, to the log or any
+    /// stable map. Below `EXIT_ROOM_BYTES` (4 GiB) the log keeps its last room for exits.
+    pub event_log_free_bytes: u64,
+    /// The log keeps its last room for exits: new swaps, liquidity adds, positions, pools,
+    /// deposits and partial removes are refused with `EventLogNearlyFull` until an upgrade
+    /// makes room.
+    pub event_log_nearly_full: bool,
     pub heap_memory_bytes: u64,
     pub event_count: u64,
     pub token_count: u32,
@@ -63,6 +70,8 @@ pub fn metrics<M: Memory>(state: &State<M>, runtime: &Runtime) -> Metrics {
         cycles: runtime.cycles,
         stable_memory_bytes: runtime.stable_memory_bytes,
         event_log_bytes: state.log.bytes(),
+        event_log_free_bytes: state.log.free_bytes(),
+        event_log_nearly_full: !state.has_entry_room(),
         heap_memory_bytes: runtime.heap_memory_bytes,
         event_count: state.log.len(),
         token_count: counters.next_token_id.0,

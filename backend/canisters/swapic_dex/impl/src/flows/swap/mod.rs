@@ -1,7 +1,8 @@
-//! The `swap` call. From DEX balances: the checks and the core swap on an overlay, the caps,
-//! and the commit, with no await between them. From a wallet: the checks (pauses, route
-//! shape, amounts, limits) and the caps, the wallet deposit of the route's input, then the
-//! checks and the core swap once, on fresh state, in one commit that also credits the
+//! The `swap` call. A swap starts something new, so it is refused while the event log keeps
+//! its last room for exits. From DEX balances: the checks and the core swap on an overlay,
+//! the caps, and the commit, with no await between them. From a wallet: the checks (pauses,
+//! route shape, amounts, limits) and the caps, the wallet deposit of the route's input, then
+//! the checks and the core swap once, on fresh state, in one commit that also credits the
 //! deposit, or the deposit's refund when the swap cannot run. Then the withdrawals of the
 //! output and of an exact output's unused input, sent together.
 //!
@@ -23,7 +24,8 @@ use swapic_dex_core::types::EventId;
 use super::checks::{check_swap, CheckedSwap, Refusal};
 use super::deliveries::{self, Slot};
 use super::{
-    admit, deposit_requests, give_back, next_commit, operation_failed, unsaved_failure, GivenBack,
+    admit, check_entry_room, deposit_requests, give_back, next_commit, operation_failed,
+    unsaved_failure, GivenBack,
 };
 use crate::custody::{
     Custody, DepositOutcome, LandedDeposit, Opening, Reservation, Unsaved, LOST_NOT_SAVED_MESSAGE,
@@ -52,6 +54,7 @@ where
             .map_err(Refusal::into_failure)
     };
     let checked = check_now().map_err(SwapError::Rejected)?;
+    check_entry_room().map_err(SwapError::Rejected)?;
     if checked.args.source == Source::DexBalance {
         // Nothing awaits before the commit, so the swap is built at once and admitted as it is.
         let built = build_now(None).map_err(SwapError::Rejected)?;
@@ -65,8 +68,9 @@ where
     // its room is held from admission, so calls admitted meanwhile count it.
     let output = matches!(checked.args.to, Destination::Wallet(_))
         .then(|| custody.reserve_withdrawal(checked.route.token_out()));
-    // A deposit that awaits an allowance read runs the swap's checks again before it is sent.
-    let still_admitted = || check_now().map(drop);
+    // A deposit that awaits an allowance read runs the swap's checks again before it is sent,
+    // and the log's exit share.
+    let still_admitted = || check_now().map(drop).and_then(|()| check_entry_room());
     let landed = deposit(custody, &checked, &still_admitted).await?;
     let block = DepositBlock {
         token: checked.ledger_in,

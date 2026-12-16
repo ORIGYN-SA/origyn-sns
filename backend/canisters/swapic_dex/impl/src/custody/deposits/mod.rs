@@ -181,9 +181,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         let (request, ledger, _guard) = self
             .start_deposit(caller, &args)
             .map_err(DepositError::Rejected)?;
-        // After an allowance read, the deposit's checks run again on what holds then.
-        let still_admitted =
-            || read_state(|state| checked_deposit(&state.store, caller, &args)).map(drop);
+        // After an allowance read, the deposit's checks and the log's exit share run again on
+        // what holds then.
+        let still_admitted = || {
+            read_state(|state| {
+                checked_deposit(&state.store, caller, &args)?;
+                if state.has_entry_room() {
+                    Ok(())
+                } else {
+                    Err(CommonError::EventLogNearlyFull)
+                }
+            })
+        };
         let outcome = self
             .deposit_one(request, &DepositHolds::default(), &still_admitted)
             .await
@@ -207,14 +216,21 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     }
 
     /// The checks of a `deposit` call by `caller`, in order: the anonymous caller, then
-    /// `checked_deposit`, then the caps.
+    /// `checked_deposit`, then the log's exit share (`EventLogNearlyFull`: a new deposit starts
+    /// something new, while a deposit already sent always settles), then the caps.
     fn start_deposit(
         &self,
         caller: Principal,
         args: &DepositArgs,
     ) -> Result<(DepositRequest, Principal, InFlightGuard), CommonError> {
         reject_anonymous(caller)?;
-        let (request, ledger) = read_state(|state| checked_deposit(&state.store, caller, args))?;
+        let (request, ledger) = read_state(|state| {
+            let checked = checked_deposit(&state.store, caller, args)?;
+            if !state.has_entry_room() {
+                return Err(CommonError::EventLogNearlyFull);
+            }
+            Ok(checked)
+        })?;
         let opening = Opening::Deposit {
             token: request.token,
             ledger,

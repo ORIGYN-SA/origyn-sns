@@ -2,7 +2,9 @@
 //! on a throwaway overlay, then the caps, then both wallet deposits together; the core add
 //! runs again on fresh state in one commit that also credits the deposits, and the unused
 //! amounts go back. `remove_liquidity` and `collect_fees` deliver each token on its own:
-//! one commit, then the withdrawals, sent together.
+//! one commit, then the withdrawals, sent together. While the event log keeps its last room
+//! for exits, adds and removes that leave liquidity in their position are refused; removes of
+//! a whole position and collects go on.
 
 use candid::Principal;
 use icrc_ledger_types::icrc2::transfer_from::TransferFromError;
@@ -17,7 +19,7 @@ use swapic_dex_api_canister::open_position::{
 use swapic_dex_api_canister::remove_liquidity::{
     RemoveLiquidityArgs, RemoveLiquidityOk, Response as RemoveLiquidityResponse,
 };
-use swapic_dex_api_canister::{Delivery as WireDelivery, LiquidityFailure};
+use swapic_dex_api_canister::{CommonError, Delivery as WireDelivery, LiquidityFailure};
 use swapic_dex_core::events::{
     Delivery, DepositReceipt, EventKind, LiquidityAdded, RefundReason, Source,
 };
@@ -33,8 +35,8 @@ use super::checks::{
 };
 use super::deliveries::{self, Slot};
 use super::{
-    admit, deposit_blocks, deposit_requests, give_back, next_commit, operation_failed,
-    unsaved_failure, GivenBack,
+    admit, check_entry_room, commit_failure, deposit_blocks, deposit_requests, give_back,
+    next_commit, operation_failed, unsaved_failure, GivenBack,
 };
 use crate::custody::{Custody, DepositOutcome, LandedDeposit, Opening, Unsaved};
 use crate::env::Env;
@@ -87,6 +89,11 @@ where
         let mut overlay = Overlay::new(store);
         let removed = ops::remove_liquidity(&mut overlay, &checked, commit)
             .map_err(|failure| liquidity_failure(failure, store, checked.liquidity))?;
+        // A remove that leaves liquidity in its position starts something new: while the log
+        // keeps its last room for exits, only a remove of the whole position runs.
+        if !removed.closed && !state.has_entry_room() {
+            return Err(CommonError::EventLogNearlyFull.into());
+        }
         let built = Delivering::of(&removed.deliveries, overlay)?;
         Ok::<_, LiquidityFailure>((removed, built))
     })?;
@@ -182,7 +189,7 @@ where
     let _guard = admit(custody, caller, &deliveries::withdrawn(&built.slots))?;
     let event = custody
         .commit(kind, built.changes)
-        .map_err(|error| internal_error::<LiquidityFailure>(&error))?;
+        .map_err(|error| commit_failure::<LiquidityFailure>(&error))?;
     let mut sent = deliveries::send(custody, &built.slots).await;
     Ok((event, sent.views(built.slots)))
 }
@@ -238,6 +245,7 @@ where
         read_state(|state| build(&state.store, caller, commit, call, paying))
     };
     let dry = build_now(Paying::Provisional).map_err(AddLiquidityError::Rejected)?;
+    check_entry_room().map_err(AddLiquidityError::Rejected)?;
     let checked = dry.checked;
     let _guard = admit(custody, caller, &reached(&checked))
         .map_err(|error| AddLiquidityError::Rejected(error.into()))?;
@@ -247,11 +255,13 @@ where
     }
     let requests = deposit_requests(checked.add.from(), Purpose::AddLiquidity, wallet(&checked));
     let tokens: Vec<TokenId> = requests.iter().map(|request| request.token).collect();
-    // A deposit that awaits an allowance read runs the add's checks again before it is sent.
+    // A deposit that awaits an allowance read runs the add's checks again before it is sent,
+    // and the log's exit share.
     let still_admitted = || {
         read_state(|state| call.check(&state.store, caller, custody.env().now()))
             .map(drop)
             .map_err(Refusal::into_failure)
+            .and_then(|()| check_entry_room())
     };
     let outcomes = custody.deposit_all(requests, &still_admitted).await;
     let Deposits { landed, failed } = sort(&checked, tokens.into_iter().zip(outcomes));

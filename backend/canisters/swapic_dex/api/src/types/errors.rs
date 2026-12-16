@@ -56,6 +56,11 @@ pub enum CommonError {
     InternalError {
         message: String,
     },
+    /// The DEX's event log is nearly full and keeps its last room for exits: new swaps,
+    /// liquidity adds, positions, pools, deposits and removes that leave liquidity in their
+    /// position wait until an upgrade makes room. Withdrawals, removes of a whole position
+    /// and fee collections go on.
+    EventLogNearlyFull,
 }
 
 /// Declares a public error enum whose cases are every `CommonError` case followed by the
@@ -98,6 +103,7 @@ macro_rules! with_common_errors {
             InternalError {
                 message: String,
             },
+            EventLogNearlyFull,
             $($cases)*
         }
 
@@ -125,6 +131,7 @@ macro_rules! with_common_errors {
                         Self::TooManyStuckTransfers { token, max }
                     }
                     Common::InternalError { message } => Self::InternalError { message },
+                    Common::EventLogNearlyFull => Self::EventLogNearlyFull,
                 }
             }
         }

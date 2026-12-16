@@ -34,6 +34,9 @@ pub enum CommitError {
     /// The event log holds all the memory manager can address, but for the room it keeps for
     /// upgrades.
     LogFull,
+    /// The event starts something new, and the memory manager has less than the share it
+    /// keeps for exits (`EventLog::has_entry_room`).
+    LogNearlyFull,
 }
 
 /// All stored state.
@@ -64,16 +67,26 @@ impl<M: Memory> State<M> {
         result
     }
 
+    /// Whether a call that starts something new may still commit: the memory manager keeps
+    /// more than its exit share free (`EventLog::has_entry_room`).
+    pub fn has_entry_room(&self) -> bool {
+        self.log.has_entry_room()
+    }
+
     /// The one write path. Checks `changes` exactly as `apply` will write them, encodes the
     /// event (time and caller from `env`, chained to the current tip), appends it, writes the
     /// rows, then records and certifies the new tip. Outside `upgrading`, every event must
-    /// leave the log the room it keeps for upgrades. On any error nothing is written.
+    /// leave the log the room it keeps for upgrades, and an event that starts something new
+    /// (`starts_something`) the share kept for exits. On any error nothing is written.
     pub fn commit(
         &mut self,
         env: &impl Env,
         kind: EventKind,
         changes: Changes,
     ) -> Result<EventId, CommitError> {
+        if !self.in_upgrade && starts_something(&kind) && !self.log.has_entry_room() {
+            return Err(CommitError::LogNearlyFull);
+        }
         let writes = Recorder::record(&self.store, &changes).map_err(CommitError::Refused)?;
         if let Some(pool) = recorder::pool_price_too_large(&writes) {
             return Err(CommitError::PriceTooLarge(pool));
@@ -97,6 +110,24 @@ impl<M: Memory> State<M> {
         self.store.set_tip(tip);
         env.set_certified_data(&tip);
         Ok(id)
+    }
+}
+
+/// Whether `kind` starts something new, so that it needs more than the share of the log kept
+/// for exits: a swap, a liquidity add (a new position too), a pool creation, and a remove
+/// that leaves liquidity in its position. Only these are refused once the log is nearly full.
+/// A remove that closes its position, a fee collection, a withdrawal, every event of a
+/// transfer already started (a landed or lost deposit, a settle, a refund: the payer's tokens
+/// are already in the DEX), governance and upgrades are not. A partial remove is refused so
+/// that the exits a position allows stay bounded: one remove that closes it, and a collect of
+/// fees that no new swap adds to.
+pub fn starts_something(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Swapped(_) | EventKind::LiquidityAdded(_) | EventKind::PoolCreated { .. } => {
+            true
+        }
+        EventKind::LiquidityRemoved(removed) => !removed.closed,
+        _ => false,
     }
 }
 

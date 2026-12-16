@@ -1,8 +1,9 @@
 //! The trading calls: `create_pool`, `swap`, `quote`, `quote_many` and the liquidity calls,
 //! built on custody's deposits and withdrawals and on core's operations.
 //!
-//! A call that changes state runs its checks before anything moves, then the caps, then its
-//! wallet deposits, all at once. Then, with no await in between, it runs its core operation on
+//! A call that changes state runs its checks before anything moves, then, when it starts
+//! something new, the log's exit share (`check_entry_room`), then the caps, then its wallet
+//! deposits, all at once. Then, with no await in between, it runs its core operation on
 //! fresh state and makes one commit, which also credits the landed deposits. Its withdrawals
 //! go out after that commit. Landed deposits a call cannot use go back in one refund commit.
 //! The liquidity add also runs its core operation on a throwaway overlay before its deposits,
@@ -34,6 +35,7 @@ use crate::custody::{Custody, DepositRequest, LandedDeposit, Opening, Refunds, S
 use crate::env::Env;
 use crate::guards::InFlightGuard;
 use crate::ledger::LedgerClient;
+use crate::state::{read_state, CommitError};
 use crate::wire::{internal_error, nat_from_u128};
 
 pub use liquidity::{add_liquidity, collect_fees, open_position, remove_liquidity};
@@ -68,6 +70,28 @@ where
         Ok(None)
     } else {
         custody.admit(caller, openings).map(Some)
+    }
+}
+
+/// Refuses `EventLogNearlyFull` while the event log keeps its last room for exits, for a call
+/// that starts something new: a swap, a liquidity add, a pool creation, a partial remove.
+/// Checked after the call's own checks and before its caps, so nothing moves; `State::commit`
+/// refuses such an event too, should the log fill while the call awaits a deposit.
+fn check_entry_room<F: From<CommonError>>() -> Result<(), F> {
+    if read_state(|state| state.has_entry_room()) {
+        Ok(())
+    } else {
+        Err(CommonError::EventLogNearlyFull.into())
+    }
+}
+
+/// The failure of a commit that saved nothing: `EventLogNearlyFull` when the event started
+/// something new while the log keeps its last room for exits, otherwise `InternalError`, with
+/// an error line in the canister log.
+fn commit_failure<F: From<CommonError>>(error: &CommitError) -> F {
+    match error {
+        CommitError::LogNearlyFull => CommonError::EventLogNearlyFull.into(),
+        other => internal_error(other),
     }
 }
 
@@ -129,12 +153,16 @@ fn not_saved(blocks: &[DepositBlock], cause: &impl Debug) -> String {
     NOT_SAVED_MESSAGE.to_string()
 }
 
-/// The failure of a commit that saved nothing, whatever the save error: `InternalError`, with
-/// an error line in the canister log. It is the reply's error, and the refund reason of the
-/// call's landed deposits. When the settle timer took one of them over first (`NotWaiting`),
-/// the reply is `DepositPending` with this error.
+/// The failure of a commit that saved nothing: `EventLogNearlyFull` when the log kept its last
+/// room for exits, whatever else the save error: `InternalError`, with an error line in the
+/// canister log. It is the reply's error, and the refund reason of the call's landed
+/// deposits. When the settle timer took one of them over first (`NotWaiting`), the reply is
+/// `DepositPending` with this error.
 fn unsaved_failure<F: From<CommonError>>(error: &SaveError) -> F {
-    internal_error(error)
+    match error {
+        SaveError::Commit(CommitError::LogNearlyFull) => CommonError::EventLogNearlyFull.into(),
+        other => internal_error(other),
+    }
 }
 
 /// Where the landed deposits of a call that could not use them went.

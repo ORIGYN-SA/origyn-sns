@@ -55,6 +55,8 @@ fn metrics_show_the_runtime_the_version_and_the_counts() {
             cycles: 6,
             stable_memory_bytes: 7,
             event_log_bytes,
+            event_log_free_bytes: state.log.free_bytes(),
+            event_log_nearly_full: false,
             heap_memory_bytes: 8,
             event_count: 5,
             token_count: 2,
@@ -82,6 +84,8 @@ fn the_metrics_route_answers_with_json() {
     assert_eq!(body["event_count"], 1);
     assert_eq!(body["stable_memory_bytes"], 7);
     assert_eq!(body["event_log_bytes"], state.log.bytes());
+    assert_eq!(body["event_log_free_bytes"], state.log.free_bytes());
+    assert_eq!(body["event_log_nearly_full"], false);
     assert_eq!(body["guardians"], 3);
     assert_eq!(body["version"], "0.1.0");
 }

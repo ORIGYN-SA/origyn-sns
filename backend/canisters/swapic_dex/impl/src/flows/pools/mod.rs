@@ -1,6 +1,7 @@
 //! The `create_pool` call: anyone but the anonymous principal creates a pool between two
-//! approved tokens while adding liquidity is on. It calls no other canister: one commit of
-//! `PoolCreated`, whose caller is the creator.
+//! approved tokens while adding liquidity is on and the event log has room beyond its exit
+//! share. It calls no other canister: one commit of `PoolCreated`, whose caller is the
+//! creator.
 
 use swapic_dex_api_canister::create_pool::{
     CreatePoolArgs, CreatePoolError, Response as CreatePoolResponse,
@@ -9,7 +10,7 @@ use swapic_dex_core::ops;
 use swapic_dex_core::store::Overlay;
 
 use super::checks::check_create_pool;
-use super::next_commit;
+use super::{check_entry_room, commit_failure, next_commit};
 use crate::custody::Custody;
 use crate::env::Env;
 use crate::guards::reject_anonymous;
@@ -37,9 +38,10 @@ where
         })?;
         Ok::<_, CreatePoolError>((created.kind(), view, overlay.into_changes()))
     })?;
+    check_entry_room::<CreatePoolError>()?;
     custody
         .commit(kind, changes)
-        .map_err(|error| internal_error::<CreatePoolError>(&error))?;
+        .map_err(|error| commit_failure::<CreatePoolError>(&error))?;
     Ok(view)
 }
 
