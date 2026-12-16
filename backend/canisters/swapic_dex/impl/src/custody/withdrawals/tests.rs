@@ -716,6 +716,7 @@ fn fix_review_a_user_has_at_most_32_stuck_records_of_a_token() {
         let reply = run(custody.withdraw(withdraw_args(ledger(1), 1))).unwrap();
         assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
         assert_eq!(heap::stuck(alice().owner, token), count);
+        reopen(ledger(1));
     }
     assert_eq!(heap::used_room(token), 0);
     let capped = CommonError::TooManyStuckTransfers {

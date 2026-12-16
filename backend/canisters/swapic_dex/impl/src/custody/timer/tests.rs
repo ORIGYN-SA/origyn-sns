@@ -34,11 +34,13 @@ fn on_ledger(kind: LedgerKind) -> (TestCustody, TestEnv, TestLedger, TokenId) {
     (custody, env, icrc, token)
 }
 
-/// Alice's withdrawal of `amount` whose first answer was lost.
+/// Alice's withdrawal of `amount` whose first answer was lost. The lost answer closed the
+/// token's switch; it opens again as after a fee read that answered.
 fn lost_withdrawal(custody: &TestCustody, icrc: &TestLedger, amount: u128) {
     icrc.reply_transfer(lost());
     let reply = run(custody.withdraw(withdraw_args(ledger(1), amount))).unwrap();
     assert_eq!(reply.withdrawal.status, WithdrawalStatus::Pending);
+    reopen(ledger(1));
 }
 
 /// Starts alice's withdrawal of `amount` on a held reply, then drops it as a trap would.
@@ -135,6 +137,7 @@ fn damaged_waiting_entries_stay_count_nowhere_and_keep_no_run_going() {
         assert_eq!(after(&env, MINUTE), 1);
         assert!(damaged_stay());
         assert_eq!(heap::open_count(token), 1);
+        reopen(ledger(1));
     }
     icrc.reply_transfer(executed_at(1));
     assert_eq!(after(&env, MINUTE), 1);
@@ -226,6 +229,7 @@ fn hardening_36_a_lost_withdrawal_is_resent_identically_until_it_settles() {
     lost_withdrawal(&custody, &icrc, 100);
     icrc.reply_transfer(lost());
     after(&env, MINUTE);
+    reopen(ledger(1));
     let record = only_record();
     assert_eq!(record.state, TransferState::Unknown { since: START });
     assert_eq!(record.attempts, 2);
@@ -776,6 +780,7 @@ fn a_resent_deposit_refused_for_its_allowance_closes_without_a_credit() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(lost());
     run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    reopen(ledger(1));
     let lost_deposit = only_record();
     icrc.reply_transfer_from(refusal(TransferFromError::InsufficientAllowance {
         allowance: Nat::from(0u8),
@@ -851,6 +856,7 @@ fn a_late_swap_deposit_goes_back_to_its_wallet_in_the_same_run() {
         panic!("the answer was lost: {outcome:?}");
     };
     let transfer = *transfer;
+    reopen(ledger(1));
     icrc.reply_transfer_from(executed_at(11));
     icrc.reply_transfer(executed_at(12));
     let start = log_len();
@@ -1015,4 +1021,96 @@ fn fix_review_resends_wait_until_the_ledger_answers_again() {
     assert_eq!(calls[0], calls[1], "the identical call");
     assert!(records().is_empty());
     assert_eq!(balance(alice(), token), 10_000 - 110);
+}
+
+/// A ledger that does not answer is down like one that fails the call: a wait that runs out
+/// (SysUnknown) closes the token's switch, on a withdrawal, a deposit or an allowance read.
+/// New transfers of the token are refused with `LedgerDown`, nothing written, while another
+/// token goes on. A fee read whose wait runs out keeps the switch closed; one that answers
+/// reopens it. The run that reopens sends nothing, the next one sends the identical call. A
+/// reply that does not decode is an answer: it closes nothing.
+#[test]
+fn fix_review_a_timeout_closes_the_switch_until_a_fee_read_answers() {
+    let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
+    let other = approve(&env, 2);
+    fund(&env, alice(), other, 1_000);
+    let withdraw = |byte| run(custody.withdraw(withdraw_args(ledger(byte), 100)));
+    let deposit = || run(custody.deposit(deposit_args(ledger(1), 300)));
+    let fee_reads = || {
+        icrc.calls()
+            .iter()
+            .filter(|call| matches!(call, LedgerCall::Fee { .. }))
+            .count()
+    };
+    icrc.reply_transfer(lost());
+    let first = withdraw(1).unwrap();
+    assert_eq!(first.withdrawal.status, WithdrawalStatus::Pending);
+    assert_eq!(only_record().state, TransferState::Unknown { since: START });
+    assert!(heap::is_down(token));
+    assert_eq!(env.timer_times().len(), 1);
+    let down = CommonError::LedgerDown { token: ledger(1) };
+    let before = (dump(), log_len());
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(down.clone())));
+    assert_eq!(deposit(), Err(DepositError::Rejected(down.clone())));
+    assert_eq!(
+        (dump(), log_len()),
+        before,
+        "a refused call commits nothing"
+    );
+    assert_eq!(icrc.calls().len(), 1, "only the first reached the ledger");
+    icrc.reply_transfer(executed_at(5));
+    assert!(withdraw(2).is_ok(), "another token is not held back");
+    // A fee read whose wait runs out is no answer either.
+    icrc.reply_fee(lost());
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(fee_reads(), 1);
+    assert!(heap::is_down(token));
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(down.clone())));
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    assert_eq!(after(&env, MINUTE), 1);
+    assert_eq!(fee_reads(), 2);
+    assert!(!heap::is_down(token));
+    assert_eq!(
+        sent_transfers(&icrc).len(),
+        2,
+        "the run that reopens sends nothing"
+    );
+    icrc.reply_transfer(executed_at(6));
+    assert_eq!(after(&env, MINUTE), 1);
+    let sent = sent_transfers(&icrc);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2], sent[0], "the identical call");
+    assert!(records().is_empty());
+    assert_eq!(balance(alice(), token), 10_000 - 110);
+    // A deposit whose wait runs out closes the switch the same way.
+    icrc.reply_transfer_from(lost());
+    assert!(matches!(
+        deposit(),
+        Err(DepositError::DepositPending { .. })
+    ));
+    assert!(heap::is_down(token));
+    assert_eq!(withdraw(1), Err(WithdrawError::Rejected(down)));
+    // A reply that does not decode closes nothing: the ledger runs.
+    icrc.reply_transfer(garbled());
+    let garbled_reply = withdraw(2).unwrap();
+    assert_eq!(garbled_reply.withdrawal.status, WithdrawalStatus::Pending);
+    assert!(!heap::is_down(other));
+    icrc.reply_transfer(executed_at(7));
+    assert!(withdraw(2).is_ok());
+    // So does an allowance read whose wait runs out, on a ledger of another kind.
+    fresh(|| {
+        let (custody, _, icrc, token) = on_ledger(LedgerKind::Other);
+        icrc.reply_allowance(lost());
+        let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
+        assert!(
+            matches!(reply, Err(DepositError::LedgerCallFailed { .. })),
+            "{reply:?}"
+        );
+        assert!(records().is_empty() && waiting().is_empty());
+        assert!(heap::is_down(token));
+        let down = CommonError::LedgerDown { token: ledger(1) };
+        let refused = run(custody.deposit(deposit_args(ledger(1), 300)));
+        assert_eq!(refused, Err(DepositError::Rejected(down)));
+        assert_eq!(icrc.calls().len(), 1);
+    });
 }

@@ -872,7 +872,12 @@ fn a_swap_deposit_whose_lost_answer_the_dex_cannot_save_may_land() {
     );
     assert_eq!((waiting(), records()), (1, Vec::new()));
     assert_eq!(log_len(), start);
-    // It had landed: the settle timer saves the call and sends the deposit back once.
+    // It had landed: the settle timer saves the call and sends the deposit back once. The lost
+    // answer closed the token's switch, so the run that saves the call reads the ledger's fee,
+    // which opens it again, and the next run sends the call again.
+    market
+        .icrc
+        .reply_fee(crate::ledger::LedgerOutcome::Ok(nat(10)));
     market
         .icrc
         .reply_transfer_from(refusal(TransferFromError::Duplicate {
@@ -880,6 +885,9 @@ fn a_swap_deposit_whose_lost_answer_the_dex_cannot_save_may_land() {
         }));
     market.icrc.reply_transfer(executed_at(8));
     market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!(records().len(), 1);
+    market.env.advance(Duration::from_secs(60));
     market.env.run_due_timers();
     assert_eq!((waiting(), records()), (0, Vec::new()));
     assert_eq!(refunds_since(start).len(), 1);

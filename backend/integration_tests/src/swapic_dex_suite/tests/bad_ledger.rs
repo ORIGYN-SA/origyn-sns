@@ -150,8 +150,17 @@ fn row_1_a_ledger_that_never_answers_blocks_only_its_own_token() {
             let deposit = CustodyEnv::pending_deposit(c.outcome(deposit));
             match token.kind {
                 LedgerKind::Dfinity => {
-                    // The settle timer sends each call again once, maybe in the round that
-                    // ended the wait, and Duplicate settles each once.
+                    // The waits that ran out closed the token: the first settle run reads
+                    // the fee, which opens it. The next sends each call again once, and
+                    // Duplicate settles each once.
+                    assert_eq!(
+                        c.withdraw(alice(), token, 1_000, None),
+                        Err(WithdrawError::Rejected(CommonError::LedgerDown {
+                            token: token.ledger
+                        }))
+                    );
+                    c.run_settle_timer();
+                    assert_eq!(c.status_of(withdrawal), Open::Pending);
                     c.run_settle_timer();
                     assert_eq!(c.transfer(withdrawal), None);
                     assert_eq!(c.transfer(deposit), None);
@@ -201,7 +210,11 @@ fn finding_c3_late_answer_pays_once() {
         assert_eq!(c.status_of(withdrawal), Open::Pending);
         assert_eq!(c.status_of(deposit), Open::Pending);
 
-        // The resends get Duplicate: the withdrawal is paid once, the deposit credited once.
+        // The waits that ran out closed the token: the first settle run reads the fee, which
+        // opens it. The resends of the next get Duplicate: the withdrawal is paid once, the
+        // deposit credited once.
+        c.run_settle_timer();
+        assert_eq!(c.status_of(withdrawal), Open::Pending);
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
         assert_eq!(c.wallet(token, alice()), 1_000);
@@ -233,7 +246,9 @@ fn row_3_a_ledger_that_traps_on_every_call() {
             let fake = c.fake_ledger(token);
             c.deposit_ok(token, alice(), 100_000);
             c.ready_to_deposit(token, bob(), 1_000);
+            // The lost answer closes the token until a settle run's fee read opens it.
             let lost = c.lost_withdrawal(alice(), token, 1_000);
+            c.run_settle_timer();
             fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1);
             fake.misbehave_next(Method::TransferFrom, Misbehaviour::Trap, 1);
             let withdrawal = c.submit_withdraw(alice(), token, 2_000, None);
@@ -560,9 +575,13 @@ fn row_9_the_fee_comes_from_icrc1_fee_and_a_lost_withdrawal_keeps_its_fee() {
         CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
 
         // The fee changes after a lost answer: the resend keeps fee 10 and gets BadFee, which
-        // proves nothing then. The record waits and the stored fee stays.
+        // proves nothing then. The record waits and the stored fee stays. The lost answer
+        // closed the token: the first settle run's fee read, which gets 25 and stores
+        // nothing, opens it.
         let id = c.lost_withdrawal(alice(), token, 1_000);
         fake.set_fee(25);
+        c.run_settle_timer();
+        assert_eq!(c.fee_of(token), FAKE_FEE);
         let calls = fake.received().len();
         c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Pending);
@@ -714,12 +733,15 @@ fn row_11_a_ledger_that_refuses_every_time() {
         // After a lost answer on a DFINITY ledger, TooOld goes Stuck at once.
         let token = c.fake;
         let fake = c.fake_ledger(token);
+        // Each lost answer closes the token until a settle run's fee read opens it.
         let too_old = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         fake.fail_next(Method::Transfer, TransferFromError::TooOld, 1);
         c.run_settle_timer();
         assert_eq!(c.status_of(too_old), Open::Stuck);
         // CreatedInFuture waits until the ledger's duplicate window has passed, then Stuck.
         let future = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         fake.fail_next(
             Method::Transfer,
             TransferFromError::CreatedInFuture { ledger_time: 5 },
@@ -749,9 +771,12 @@ fn row_12_a_ledger_unavailable_for_a_day_leaves_stuck_transfers_an_upgrade_resol
         let mark = fake.mint(sub(user(9), 9), 1);
         let executed = c.lost_withdrawal(alice(), token, 1_000);
         let block = mark + Nat::from(1u8);
+        // Each lost answer closes the token until a settle run's fee read opens it.
+        c.run_settle_timer();
         // The ledger refused another, and that answer was lost: nothing moved.
         fake.fail_next(Method::Transfer, generic_error(), 1);
         let refused = c.lost_withdrawal(alice(), token, 2_000);
+        c.run_settle_timer();
 
         // Unavailable at every resend: both wait, sent again every settle interval.
         fake.fail_next(
@@ -826,7 +851,9 @@ fn row_13_a_one_megabyte_error_message_is_cut_and_the_heap_stays_flat() {
         assert_eq!(c.balance(alice(), token), 100_000);
 
         // After a lost answer: the record keeps the text, cut, and the heap keeps nothing.
+        // The lost answer closed the token until the first settle run's fee read.
         let id = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         let heap: Vec<u128> = (0..5)
             .map(|_| {
                 fake.fail_next(Method::Transfer, long(), 1);
@@ -889,6 +916,8 @@ fn hardening_9_insufficient_funds_on_a_withdrawal_gives_it_back_and_pauses_that_
         let fake = c.fake_ledger(token);
         fake.fail_next(Method::Transfer, generic_error(), 1);
         let id = c.lost_withdrawal(alice(), token, 2_000);
+        // The lost answer closed the token until a settle run's fee read opens it.
+        c.run_settle_timer();
         fake.fail_next(Method::Transfer, short, 1);
         let start = c.event_count();
         c.run_settle_timer();
@@ -911,8 +940,11 @@ fn hardening_9_a_short_token_pauses_alone_and_its_sent_withdrawal_still_settles(
         let fake = c.fake_ledger(token);
         c.deposit_ok(token, alice(), 100_000);
         let wallet = c.wallet(token, alice());
-        // Sent before the pause: the ledger executed it and its answer was lost.
+        // Sent before the pause: the ledger executed it and its answer was lost, which
+        // closed the token until a settle run's fee read opens it.
         let sent = c.lost_withdrawal(alice(), token, 2_000);
+        assert_eq!(c.status_of(sent), Open::Pending);
+        c.run_settle_timer();
         assert_eq!(c.status_of(sent), Open::Pending);
 
         let start = c.event_count();
@@ -971,9 +1003,12 @@ fn row_15_a_deposit_refused_for_funds_after_a_lost_answer_closes_uncredited() {
             let fake = c.fake_ledger(token);
             c.ready_to_deposit(token, alice(), 1_000);
             c.ready_to_deposit(token, bob(), 1_000);
-            // Both deposits ran, and their answers were lost.
+            // Both deposits ran, and their answers were lost. Each lost answer closes the
+            // token until a settle run's fee read opens it.
             let first = c.lost_deposit(alice(), token, 1_000);
+            c.run_settle_timer();
             let second = c.lost_deposit(bob(), token, 1_000);
+            c.run_settle_timer();
             fake.fail_next(
                 Method::TransferFrom,
                 TransferFromError::InsufficientFunds {
@@ -1339,7 +1374,9 @@ fn row_19_a_stopped_ledger_rejects_the_call() {
         for token in [c.fake, c.fake_other] {
             c.deposit_ok(token, alice(), 100_000);
             c.ready_to_deposit(token, bob(), 1_000);
+            // The lost answer closes the token until a settle run's fee read opens it.
             let lost = c.lost_withdrawal(alice(), token, 1_000);
+            c.run_settle_timer();
             c.stop_ledger(token);
             let withdrawal =
                 CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 2_000, None));
@@ -1429,8 +1466,14 @@ fn row_23_open_transfers_of_one_token_make_only_that_token_busy() {
             let fake = c.fake_ledger(token);
             let (lost, held) = match token.kind {
                 LedgerKind::Dfinity => {
+                    // Each lost answer closes the token until a settle run's fee read opens
+                    // it; while it is closed the run sends nothing again.
                     let ids: Vec<u64> = (0..3)
-                        .map(|_| c.lost_withdrawal(alice(), token, 1_000))
+                        .map(|_| {
+                            let id = c.lost_withdrawal(alice(), token, 1_000);
+                            c.run_settle_timer();
+                            id
+                        })
                         .collect();
                     (ids, Vec::new())
                 }
@@ -1491,7 +1534,10 @@ fn row_24_huge_balance_and_allowance_answers_change_nothing() {
         let reply = c.deposit(alice(), token, 10_000);
         assert!(reply.is_ok(), "{reply:?}");
         CustodyEnv::completed_block(&c.withdraw(alice(), token, 1_000, None));
+        // The lost answer closed the token: the first settle run's fee read opens it, and
+        // the next sends the call again.
         let lost = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         c.run_settle_timer();
         assert_eq!(c.transfer(lost), None);
         assert_eq!(c.balance(alice(), token), 10_000 - 2 * (1_000 + FAKE_FEE));

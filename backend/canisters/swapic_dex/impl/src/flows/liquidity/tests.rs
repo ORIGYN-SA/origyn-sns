@@ -295,8 +295,13 @@ fn unsaved_answer_after_one_landed(
         }]
     );
     assert!(added_events(start).is_empty());
-    // The unsaved call waits for the settle timer, which sends it back once it landed.
+    // The unsaved call waits for the settle timer, which sends it back once it landed. The
+    // lost answer closed the token's switch, so the run that saves the call reads the ledger's
+    // fee, which opens it again, and the next run sends the call again.
     assert_eq!(waiting(), 1);
+    market
+        .icrc
+        .reply_fee(crate::ledger::LedgerOutcome::Ok(nat(10)));
     market
         .icrc
         .reply_transfer_from(refusal(TransferFromError::Duplicate {
@@ -304,6 +309,9 @@ fn unsaved_answer_after_one_landed(
         }));
     market.icrc.reply_transfer(executed_at(8));
     market.env.advance(Duration::from_secs(120));
+    market.env.run_due_timers();
+    assert_eq!(records().len(), 1);
+    market.env.advance(Duration::from_secs(60));
     market.env.run_due_timers();
     assert_eq!((waiting(), records()), (0, Vec::new()));
     assert_books();

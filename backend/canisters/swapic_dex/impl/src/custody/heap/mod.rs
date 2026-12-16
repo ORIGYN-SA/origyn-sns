@@ -40,8 +40,9 @@ struct Heap {
     taken: BTreeMap<u64, Taken>,
     timer_at: Option<u64>,
     cursor: Option<TransferId>,
-    /// The tokens whose ledger is down, with that ledger: a call to it failed with a
-    /// CanisterError or a CanisterReject, and no fee read answered since.
+    /// The tokens whose ledger is down, with that ledger: a call to it got no answer (a
+    /// CanisterError, a CanisterReject, a wait that ran out or a lost reply), and no fee read
+    /// answered since.
     down: BTreeMap<TokenId, Principal>,
     /// The tokens whose ledger the settle timer is asking for its fee now.
     pinging: BTreeSet<TokenId>,

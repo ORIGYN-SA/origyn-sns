@@ -51,10 +51,21 @@ fn pocket_ic_ends_a_held_ledger_call_with_sys_unknown_once_the_bounded_wait_ends
             "{error}"
         );
 
-        // The late reply goes nowhere; the settle timer sends the call again, the ledger
-        // answers Duplicate, and the deposit is credited once.
+        // A wait that ran out closes the token until the ledger answers the settle timer's
+        // fee read: a new deposit is refused at once.
+        assert_eq!(
+            c.deposit(alice(), c.fake, 500),
+            Err(DepositError::Rejected(CommonError::LedgerDown {
+                token: c.fake.ledger
+            }))
+        );
+        // The late reply goes nowhere. The first settle run's fee read opens the token; the
+        // next run sends the call again, the ledger answers Duplicate, and the deposit is
+        // credited once.
         fake.release();
         c.rounds(5);
+        c.run_settle_timer();
+        assert_eq!(c.balance(alice(), c.fake), 0);
         c.run_settle_timer();
         assert_eq!(c.balance(alice(), c.fake), 500);
         assert!(c.transfers().is_empty());
@@ -205,8 +216,11 @@ fn a_withdrawal_settles_by_its_first_answer_on_a_dfinity_ledger() {
         assert!(second >= first + 5_000_000_000, "{first} then {second}");
         assert_eq!(c.wallet(token, bob()), 1_000);
 
-        // A lost answer: pending, then completed once by the settle timer.
+        // A lost answer: pending, then completed once by the settle timer, in the run after
+        // the one whose fee read opened the token again.
         let id = c.lost_withdrawal(alice(), token, 1_000);
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
@@ -290,8 +304,11 @@ fn a_deposit_settles_by_its_first_answer_on_a_dfinity_ledger() {
         let reply = c.deposit(alice(), token, 1_000);
         assert!(reply.is_ok(), "{reply:?}");
 
-        // A lost answer: pending, then credited once by the settle timer.
+        // A lost answer: pending, then credited once by the settle timer, in the run after the
+        // one whose fee read opened the token again.
         let id = c.lost_deposit(alice(), token, 1_000);
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
@@ -336,9 +353,11 @@ fn a_lost_withdrawal_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger()
 
         // BadFee, CreatedInFuture, TemporarilyUnavailable, GenericError, BadBurn or a trap
         // after a lost answer prove nothing: the record waits, and the next resend gets
-        // Duplicate. It is paid once.
+        // Duplicate. It is paid once. Each lost answer closes the token until the first settle
+        // run's fee read opens it; resends start in the run after.
         for case in 0..WAITING_ANSWERS {
             let id = c.lost_withdrawal(alice(), token, 1_000);
+            c.run_settle_timer();
             plan_waiting_answer(&fake, Method::Transfer, case);
             c.run_settle_timer();
             assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
@@ -365,6 +384,7 @@ fn a_lost_withdrawal_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger()
 
         // TooOld after a lost answer: the ledger can no longer tell. Stuck, never sent again.
         let id = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         fake.fail_next(Method::Transfer, TransferFromError::TooOld, 1);
         c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Stuck);
@@ -383,8 +403,11 @@ fn a_lost_deposit_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger() {
         c.mint(token, alice(), 1_000_000);
         c.approve_dex(token, alice(), 1_000_000);
 
+        // Each lost answer closes the token until the first settle run's fee read opens it;
+        // resends start in the run after.
         for case in 0..WAITING_ANSWERS {
             let id = c.lost_deposit(alice(), token, 1_000);
+            c.run_settle_timer();
             plan_waiting_answer(&fake, Method::TransferFrom, case);
             c.run_settle_timer();
             assert_eq!(c.status_of(id), Open::Pending, "answer {case}");
@@ -408,6 +431,7 @@ fn a_lost_deposit_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger() {
         c.mint(token, bob(), 5_000);
         let id = c.lost_deposit(bob(), token, 1_000);
         c.run_settle_timer();
+        c.run_settle_timer();
         assert_eq!(c.transfer(id), None);
         assert_eq!(c.balance(bob(), token), 0);
         assert_eq!(c.wallet(token, bob()), 5_000);
@@ -415,12 +439,14 @@ fn a_lost_deposit_settles_by_the_answers_to_its_resends_on_a_dfinity_ledger() {
         c.approve_dex(token, bob(), 1_000_000);
         let id = c.lost_deposit(bob(), token, 100_000);
         c.run_settle_timer();
+        c.run_settle_timer();
         assert_eq!(c.transfer(id), None);
         assert_eq!(c.balance(bob(), token), 0);
         assert_eq!(c.wallet(token, bob()), 5_000 - FAKE_FEE);
 
         // TooOld after a lost answer: Stuck.
         let id = c.lost_deposit(alice(), token, 1_000);
+        c.run_settle_timer();
         fake.fail_next(Method::TransferFrom, TransferFromError::TooOld, 1);
         c.run_settle_timer();
         assert_eq!(c.status_of(id), Open::Stuck);
@@ -434,9 +460,12 @@ fn on_a_ledger_approved_as_other_a_lost_answer_goes_stuck_at_once_and_is_never_s
         let fake = c.fake_ledger(token);
         c.deposit_ok(token, alice(), 1_000_000);
 
+        // Each lost answer closes the token until a settle run's fee read opens it.
         let withdrawal = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         c.ready_to_deposit(token, bob(), 1_000);
         let deposit = c.lost_deposit(bob(), token, 1_000);
+        c.run_settle_timer();
         // A trap may follow a transfer on such a ledger: Stuck as well.
         fake.misbehave_next(Method::Transfer, Misbehaviour::Trap, 1);
         let trapped = CustodyEnv::pending_withdrawal(c.withdraw(alice(), token, 1_000, None));
@@ -481,12 +510,16 @@ fn lost_answers_on_the_real_icrc_and_icp_ledgers_settle_once_even_after_the_allo
             assert_eq!(c.wallet(token, alice()), 0);
             c.mint(token, alice(), REAL_FEE);
             c.approve_dex(token, alice(), 0);
+            // The lost answer closed the token: the first settle run's fee read opens it, and
+            // the next run sends the call again. So for each lost answer below.
+            c.run_settle_timer();
             c.run_settle_timer();
             assert_eq!(c.transfer(id), None);
             assert_eq!(c.balance(alice(), token), 1_000_000);
 
             // The withdrawal executed and its answer was lost: completed once.
             let id = c.lost_withdrawal(alice(), token, 500_000);
+            c.run_settle_timer();
             c.run_settle_timer();
             assert_eq!(c.transfer(id), None);
             assert_eq!(c.wallet(token, alice()), 500_000);
@@ -496,12 +529,14 @@ fn lost_answers_on_the_real_icrc_and_icp_ledgers_settle_once_even_after_the_allo
             c.mint(token, bob(), 100_000);
             let id = c.lost_deposit(bob(), token, 50_000);
             c.run_settle_timer();
+            c.run_settle_timer();
             assert_eq!(c.transfer(id), None);
             assert_eq!(c.balance(bob(), token), 0);
             assert_eq!(c.wallet(token, bob()), 100_000);
             // A lost refusal: the allowance but not the funds, so InsufficientFunds.
             c.approve_dex(token, bob(), 1_000_000);
             let id = c.lost_deposit(bob(), token, 500_000);
+            c.run_settle_timer();
             c.run_settle_timer();
             assert_eq!(c.transfer(id), None);
             assert_eq!(c.balance(bob(), token), 0);
@@ -574,7 +609,9 @@ fn the_settle_timer_runs_while_the_switches_and_the_token_are_paused() {
     with_custody(|c| {
         let token = c.fake;
         c.deposit_ok(token, alice(), 1_000_000);
+        // Each lost answer closes the token until a settle run's fee read opens it.
         let withdrawal = c.lost_withdrawal(alice(), token, 1_000);
+        c.run_settle_timer();
         c.ready_to_deposit(token, bob(), 1_000);
         let deposit = c.lost_deposit(bob(), token, 1_000);
         let all = PauseState {
@@ -587,6 +624,9 @@ fn the_settle_timer_runs_while_the_switches_and_the_token_are_paused() {
         c.set_paused(all);
         c.pause_token(token, true);
 
+        // The fee read opens the token, and the next run settles both.
+        c.run_settle_timer();
+        assert_eq!(c.status_of(withdrawal), Open::Pending);
         c.run_settle_timer();
         assert_eq!(c.transfer(withdrawal), None);
         assert_eq!(c.transfer(deposit), None);
@@ -717,10 +757,13 @@ fn hardening_44_no_timer_runs_while_no_transfer_is_open() {
         c.run_settle_timer();
         assert_eq!(c.custody().timer_at, None);
 
-        // An open transfer starts the timer. The run that settles it schedules one more run,
-        // which finds nothing open and stops the timer.
+        // An open transfer starts the timer. Its lost answer closed the token: the first run
+        // reads the fee, which opens it. The run that settles it schedules one more run, which
+        // finds nothing open and stops the timer.
         let id = c.lost_withdrawal(alice(), c.fake, 1_000);
         assert!(c.custody().timer_at.is_some());
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
         c.run_settle_timer();
         assert_eq!(c.transfer(id), None);
         c.run_settle_timer();
@@ -729,10 +772,14 @@ fn hardening_44_no_timer_runs_while_no_transfer_is_open() {
         c.advance(10 * SETTLE_SECONDS);
         assert_eq!(c.custody().timer_at, None);
 
-        // A Stuck transfer waits for an SNS upgrade: alone, it keeps no timer running.
+        // A Stuck transfer waits for an SNS upgrade: alone, it keeps no timer running. Its
+        // lost answer closed the token, so one run reads the fee, which opens it, and the
+        // next run stops the timer.
         c.deposit_ok(c.fake_other, alice(), 10_000);
         let stuck = c.lost_withdrawal(alice(), c.fake_other, 1_000);
         assert_eq!(c.status_of(stuck), Open::Stuck);
+        assert!(c.custody().timer_at.is_some());
+        c.run_settle_timer();
         assert!(c.custody().timer_at.is_some());
         c.run_settle_timer();
         assert_eq!(c.custody().timer_at, None);

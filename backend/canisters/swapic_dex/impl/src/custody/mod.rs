@@ -254,13 +254,18 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
         Ok(id)
     }
 
-    /// After a call to `ledger`, the ledger of `token`, answered `outcome`. A CanisterError or
-    /// a CanisterReject closes the token's switch: the ledger may be stopped, so every new
-    /// transfer of the token is refused at once (`LedgerDown`) until it answers again. The
-    /// settle timer asks it for its fee in each run meanwhile (`ping`), so it makes sure a
-    /// run is scheduled.
+    /// After a call to `ledger`, the ledger of `token`, answered `outcome`. Any lost answer
+    /// closes the token's switch: a CanisterError or a CanisterReject (the ledger may be
+    /// stopped), and a wait that ran out or a lost reply (the ledger may not answer). A ledger
+    /// that does not answer is down: every new transfer of the token is refused at once
+    /// (`LedgerDown`) until it answers again. The settle timer asks it for its fee in each run
+    /// meanwhile (`ping`), so it makes sure a run is scheduled. A reply that does not decode is
+    /// an answer: the ledger runs.
     fn note_outcome<T, X>(&self, token: TokenId, ledger: Principal, outcome: &LedgerOutcome<T, X>) {
-        if matches!(outcome, LedgerOutcome::CalleeFailed { .. }) {
+        if matches!(
+            outcome,
+            LedgerOutcome::CalleeFailed { .. } | LedgerOutcome::Unknown { .. }
+        ) {
             heap::close_switch(token, ledger);
             self.ensure_timer();
         }

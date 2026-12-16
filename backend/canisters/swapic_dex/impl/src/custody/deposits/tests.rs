@@ -421,10 +421,11 @@ fn a_call_that_executed_nothing_saves_nothing() {
 }
 
 /// A CanisterError or CanisterReject from a DFINITY ledger is a lost answer too: the ledger
-/// may have written the block before it trapped.
+/// may have written the block before it trapped. A wait that runs out and a CanisterError
+/// close the token's switch; a reply that does not decode came from a running ledger.
 #[test]
 fn a_lost_answer_saves_one_journal_record_for_the_timer() {
-    for outcome in [lost(), garbled(), callee_failed()] {
+    for (outcome, closes) in [(lost(), true), (garbled(), false), (callee_failed(), true)] {
         fresh(move || {
             let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
             icrc.reply_transfer_from(outcome);
@@ -458,6 +459,7 @@ fn a_lost_answer_saves_one_journal_record_for_the_timer() {
             assert_eq!(heap::open_count(token), 1);
             assert_eq!(env.timer_times().len(), 1);
             assert_eq!(balance(alice(), token), 0);
+            assert_eq!(heap::is_down(token), closes);
         });
     }
 }
@@ -523,6 +525,7 @@ fn lost_deposit_then_fee_change(
     fund(env, alice(), token, 1_000);
     icrc.reply_transfer_from(lost());
     run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    reopen(ledger(1));
     let record = only_record();
     assert_eq!(record.fee, Some(10), "the call named the token's fee");
     icrc.reply_transfer(refusal(TransferError::BadFee {
@@ -603,6 +606,7 @@ fn fix_deposit_bad_fee_stores_the_ledgers_fee() {
     let (custody, env, icrc, token) = on_ledger(LedgerKind::Dfinity);
     icrc.reply_transfer_from(lost());
     run(custody.deposit(deposit_args(ledger(1), 300))).unwrap_err();
+    reopen(ledger(1));
     assert_eq!(only_record().fee, Some(10));
     // The ledger's fee is now 20: the next deposit, naming 10, is refused and moves nothing.
     icrc.reply_transfer_from(bad_fee(Nat::from(20u8)));
@@ -724,6 +728,7 @@ fn fix_unsaved_lost_deposit_answer_is_an_internal_error() {
             .to_string(),
     };
     assert_eq!(reply, Err(not_saved));
+    reopen(ledger(1));
     let detail = "the answer of deposit attempt 0 of TokenId(0) was lost and could not be \
                   saved (Commit(LogFull)); the settle timer finds the call later";
     assert_eq!(lines, [detail]);
@@ -1677,6 +1682,7 @@ fn stuck_deposit(custody: &TestCustody, env: &TestEnv, icrc: &TestLedger, payer:
         matches!(reply, Err(DepositError::DepositPending { .. })),
         "{reply:?}"
     );
+    reopen(ledger(1));
 }
 
 /// On a ledger of another kind a lost deposit answer makes a Stuck record at once, which waits
@@ -1851,6 +1857,7 @@ fn a_payer_has_at_most_its_cap_of_open_deposits_of_a_token() {
         icrc.reply_transfer_from(lost());
         let reply = run(custody.deposit(deposit_args(ledger(1), 300)));
         assert!(matches!(reply, Err(DepositError::DepositPending { .. })));
+        reopen(ledger(1));
     }
     assert_eq!(in_flight(&alice().owner), (0, 0));
     assert_eq!(
@@ -1926,6 +1933,7 @@ fn fix_stuck_deposits_never_block_their_payer() {
                 );
                 let (unknown, stuck) = if other { (0, n) } else { (n, 0) };
                 assert_eq!(counts(), (unknown, unknown, stuck));
+                reopen(ledger(1));
             }
             if !other {
                 assert_eq!(

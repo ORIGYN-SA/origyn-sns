@@ -1,8 +1,9 @@
 //! The items of the MR review round, on PocketIC: the settings validator calls no ledger; a
 //! ledger's huge numbers in a refusal leave it a refusal; a call that deposits is an entry for
-//! every token it touches; a stopped ledger closes its token until it answers a fee read, and
-//! Stuck records count against their user, never the token's room; a wallet swap deposits
-//! before any math; and an exact output from a DEX balance needs its maximum there first.
+//! every token it touches; a stopped ledger, or one that does not answer, closes its token
+//! until it answers a fee read, and Stuck records count against their user, never the token's
+//! room; a wallet swap deposits before any math; and an exact output from a DEX balance needs
+//! its maximum there first.
 
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
@@ -256,9 +257,70 @@ fn fix_review_a_stopped_ledger_closes_its_token_until_it_answers() {
     });
 }
 
+/// Pass 3, a ledger that does not answer is down too. Alice's withdrawal from the fake ledger
+/// waits past the call timeout: the DEX's call ends with SysUnknown, the withdrawal is pending
+/// and the token closes. Alice's next withdrawal and bob's deposit are refused with
+/// LedgerDown, writing nothing, while another token goes on. The settle timer's fee read
+/// answers and opens the token, and the run after sends the identical call, which the ledger
+/// answers as a duplicate: alice is paid once.
+#[test]
+fn fix_review_a_ledger_that_does_not_answer_closes_its_token_until_a_fee_read_answers() {
+    with_custody(|c| {
+        c.bystander_deposits();
+        let token = c.fake;
+        let fake = c.fake_ledger(token);
+        c.deposit_ok(token, alice(), 100_000);
+        c.ready_to_deposit(token, bob(), 1_000);
+        let wallet = c.wallet(token, alice());
+        fake.hold_next(1);
+        let call = c.submit_withdraw(alice(), token, 1_000, None);
+        c.rounds(5);
+        assert!(!c.finished(&call));
+        c.pass_call_timeout();
+        let id = CustodyEnv::pending_withdrawal(c.outcome(call));
+        assert_eq!(c.status_of(id), Open::Pending);
+        fake.release();
+        c.rounds(5);
+        assert_eq!(
+            c.wallet(token, alice()) - wallet,
+            1_000,
+            "the call executed"
+        );
+
+        let down = CommonError::LedgerDown {
+            token: token.ledger,
+        };
+        assert_eq!(
+            c.changes_nothing(|| c.withdraw(alice(), token, 1_000, None)),
+            Err(WithdrawError::Rejected(down.clone()))
+        );
+        assert_eq!(
+            c.changes_nothing(|| c.deposit(bob(), token, 1_000)),
+            Err(DepositError::Rejected(down))
+        );
+        c.deposit_ok(c.fake_other, alice(), 10_000);
+        CustodyEnv::completed_block(&c.withdraw(alice(), c.fake_other, 1_000, None));
+
+        // The fee read answers: the token opens, and the run after sends the call again.
+        c.run_settle_timer();
+        assert_eq!(c.status_of(id), Open::Pending);
+        c.run_settle_timer();
+        assert_eq!(c.transfer(id), None);
+        let sent = fake.received_through(Method::Transfer);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].arg, sent[1].arg, "the identical call");
+        assert_eq!(c.wallet(token, alice()) - wallet, 1_000, "paid once");
+        assert_eq!(c.balance(alice(), token), 100_000 - (1_000 + FAKE_FEE));
+        let landed = c.deposit(bob(), token, 1_000);
+        assert!(landed.is_ok(), "{landed:?}");
+        c.assert_bystander_unharmed();
+    });
+}
+
 /// Item 5: a user has at most 32 Stuck transfers of a token. Alice's 32 lost withdrawals on a
 /// ledger of another kind are Stuck at once and hold no room; her 33rd withdrawal and her
 /// deposit of the token are refused, moving nothing, while bob and alice's other tokens go on.
+/// Each lost answer closes the token until the settle timer's fee read answers.
 #[test]
 fn fix_review_a_user_has_at_most_32_stuck_transfers_of_a_token() {
     with_custody(|c| {
@@ -267,8 +329,16 @@ fn fix_review_a_user_has_at_most_32_stuck_transfers_of_a_token() {
         c.deposit_ok(token, alice(), 100_000);
         c.deposit_ok(token, bob(), 100_000);
         c.ready_to_deposit(token, alice(), 1_000);
+        let down = Err(WithdrawError::Rejected(CommonError::LedgerDown {
+            token: token.ledger,
+        }));
         let stuck: Vec<u64> = (0..MAX_STUCK)
-            .map(|_| c.lost_withdrawal(alice(), token, 1_000))
+            .map(|_| {
+                let id = c.lost_withdrawal(alice(), token, 1_000);
+                assert_eq!(c.withdraw(bob(), token, 1_000, None), down);
+                c.run_settle_timer();
+                id
+            })
             .collect();
         for id in &stuck {
             assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");

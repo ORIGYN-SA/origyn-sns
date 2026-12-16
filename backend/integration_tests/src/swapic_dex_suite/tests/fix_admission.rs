@@ -109,10 +109,19 @@ fn fix_stuck_deposits_leave_room_for_withdrawals() {
         assert_eq!(open_of(c, token), 0);
 
         // Lost answers: bob's 6 Stuck deposits leave the room empty, and his next deposit and
-        // another payer's land.
+        // another payer's land. Each lost answer closes the token until the settle timer's fee
+        // read answers.
         ready_for(c, token, bob(), 7);
+        let down = Err(DepositError::Rejected(CommonError::LedgerDown {
+            token: token.ledger,
+        }));
         let stuck: Vec<u64> = (0..6)
-            .map(|_| c.lost_deposit(bob(), token, AMOUNT))
+            .map(|_| {
+                let id = c.lost_deposit(bob(), token, AMOUNT);
+                assert_eq!(c.deposit(bob(), token, AMOUNT), down);
+                c.run_settle_timer();
+                id
+            })
             .collect();
         for id in &stuck {
             assert_eq!(c.status_of(*id), Open::Stuck, "transfer {id}");

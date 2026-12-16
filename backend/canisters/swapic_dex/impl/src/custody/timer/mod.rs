@@ -1,8 +1,8 @@
 //! The settle timer, the only timer of the DEX. It runs only while transfers are open or a
 //! ledger is down: a commit that writes a record, a deposit call that enters the waiting list,
-//! or a ledger call that closes a token's switch makes sure it is scheduled, and each run
-//! schedules the next one before it calls anything, so a run whose callback traps never stops
-//! it. A run with nothing open and no ledger down stops it.
+//! or a ledger call whose answer is lost, which closes its token's switch, makes sure it is
+//! scheduled, and each run schedules the next one before it calls anything, so a run whose
+//! callback traps never stops it. A run with nothing open and no ledger down stops it.
 //!
 //! Each run turns waiting deposits whose answer was lost into journal records, then takes up
 //! to `settle_batch` records that are due: it sends their identical calls again on DFINITY

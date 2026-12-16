@@ -38,9 +38,9 @@ pub enum CommonError {
     TokenBusy {
         token: Principal,
     },
-    /// The token's ledger failed a call: it may be stopped or broken. New transfers of the
-    /// token wait until the ledger answers again, which the DEX checks once a minute. Trading
-    /// on DEX balances goes on.
+    /// The token's ledger failed a call or did not answer it: it may be stopped, broken or
+    /// overloaded. New transfers of the token wait until the ledger answers again, which the
+    /// DEX checks once a minute. Trading on DEX balances goes on.
     LedgerDown {
         token: Principal,
     },

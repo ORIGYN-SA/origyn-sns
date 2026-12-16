@@ -118,9 +118,9 @@ type CommonError = variant {
   // Everything involving this token is stopped.
   TokenPaused : record { token : principal };
   AmountZero;
-  // The token's ledger failed a call: it may be stopped or broken. New transfers of the
-  // token wait until the ledger answers again, which the DEX checks once a minute. Trading
-  // on DEX balances goes on.
+  // The token's ledger failed a call or did not answer it: it may be stopped, broken or
+  // overloaded. New transfers of the token wait until the ledger answers again, which the
+  // DEX checks once a minute. Trading on DEX balances goes on.
   LedgerDown : record { token : principal };
   // Anonymous, the DEX itself, or the token's minting account.
   RecipientNotAllowed : record { recipient : Account };

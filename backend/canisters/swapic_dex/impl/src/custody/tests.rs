@@ -34,10 +34,18 @@ fn finding_14_ledger_client_uses_bounded_wait() {
     }));
     icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
     assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_err());
+    // Each lost answer closes the token's switch, and the settle timer's fee read, which
+    // carries the timeout too, opens it again; the run after sends both calls again.
     icrc.reply_transfer(lost());
     assert!(run(custody.withdraw(withdraw_args(ledger(1), 100))).is_ok());
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
     icrc.reply_transfer_from(lost());
     assert!(run(custody.deposit(deposit_args(ledger(1), 100))).is_err());
+    icrc.reply_fee(LedgerOutcome::Ok(Nat::from(10u8)));
+    env.advance(Duration::from_secs(60));
+    env.run_due_timers();
     icrc.reply_transfer(executed_at(1));
     icrc.reply_transfer_from(executed_at(2));
     env.advance(Duration::from_secs(60));
@@ -58,7 +66,7 @@ fn finding_14_ledger_client_uses_bounded_wait() {
             | LedgerCall::CanisterInfo { timeout, .. } => timeout,
         })
         .collect();
-    assert_eq!(timeouts.len(), 6);
+    assert_eq!(timeouts.len(), 8);
     assert!(timeouts.iter().all(|timeout| timeout.seconds == 45));
 }
 
