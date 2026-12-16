@@ -482,3 +482,76 @@ fn a_log_longer_than_the_cap_stops_the_download() {
     let whole = source.dex.borrow().blocks.len().div_ceil(3);
     assert_eq!(pages, whole + 2);
 }
+
+#[test]
+fn a_page_shorter_than_what_was_read_is_asked_again_unless_certified_later() {
+    // A node that is behind in the middle of the first download.
+    let source = FakeSource::session();
+    let full = source.dex.borrow().blocks.clone();
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 2 {
+            page.log_length = 1;
+            page.blocks.clear();
+        }
+    });
+    let log = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    assert_eq!(log.blocks, full);
+    assert_eq!(source.count("pause"), 1);
+
+    // Behind the new events read so far, though not behind the log held before.
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    for _ in 0..4 {
+        source
+            .dex
+            .borrow_mut()
+            .deposit(TokenId(0), account(1, None), 1);
+    }
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 2 {
+            page.log_length = held + 1;
+            page.blocks.clear();
+        }
+    });
+    let log = run(download(
+        &source,
+        Some(known),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap();
+    assert_eq!(log.blocks, source.dex.borrow().blocks);
+    assert_eq!(source.count("pause"), 1);
+
+    // Shorter than the log held, with a certificate that does not verify: not proof that
+    // the DEX dropped events, so it is asked again.
+    let source = FakeSource::session();
+    let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+    let held = known.event_count();
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&pages);
+    edit_pages(&source, move |page| {
+        counter.set(counter.get() + 1);
+        if counter.get() == 1 {
+            page.log_length = held - 1;
+            page.blocks.clear();
+            page.certificate = None;
+        }
+    });
+    let log = run(download(
+        &source,
+        Some(known.clone()),
+        DEFAULT_MAX_EVENTS,
+        CertTime(0),
+    ))
+    .unwrap();
+    assert_eq!(log.blocks, known.blocks);
+    assert_eq!(source.count("pause"), 1);
+}

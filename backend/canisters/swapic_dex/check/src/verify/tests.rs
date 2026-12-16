@@ -1931,3 +1931,11 @@ fn a_failure_of_the_log_stands_when_a_later_read_stops_verify() {
         "{failed:?}"
     );
 }
+
+#[test]
+fn a_log_without_events_has_no_install_to_check() {
+    assert_eq!(
+        install_check(&test_init_args(), &[]),
+        InitCheck::no_install_event()
+    );
+}

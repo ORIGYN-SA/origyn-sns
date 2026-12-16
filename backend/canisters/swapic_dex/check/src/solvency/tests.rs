@@ -548,6 +548,20 @@ fn fix_unreadable_ledger_keeps_other_verdicts() {
     );
     let value = serde_json::to_value(&incomplete).unwrap();
     assert_eq!(value["unread"][0]["ledger"], ledger(1).to_text().as_str());
+
+    // No ledger answers: each is named, and the run is not complete.
+    source.on_call(|source, method| {
+        if method == "icrc1_balance_of" {
+            source.failing.set(Some("icrc1_balance_of"));
+        }
+    });
+    let unread = outcome(&source);
+    assert_eq!(unread.exit_code(), 2);
+    assert_eq!(unread.unread.len(), 2);
+    assert_eq!(
+        unread.lines().last().unwrap(),
+        "result: NOT COMPLETE, 2 ledgers not read"
+    );
 }
 
 #[test]
