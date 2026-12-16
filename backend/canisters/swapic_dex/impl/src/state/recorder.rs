@@ -6,7 +6,7 @@
 use alloy_primitives::U256;
 use candid::Principal;
 use swapic_dex_core::journal::TransferRecord;
-use swapic_dex_core::store::{apply, ApplyError, Changes, Store, StoreMut};
+use swapic_dex_core::store::{apply, ApplyError, Changes, Store, StoreMut, TickRows};
 use swapic_dex_core::types::{
     Account, Config, IdCounters, PoolId, PoolKey, PoolState, PositionId, PositionState, TickInfo,
     TokenId, TokenInfo, TransferId,
@@ -130,6 +130,10 @@ impl<S: Store> Store for Recorder<'_, S> {
 
     fn transfer(&self, id: TransferId) -> Option<TransferRecord> {
         self.base.transfer(id)
+    }
+
+    fn tick_rows(&self, pool: PoolId, from: i32, to: i32) -> Option<TickRows<'_>> {
+        self.base.tick_rows(pool, from, to)
     }
 }
 

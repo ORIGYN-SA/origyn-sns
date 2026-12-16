@@ -9,7 +9,7 @@ use candid::Principal;
 use ic_stable_structures::memory_manager::{MemoryManager, VirtualMemory};
 use ic_stable_structures::{Memory, StableBTreeMap, StableCell};
 use swapic_dex_core::journal::{Owner, TransferRecord};
-use swapic_dex_core::store::{Store, StoreMut, StoreScan};
+use swapic_dex_core::store::{Store, StoreMut, StoreScan, TickRows};
 use swapic_dex_core::types::keys::{
     BalanceKey, PoolKeyBytes, PositionOwnerKey, PrincipalKey, TickKey, TransferOwnerKey, WordKey,
 };
@@ -289,6 +289,22 @@ impl<M: Memory> Store for StableStore<M> {
 
     fn transfer(&self, id: TransferId) -> Option<TransferRecord> {
         self.transfers.get(&id.0).map(|row| row.0)
+    }
+
+    /// One range of the tick map: each row after the first costs a step of the map's
+    /// iterator, not a search from its root.
+    fn tick_rows(&self, pool: PoolId, from: i32, to: i32) -> Option<TickRows<'_>> {
+        let low = TickKey::new(pool, from.min(to)).0;
+        let high = TickKey::new(pool, from.max(to)).0;
+        let rows = self
+            .ticks
+            .range(low..=high)
+            .map(|entry| (TickKey(*entry.key()).decode().1, entry.value().0));
+        Some(if from <= to {
+            Box::new(rows)
+        } else {
+            Box::new(rows.rev())
+        })
     }
 }
 

@@ -505,3 +505,70 @@ fn hardening_48_each_memory_id_holds_one_structure_and_none_is_reused() {
         .collect();
     assert_eq!(owners, expected);
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// A range read of the stable tick map gives, in walking order, exactly the rows reads by
+    /// key give: random rows in three pools, both directions, empty ranges and the edges of
+    /// i32 and of the tick range included.
+    #[test]
+    fn speed_range_read_matches_by_key(
+        rows in proptest::collection::vec((0..3u32, edge_or_near_zero()), 0..60),
+        pool in 0..4u32,
+        from in edge_or_near_zero(),
+        to in edge_or_near_zero(),
+    ) {
+        // One store for every case, emptied after each: opening a store costs more than a case.
+        RANGE_STORE.with_borrow_mut(|store| {
+            let store = store.get_or_insert_with(fresh);
+            for (at, tick) in &rows {
+                let row = tick_info(u128::from(at.wrapping_add(1)));
+                store.write_tick(PoolId(*at), *tick, Some(row));
+            }
+            let pool = PoolId(pool);
+            let mut expected: Vec<(i32, TickInfo)> = rows
+                .iter()
+                .map(|(_, tick)| *tick)
+                .filter(|tick| (from.min(to)..=from.max(to)).contains(tick))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|tick| store.tick(pool, tick).map(|row| (tick, row)))
+                .collect();
+            if from > to {
+                expected.reverse();
+            }
+            let read: Vec<(i32, TickInfo)> = store.tick_rows(pool, from, to).unwrap().collect();
+            for (at, tick) in &rows {
+                store.write_tick(PoolId(*at), *tick, None);
+            }
+            proptest::prop_assert_eq!(read, expected);
+            proptest::prop_assert!(store.ticks.is_empty());
+            Ok(())
+        })?;
+    }
+}
+
+thread_local! {
+    static RANGE_STORE: std::cell::RefCell<Option<StableStore<VectorMemory>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ticks at the edges of i32 and of the tick range, and near zero.
+fn edge_or_near_zero() -> impl proptest::strategy::Strategy<Value = i32> {
+    use proptest::prelude::*;
+    prop_oneof![
+        1 => prop::sample::select(vec![
+            i32::MIN,
+            i32::MIN + 1,
+            -887_272,
+            -1,
+            0,
+            1,
+            887_272,
+            i32::MAX - 1,
+            i32::MAX,
+        ]),
+        3 => -30..30i32,
+    ]
+}
