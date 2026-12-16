@@ -1,5 +1,7 @@
 //! `verify`: the whole event log against the certified tip, the state it rebuilds, every
-//! user operation run again, and the rebuilt state against every live query.
+//! event run again with the authority of its recorded caller (pool creations, swaps,
+//! liquidity, collected fees and deposits through the engine, every other kind by the rule
+//! of the code that wrote it), and the rebuilt state against every live query.
 
 use std::collections::BTreeSet;
 
@@ -11,12 +13,12 @@ use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{Owner, TransferKind};
 use swapic_dex_core::replay::{self, Divergence};
 use swapic_dex_core::store::{MemStore, StoreScan};
-use swapic_dex_core::types::{Account, Config};
+use swapic_dex_core::types::Account;
 
-use crate::command::{CommandError, ATTEMPTS};
+use crate::command::{stand, CommandError, ATTEMPTS, EXIT_FAILED, EXIT_OK};
 use crate::init_arg::{self, InitCheck};
 use crate::log::{self, DEFAULT_MAX_EVENTS};
-use crate::pins::{LogReport, Pins};
+use crate::pins::{self, LogReport, Pins};
 use crate::source::Source;
 
 pub mod compare;
@@ -46,13 +48,18 @@ impl Default for VerifyOptions {
     }
 }
 
-/// The re-run of every user operation.
+/// The re-run of every event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RerunSummary {
     /// Events applied.
     pub events: usize,
-    /// Operations run again.
+    /// Events run again through the engine: pool creations, swaps, liquidity, collected
+    /// fees and deposits.
     pub rerun: usize,
+    /// Events of every other kind run again by the rule of the code that wrote them: the
+    /// install, upgrades, settings, token rows, protocol fee collections, withdrawals and
+    /// the steps of a transfer's record.
+    pub checked: usize,
     /// One line per event whose re-run does not match its record.
     pub divergences: Vec<String>,
 }
@@ -69,59 +76,132 @@ pub struct VerifyOutcome {
     pub init: Option<InitCheck>,
 }
 
-/// Runs `verify`. When the DEX writes events while the live queries are compared, the
-/// comparison could mix two states, so it starts again from the new log, at most
-/// `ATTEMPTS` times.
+/// What the log alone shows, before any live query.
+struct LogChecks {
+    rerun: RerunSummary,
+    broken_invariants: Vec<String>,
+    init: Option<InitCheck>,
+    /// The lines of the checks above that failed, with the history's.
+    failed: Vec<String>,
+}
+
+/// Runs `verify`. The log alone gives the re-run, the invariants and the install check;
+/// then the rebuilt state is compared with the live queries. When the DEX wrote events while
+/// they were compared, the comparison could mix two states, so it starts again with the new
+/// events, at most `ATTEMPTS` times. A page certified after the comparison decides that the
+/// log did not change, and the DEX's code and controllers are read again after it.
 pub async fn verify<S: Source>(
     source: &S,
     options: &VerifyOptions,
     pins: &Pins,
 ) -> Result<VerifyOutcome, CommandError> {
-    let mut known = Vec::new();
+    let mut log = log::download(source, None, options.max_events, pins.read_at).await?;
+    let mut failed = Vec::new();
     for _ in 0..ATTEMPTS {
-        let log = log::download(source, known, options.max_events).await?;
-        let rebuilt = replay::rebuild(log.events.iter().cloned())?;
-        let rerun = replay::rerun(&log.events)?;
+        // A later attempt's log holds the earlier one, so its failures stand if it stops.
+        let rebuilt = replay::rebuild(log.events.iter().cloned())
+            .map_err(|error| stand(&failed, error.into()))?;
+        let checks = log_checks(source, &log, &rebuilt, options, pins)
+            .map_err(|error| stand(&failed, error))?;
+        failed.clone_from(&checks.failed);
         let asked = Asked {
             owners: &owners(&rebuilt, &log.events),
             position_owners: &position_owners(&rebuilt, &log.events),
         };
         let events = log.event_count();
-        let (compared, differences) = compare::live_state(source, &rebuilt, events, &asked).await?;
-        if log::current_length(source, events).await? != events {
-            known = log.blocks;
+        let (compared, differences) = compare::live_state(source, &rebuilt, events, &asked)
+            .await
+            .map_err(|error| stand(&failed, error.into()))?;
+        let floor = log.certified_at;
+        let last = log::download(source, Some(log), options.max_events, floor)
+            .await
+            .map_err(|error| stand(&failed, error.into()))?;
+        if last.event_count() != events {
+            log = last;
             continue;
         }
+        let code = pins::read_code_again(source, &pins.code, last.certified_at)
+            .await
+            .map_err(|error| stand(&failed, error))?;
         return Ok(VerifyOutcome {
-            log: LogReport::new(source.root_key(), &log, pins),
-            rerun: RerunSummary {
-                events: rerun.events,
-                rerun: rerun.rerun,
-                divergences: rerun.divergences.iter().map(divergence).collect(),
-            },
-            broken_invariants: broken_invariants(&rebuilt),
+            log: LogReport::new(source.root_key(), &last, code, pins.tip),
+            rerun: checks.rerun,
+            broken_invariants: checks.broken_invariants,
             compared,
             differences,
-            init: options
-                .expect_init
-                .as_ref()
-                .map(|args| match installed_config(&log.events) {
-                    Some(config) => init_arg::check(args, config),
-                    None => InitCheck::no_install_event(),
-                }),
+            init: checks.init,
         });
     }
-    Err(CommandError::KeptChanging { attempts: ATTEMPTS })
+    Err(stand(
+        &failed,
+        CommandError::KeptChanging { attempts: ATTEMPTS },
+    ))
 }
 
-/// The config the DEX was installed with: that of the `Installed` event that opens the log.
-/// Upgrades and governance change the config later, so the config now proves nothing about
-/// the install.
-fn installed_config(events: &[Event]) -> Option<&Config> {
-    match events.first().map(|event| &event.kind) {
-        Some(EventKind::Installed { config }) => Some(config),
-        _ => None,
+/// The checks of the log alone: the re-run of every event, the invariants of the rebuilt
+/// state, and the install against `--expect-init`.
+fn log_checks<S: Source>(
+    source: &S,
+    log: &log::CheckedLog,
+    rebuilt: &MemStore,
+    options: &VerifyOptions,
+    pins: &Pins,
+) -> Result<LogChecks, CommandError> {
+    let report = replay::rerun_all(&log.events, &source.dex())?;
+    let rerun = RerunSummary {
+        events: report.events,
+        rerun: report.rerun,
+        checked: report.checked,
+        divergences: report.divergences.iter().map(divergence).collect(),
+    };
+    let broken_invariants = broken_invariants(rebuilt);
+    let init = options
+        .expect_init
+        .as_ref()
+        .map(|args| install_check(args, &log.events));
+    let mut failed =
+        LogReport::new(source.root_key(), log, pins.code.clone(), pins.tip).history_failures();
+    failed.extend(
+        rerun
+            .divergences
+            .iter()
+            .map(|text| format!("divergence: {text}")),
+    );
+    failed.extend(
+        broken_invariants
+            .iter()
+            .map(|text| format!("broken invariant: {text}")),
+    );
+    if let Some(init) = init.as_ref().filter(|init| !init.passed()) {
+        failed.extend(init.lines());
     }
+    Ok(LogChecks {
+        rerun,
+        broken_invariants,
+        init,
+        failed,
+    })
+}
+
+/// The install against `args`: the config the `Installed` event that opens the log wrote,
+/// which is the config the DEX ran with, and the payload that event states, which must be
+/// that config too. Upgrades and governance change the config later, so the config now
+/// proves nothing about the install.
+fn install_check(args: &InitArgs, events: &[Event]) -> InitCheck {
+    let Some(event) = events.first() else {
+        return InitCheck::no_install_event();
+    };
+    let EventKind::Installed { config: payload } = &event.kind else {
+        return InitCheck::no_install_event();
+    };
+    let Some(written) = &event.changes.config else {
+        return InitCheck::no_config_written();
+    };
+    let mut check = init_arg::check(args, written);
+    if payload != written {
+        check.mismatches.push(init_arg::payload_mismatch());
+    }
+    check
 }
 
 /// Every principal the rebuilt state knows: event callers, and the owners of balances,
@@ -194,6 +274,15 @@ fn divergence(divergence: &Divergence) -> String {
 }
 
 impl VerifyOutcome {
+    /// 0 when every check passed, 1 otherwise: verify checks everything it reads or stops.
+    pub fn exit_code(&self) -> u8 {
+        if self.passed() {
+            EXIT_OK
+        } else {
+            EXIT_FAILED
+        }
+    }
+
     pub fn passed(&self) -> bool {
         self.log.passed()
             && self.rerun.divergences.is_empty()
@@ -206,9 +295,10 @@ impl VerifyOutcome {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = self.log.lines();
         lines.push(format!(
-            "rerun: {} of {} events run again, {} divergences",
-            self.rerun.rerun,
+            "rerun: {} events run again ({} through the engine, {} by the rule of the code that wrote them), {} divergences",
             self.rerun.events,
+            self.rerun.rerun,
+            self.rerun.checked,
             self.rerun.divergences.len()
         ));
         lines.extend(

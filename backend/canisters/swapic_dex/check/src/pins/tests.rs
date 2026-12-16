@@ -3,7 +3,9 @@ use swapic_dex_core::types::{LedgerKind, TokenId};
 use super::*;
 use crate::log::{self, DEFAULT_MAX_EVENTS};
 use crate::source::CanisterInfo;
-use crate::testkit::{account, dex_hash, dex_id, hash, user, FakeDex, FakeSource};
+use crate::testkit::{
+    account, code_check, dex_hash, dex_id, governance, hash, user, FakeDex, FakeSource,
+};
 
 fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -15,8 +17,9 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 fn checked(dex: FakeDex) -> CheckedLog {
     run(log::download(
         &FakeSource::new(dex),
-        Vec::new(),
+        None,
         DEFAULT_MAX_EVENTS,
+        CertTime(0),
     ))
     .unwrap()
 }
@@ -30,14 +33,7 @@ fn pin_of(dex: &FakeDex) -> TipPin {
 }
 
 fn report(log: &CheckedLog, tip: Option<TipPin>) -> LogReport {
-    let pins = Pins {
-        code: CodeCheck {
-            found: Some(dex_hash()),
-            expected: None,
-        },
-        tip,
-    };
-    LogReport::new(RootKey::Mainnet, log, &pins)
+    LogReport::new(RootKey::Mainnet, log, code_check(), tip)
 }
 
 #[test]
@@ -96,7 +92,7 @@ fn a_log_that_only_grew_passes_its_pin() {
     let report = report(&log, Some(pin));
     assert!(report.passed());
     assert_eq!(
-        report.lines()[2],
+        report.lines()[3],
         format!(
             "history: the first {} events chain to {}, as in the earlier run: the log only grew since",
             pin.events, pin.tip
@@ -125,7 +121,7 @@ fn a_rewritten_history_fails_its_pin() {
     let report = report(&log, Some(pin));
     assert!(!report.passed());
     assert_eq!(
-        report.lines()[2],
+        report.lines()[3],
         format!(
             "history: the first {} events chain to {found}, the earlier run saw {}: the history was rewritten: FAILED",
             pin.events, pin.tip
@@ -145,7 +141,7 @@ fn a_log_shorter_than_its_pin_fails() {
     let report = report(&log, Some(pin));
     assert!(!report.passed());
     assert_eq!(
-        report.lines()[2],
+        report.lines()[3],
         format!(
             "history: the earlier run saw {} events and the log has {}: the history was rewritten: FAILED",
             pin.events,
@@ -200,6 +196,10 @@ fn without_a_pin_the_line_says_so_and_gives_the_pin_of_this_run() {
                 dex_hash()
             ),
             format!(
+                "controllers: [{}]; not checked against expected controllers (--expect-controllers)",
+                governance()
+            ),
+            format!(
                 "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {}:{}",
                 log.event_count(),
                 log.tip
@@ -215,34 +215,32 @@ fn without_a_pin_the_line_says_so_and_gives_the_pin_of_this_run() {
 #[test]
 fn the_code_is_read_with_one_state_tree_read_and_checked_when_expected() {
     let source = FakeSource::session();
-    let code = run(read_code(&source, None)).unwrap();
-    assert_eq!(
-        code,
-        CodeCheck {
-            found: Some(dex_hash()),
-            expected: None
-        }
-    );
-    assert!(code.passed());
+    let code = run(read_code(&source, None, None)).unwrap();
+    assert_eq!(code.value, code_check());
+    assert!(code.time > CertTime(0));
+    assert!(code.value.passed());
     assert_eq!(*source.calls.borrow(), vec!["read_state"]);
 
-    let expected = run(read_code(&source, Some(dex_hash()))).unwrap();
+    let expected = run(read_code(&source, Some(dex_hash()), None))
+        .unwrap()
+        .value;
     assert!(expected.passed());
     assert_eq!(
-        expected.line(),
+        expected.lines()[0],
         format!("module hash: {}, as expected", dex_hash())
     );
 
-    let other = run(read_code(&source, Some(hash(0x55)))).unwrap();
+    let other = run(read_code(&source, Some(hash(0x55)), None))
+        .unwrap()
+        .value;
     assert!(!other.passed());
-    assert_eq!(
-        other.line(),
-        format!(
-            "module hash: expected {}, the certified state tree has {}: FAILED",
-            hash(0x55),
-            dex_hash()
-        )
+    let line = format!(
+        "module hash: expected {}, the certified state tree has {}: FAILED",
+        hash(0x55),
+        dex_hash()
     );
+    assert_eq!(other.lines()[0], line);
+    assert_eq!(other.failures(), vec![line]);
 
     source.canisters.borrow_mut().insert(
         dex_id(),
@@ -251,18 +249,133 @@ fn the_code_is_read_with_one_state_tree_read_and_checked_when_expected() {
             controllers: vec![user(1)],
         }),
     );
-    let none = run(read_code(&source, Some(dex_hash()))).unwrap();
+    let none = run(read_code(&source, Some(dex_hash()), None))
+        .unwrap()
+        .value;
     assert_eq!(none.found, None);
     assert_eq!(
-        none.line(),
+        none.lines()[0],
         format!(
             "module hash: expected {}, the certified state tree has no code: FAILED",
             dex_hash()
         )
     );
     assert_eq!(
-        run(read_code(&source, None)).unwrap().line(),
+        run(read_code(&source, None, None)).unwrap().value.lines()[0],
         "module hash: no code; the code was not checked against an expected hash (--expect-module-hash)"
+    );
+}
+
+#[test]
+fn fix_verify_shows_the_controllers() {
+    let source = FakeSource::session();
+    source.canisters.borrow_mut().insert(
+        dex_id(),
+        Some(CanisterInfo {
+            module_hash: Some(dex_hash()),
+            controllers: vec![user(2), governance(), user(2)],
+        }),
+    );
+    // Shown sorted, each once, and not checked without --expect-controllers.
+    let code = run(read_code(&source, None, None)).unwrap().value;
+    assert_eq!(code.controllers, vec![user(2), governance()]);
+    assert!(code.passed());
+    assert_eq!(
+        code.lines()[1],
+        format!(
+            "controllers: [{}, {}]; not checked against expected controllers (--expect-controllers)",
+            user(2),
+            governance()
+        )
+    );
+    // Pinned in any order.
+    let pinned = run(read_code(&source, None, Some(vec![governance(), user(2)])))
+        .unwrap()
+        .value;
+    assert!(pinned.passed());
+    assert_eq!(
+        pinned.lines()[1],
+        format!("controllers: [{}, {}], as expected", user(2), governance())
+    );
+    // Another set fails the pin.
+    let other = run(read_code(&source, None, Some(vec![governance()])))
+        .unwrap()
+        .value;
+    assert!(!other.passed());
+    let line = format!(
+        "controllers: expected [{}], the certified state tree has [{}, {}]: FAILED",
+        governance(),
+        user(2),
+        governance()
+    );
+    assert_eq!(other.failures(), vec![line.clone()]);
+    assert_eq!(other.lines()[1], line);
+    // A canister that does not exist has none; an empty pin is written `none`.
+    source.canisters.borrow_mut().insert(dex_id(), None);
+    let gone = run(read_code(&source, None, Some(Vec::new())))
+        .unwrap()
+        .value;
+    assert_eq!(gone.controllers, Vec::<Principal>::new());
+    assert!(gone.passed());
+    let value = serde_json::to_value(&other).unwrap();
+    assert_eq!(value["controllers"][0], user(2).to_text());
+    assert_eq!(value["expected_controllers"][0], governance().to_text());
+}
+
+#[test]
+fn fix_module_hash_change_during_run_fails() {
+    let source = FakeSource::session();
+    let first = run(read_code(&source, Some(dex_hash()), None)).unwrap();
+    // Unchanged: the second read passes and adds nothing.
+    let again = run(read_code_again(&source, &first.value, first.time)).unwrap();
+    assert_eq!(again, first.value);
+    // Other code after the last page fails the run, whatever was expected.
+    source.canisters.borrow_mut().insert(
+        dex_id(),
+        Some(CanisterInfo {
+            module_hash: Some(hash(0x77)),
+            controllers: vec![governance()],
+        }),
+    );
+    let changed = run(read_code_again(&source, &first.value, first.time)).unwrap();
+    assert_eq!(
+        changed.changed,
+        Some(CodeRead {
+            module_hash: Some(hash(0x77)),
+            controllers: vec![governance()],
+        })
+    );
+    assert!(!changed.passed());
+    let line = format!(
+        "code: after the last page the DEX runs {} with the controllers [{}], not what the run read first, so part of the log may be certified by other code: FAILED",
+        hash(0x77),
+        governance()
+    );
+    assert_eq!(changed.failures(), vec![line.clone()]);
+    assert_eq!(changed.lines()[2], line);
+    // Other controllers alone fail it too.
+    source.canisters.borrow_mut().insert(
+        dex_id(),
+        Some(CanisterInfo {
+            module_hash: Some(dex_hash()),
+            controllers: vec![user(5)],
+        }),
+    );
+    let controllers = run(read_code_again(&source, &first.value, first.time)).unwrap();
+    assert!(!controllers.passed());
+    // A node whose certificate is older than the last page is asked again.
+    let source = FakeSource::session();
+    let floor = CertTime(source.clock.get() + 3_000_000_000);
+    let late = run(read_code_again(&source, &first.value, floor)).unwrap();
+    assert_eq!(late, first.value);
+    assert_eq!(source.count("pause"), 2);
+    // Nodes that stay behind stop the run.
+    let error = run(read_code_again(&source, &first.value, CertTime(u64::MAX))).unwrap_err();
+    assert_eq!(
+        error,
+        CommandError::Stale {
+            tries: STALE_TRIES + 1
+        }
     );
 }
 
@@ -271,13 +384,13 @@ fn a_failed_code_read_is_the_read_error() {
     let source = FakeSource::session();
     source.failing.set(Some("read_state"));
     assert!(matches!(
-        run(read_code(&source, None)),
+        run(read_code(&source, None, None)),
         Err(SourceError::Call { .. })
     ));
     let source = FakeSource::session();
     source.untrusted.set(Some("read_state"));
     assert!(matches!(
-        run(read_code(&source, None)),
+        run(read_code(&source, None, None)),
         Err(SourceError::Untrusted { .. })
     ));
 }
@@ -285,14 +398,12 @@ fn a_failed_code_read_is_the_read_error() {
 #[test]
 fn an_unexpected_module_hash_fails_the_report() {
     let log = checked(FakeDex::session());
-    let pins = Pins {
-        code: CodeCheck {
-            found: Some(dex_hash()),
-            expected: Some(hash(0x55)),
-        },
-        tip: None,
+    let code = CodeCheck {
+        expected: Some(hash(0x55)),
+        ..code_check()
     };
-    let report = LogReport::new(RootKey::Mainnet, &log, &pins);
+    let report = LogReport::new(RootKey::Mainnet, &log, code, None);
     assert!(!report.passed());
     assert!(report.lines()[1].ends_with(": FAILED"));
+    assert!(report.history_failures().is_empty());
 }

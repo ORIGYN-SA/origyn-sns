@@ -21,9 +21,23 @@ use swapic_dex_api_canister::{
 };
 
 use crate::hash::Hash256;
+use crate::render::visible;
 
 #[cfg(test)]
 mod tests;
+
+/// The IC's time in a certificate: nanoseconds since 1970-01-01 UTC. Each subnet certifies
+/// its state with the time of that state, so a certificate that is older than another
+/// certifies an older state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct CertTime(pub u64);
+
+/// A value read from a certificate, with the certificate's time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Certified<T> {
+    pub value: T,
+    pub time: CertTime,
+}
 
 /// What the certified state tree says about a canister that exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +93,8 @@ impl Serialize for RootKey {
     }
 }
 
-/// Why a read failed. `message` is the network library's own text.
+/// Why a read failed. `message` is the network library's own text, which can hold text a
+/// canister, a node or a gateway chose: it prints escaped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceError {
     /// The call failed, or its answer did not decode.
@@ -105,11 +120,25 @@ impl fmt::Display for SourceError {
                 canister,
                 method,
                 message,
-            } => write!(f, "the call {method} to {canister} failed: {message}"),
-            Self::Untrusted { answer, reason } => write!(f, "{answer} fails its check: {reason}"),
-            Self::StateTree { canister, message } => {
-                write!(f, "the state tree read of {canister} failed: {message}")
+            } => write!(
+                f,
+                "the call {} to {canister} failed: {}",
+                visible(method),
+                visible(message)
+            ),
+            Self::Untrusted { answer, reason } => {
+                write!(
+                    f,
+                    "{} fails its check: {}",
+                    visible(answer),
+                    visible(reason)
+                )
             }
+            Self::StateTree { canister, message } => write!(
+                f,
+                "the state tree read of {canister} failed: {}",
+                visible(message)
+            ),
         }
     }
 }
@@ -132,8 +161,8 @@ pub trait Source {
     ) -> impl Future<Output = Result<GetEventBytesResult, SourceError>>;
 
     /// Verifies `certificate` (the IC's signature, the subnet delegation and the time) and
-    /// returns the DEX's `certified_data` from it.
-    fn certified_data(&self, certificate: &[u8]) -> Result<Vec<u8>, SourceError>;
+    /// returns the DEX's `certified_data` from it, with the certificate's time.
+    fn certified_data(&self, certificate: &[u8]) -> Result<Certified<Vec<u8>>, SourceError>;
 
     fn config(&self) -> impl Future<Output = Result<ConfigView, SourceError>>;
 
@@ -170,19 +199,23 @@ pub trait Source {
     ) -> impl Future<Output = Result<Vec<TransferView>, SourceError>>;
 
     /// `icrc1_balance_of` of `account` on `ledger`, as an update call: the subnet certifies
-    /// the reply, so no single node can change it.
+    /// the reply, so no single node can change it. The time is that of the reply's
+    /// certificate.
     fn ledger_balance(
         &self,
         ledger: Principal,
         account: Account,
-    ) -> impl Future<Output = Result<Nat, SourceError>>;
+    ) -> impl Future<Output = Result<Certified<Nat>, SourceError>>;
 
     /// The module hash and the controllers of `canister`, read from one certificate of the
     /// state tree; `None` when the state tree proves the canister does not exist.
     fn canister_info(
         &self,
         canister: Principal,
-    ) -> impl Future<Output = Result<Option<CanisterInfo>, SourceError>>;
+    ) -> impl Future<Output = Result<Certified<Option<CanisterInfo>>, SourceError>>;
+
+    /// Waits a little before a read is asked again because the node that answered was behind.
+    fn pause(&self) -> impl Future<Output = ()>;
 
     /// SNS-W's `list_deployed_snses`, as an update call.
     fn deployed_snses(&self) -> impl Future<Output = Result<Vec<DeployedSns>, SourceError>>;

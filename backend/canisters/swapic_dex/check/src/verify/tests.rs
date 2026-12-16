@@ -1,9 +1,17 @@
 use candid::{Int, Nat};
 use swapic_dex_api_canister::{OpenTransferStatus, TransferOwner};
-use swapic_dex_core::events::{self, EventKind, PauseBy};
+use swapic_dex_core::events::{
+    self, Event, EventKind, PauseBy, Source as PaidFrom, TokenFeeBy, TokenPauseBy,
+};
+use swapic_dex_core::governance::{self, Change};
+use swapic_dex_core::journal::{Owner, Purpose};
+use swapic_dex_core::ops::{self, CollectFeesArgs, Destination, SwapArgs};
 use swapic_dex_core::replay::{ChainError, RerunFailure, StateDiff};
+use swapic_dex_core::route::{self, PathKey, RouteRequest};
 use swapic_dex_core::store::{ApplyError, Changes, Store};
-use swapic_dex_core::types::{BuildVersion, EventId, PoolId, PositionId, TokenId, TransferId};
+use swapic_dex_core::types::{
+    BuildVersion, EventId, Fee, FeeTier, PoolId, PositionId, TickSpacing, TokenId, TransferId,
+};
 
 use super::*;
 use crate::hash::Hash256;
@@ -88,10 +96,17 @@ fn a_clean_session_passes() {
                 testkit::dex_hash()
             ),
             format!(
+                "controllers: [{}]; not checked against expected controllers (--expect-controllers)",
+                testkit::governance()
+            ),
+            format!(
                 "history: not pinned to an earlier run; a later run proves the log only grew since this one with --expect-tip {events}:{}",
                 outcome.log.tip
             ),
-            format!("rerun: 6 of {events} events run again, 0 divergences"),
+            format!(
+                "rerun: {events} events run again (6 through the engine, {} by the rule of the code that wrote them), 0 divergences",
+                events - 6
+            ),
             "invariants: none broken".to_owned(),
             "compared with the live queries, each answered by one node and not certified: the config, 2 tokens, 1 pools, 2 ticks, 1 positions, the balances of 5 owners, 0 open transfers: 0 differences".to_owned(),
             "result: ok".to_owned(),
@@ -603,7 +618,7 @@ fn a_positions_listing_past_its_cap_stops_and_is_named() {
             format!("get_positions of {} listing", user(1)),
             "rows",
             "1 rows",
-            "more than 3 rows (1 rebuilt rows plus max_page_size 2), so the listing stopped there"
+            "more than 3 rows (1 rebuilt rows plus one page of 2), so the listing stopped there"
         )),
         "{differences:?}"
     );
@@ -848,10 +863,10 @@ fn events_that_do_not_apply_fail_the_rebuild() {
 fn expecting(module_hash: Hash256) -> crate::pins::Pins {
     crate::pins::Pins {
         code: crate::pins::CodeCheck {
-            found: Some(testkit::dex_hash()),
             expected: Some(module_hash),
+            ..testkit::code_check()
         },
-        tip: None,
+        ..testkit::pins()
     }
 }
 
@@ -865,8 +880,9 @@ fn the_module_hash_of_the_run_is_checked_and_named() {
         outcome.lines()[1],
         format!("module hash: {}, as expected", testkit::dex_hash())
     );
-    // The run read the module hash before the command: verify reads no state tree.
-    assert!(!source.called("read_state"));
+    // The run read the module hash before the command; verify reads it once more, after
+    // the last page.
+    assert_eq!(source.count("read_state"), 1);
 
     let outcome = run(verify(&source, &options, &expecting(testkit::hash(1)))).unwrap();
     assert!(!outcome.passed());
@@ -907,7 +923,7 @@ fn a_pinned_history_that_was_rewritten_fails() {
     let outcome = run(verify(&source, &options, &pins)).unwrap();
     assert!(outcome.differences.is_empty(), "{:?}", outcome.differences);
     assert!(!outcome.passed());
-    let line = &outcome.lines()[2];
+    let line = &outcome.lines()[3];
     assert!(
         line.starts_with(&format!(
             "history: the first {} events chain to ",
@@ -926,7 +942,7 @@ fn a_pinned_history_that_was_rewritten_fails() {
     let outcome = run(verify(&FakeSource::new(grown), &options, &pins)).unwrap();
     assert!(outcome.passed(), "{:?}", outcome.differences);
     assert_eq!(
-        outcome.lines()[2],
+        outcome.lines()[3],
         format!(
             "history: the first {} events chain to {}, as in the earlier run: the log only grew since",
             pin.events, pin.tip
@@ -1086,7 +1102,7 @@ fn a_listing_past_its_cap_stops_and_is_named() {
         "get_tokens listing",
         "rows",
         "2 rows",
-        "more than 4 rows (2 rebuilt rows plus max_page_size 2), so the listing stopped there"
+        "more than 4 rows (2 rebuilt rows plus one page of 2), so the listing stopped there"
     )));
     let lists = source
         .calls
@@ -1098,18 +1114,15 @@ fn a_listing_past_its_cap_stops_and_is_named() {
 }
 
 #[test]
-fn a_log_longer_than_the_cap_fails_the_check() {
+fn a_log_longer_than_the_cap_stops_the_run() {
     let source = FakeSource::session();
     let options = VerifyOptions {
         max_events: 3,
         ..VerifyOptions::default()
     };
     let error = run(verify(&source, &options, &testkit::pins())).unwrap_err();
-    assert!(matches!(
-        error,
-        CommandError::Log(LogFailure::TooLong { max_events: 3, .. })
-    ));
-    assert_eq!(error.exit_code(), 1);
+    assert!(matches!(error, CommandError::TooLong { max_events: 3, .. }));
+    assert_eq!(error.exit_code(), 2);
 }
 
 #[test]
@@ -1157,8 +1170,9 @@ fn the_owners_are_every_principal_the_state_knows() {
     let source = open_session();
     let log = run(crate::log::download(
         &source,
-        Vec::new(),
+        None,
         DEFAULT_MAX_EVENTS,
+        crate::source::CertTime(0),
     ))
     .unwrap();
     let rebuilt = replay::rebuild(log.events.iter().cloned()).unwrap();
@@ -1241,6 +1255,9 @@ fn transfer_ids_survive_settlement() {
 fn a_protocol_withdrawal_is_compared() {
     let mut dex = FakeDex::session();
     dex.withdraw(TokenId(1), account(2, None), 1_000, 10);
+    // A stand-in event writes the protocol's record. No code writes a record with a pause
+    // that changes nothing, so the re-run names that event; the compare has no difference.
+    let stand_in = dex.blocks.len();
     dex.commit(testkit::governance(), |ov, commit| {
         let id = ov.alloc_transfer_id().unwrap();
         let start = swapic_dex_core::journal::RecordStart {
@@ -1270,12 +1287,19 @@ fn a_protocol_withdrawal_is_compared() {
     });
     let source = FakeSource::new(dex);
     let outcome = outcome(&source);
-    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert!(outcome.differences.is_empty(), "{:?}", outcome.differences);
+    assert_eq!(
+        outcome.rerun.divergences,
+        vec![format!(
+            "event {stand_in}: the operation is refused now: Change(ChangesNothing)"
+        )]
+    );
     assert_eq!(outcome.compared.transfers, 2);
     let log = run(crate::log::download(
         &source,
-        Vec::new(),
+        None,
         DEFAULT_MAX_EVENTS,
+        crate::source::CertTime(0),
     ))
     .unwrap();
     let rebuilt = replay::rebuild(log.events.iter().cloned()).unwrap();
@@ -1327,7 +1351,10 @@ fn every_transfer_purpose_is_compared() {
         Purpose::CollectFees,
         Purpose::Refund,
     ];
+    // Stand-in events write the records. No code writes a record with a pause that changes
+    // nothing, so the re-run names each of them; the compare has no difference.
     let mut dex = FakeDex::session();
+    let first = dex.blocks.len();
     for purpose in purposes {
         dex.commit(testkit::governance(), |ov, commit| {
             let id = ov.alloc_transfer_id().unwrap();
@@ -1353,7 +1380,11 @@ fn every_transfer_purpose_is_compared() {
     }
     let source = FakeSource::new(dex);
     let outcome = outcome(&source);
-    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert!(outcome.differences.is_empty(), "{:?}", outcome.differences);
+    let stand_ins: Vec<String> = (first..first + purposes.len())
+        .map(|event| format!("event {event}: the operation is refused now: Change(ChangesNothing)"))
+        .collect();
+    assert_eq!(outcome.rerun.divergences, stand_ins);
     assert_eq!(outcome.compared.transfers, purposes.len());
 }
 
@@ -1478,4 +1509,425 @@ fn every_rebuilt_variant_is_named() {
     let fields = fields::transfer_rebuilt(&record, None);
     assert!(fields.contains(&("kind", format!("deposit from {}", user(3)))));
     assert!(fields.contains(&("token", "none".to_owned())));
+}
+
+/// `dex` with event `index` recorded as sent by `caller`, and every later event chained
+/// again: a log the DEX could certify if it ran other code.
+fn sent_by(dex: &FakeDex, index: usize, caller: Principal) -> FakeDex {
+    let mut forged = FakeDex {
+        live: swapic_dex_core::store::MemStore::default(),
+        blocks: Vec::new(),
+        tip: events::GENESIS_PARENT,
+    };
+    for (number, block) in dex.blocks.iter().enumerate() {
+        let mut event: Event = events::decode(block).unwrap();
+        if number == index {
+            event.caller = caller;
+        }
+        event.parent_hash = forged.tip;
+        forged.store(&event);
+    }
+    forged
+}
+
+#[test]
+fn fix_rerun_refuses_events_without_authority() {
+    // The session, plus one event of every other kind the DEX sends only for an authority.
+    let mut dex = FakeDex::session();
+    dex.set_guardians(vec![testkit::guardian(), user(8)]);
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut config = ov.config();
+        config.limits.settle_batch = 21;
+        ov.set_config(config.clone());
+        EventKind::LimitsSet {
+            limits: config.limits,
+        }
+    });
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut config = ov.config();
+        config.protocol_fee_divisor = 6;
+        ov.set_config(config);
+        EventKind::ProtocolFeeSet { divisor: 6 }
+    });
+    let tier = FeeTier {
+        fee: Fee::new(500).unwrap(),
+        tick_spacing: TickSpacing::new(10).unwrap(),
+    };
+    let fee = Change::UpdateTokenFee {
+        token: TokenId(1),
+        fee: 12,
+        by: TokenFeeBy::Sns,
+    };
+    for change in [Change::AddFeeTier(tier), fee] {
+        dex.commit(testkit::governance(), |ov, commit| {
+            governance::apply_change(ov, &change, commit.event).unwrap()
+        });
+    }
+    let owner = account(1, None);
+    dex.commit(owner.owner, |ov, commit| {
+        let request = RouteRequest::ExactInput {
+            token_in: ledger(1),
+            path: vec![PathKey {
+                intermediary_token: ledger(2),
+                fee: testkit::POOL_FEE,
+            }],
+        };
+        let route = route::validate(&request, &*ov).unwrap();
+        let args = SwapArgs {
+            from: owner,
+            source: PaidFrom::DexBalance,
+            to: Destination::DexBalance(owner),
+            amount: 60_000,
+            limit: 0,
+            deadline: None,
+            deposit: None,
+        };
+        EventKind::Swapped(Box::new(ops::swap(ov, &route, &args, commit).unwrap()))
+    });
+    dex.commit(owner.owner, |ov, commit| {
+        let args = CollectFeesArgs {
+            caller: owner.owner,
+            position: PositionId(0),
+            to: Destination::DexBalance(owner),
+        };
+        EventKind::FeesCollected(Box::new(ops::collect_fees(ov, &args, commit).unwrap()))
+    });
+    let to = account(2, None);
+    dex.commit(testkit::governance(), |ov, commit| {
+        let dex_id = testkit::dex_id();
+        let amounts = governance::take_protocol_fees(ov, TokenId(0), None, &to, &dex_id).unwrap();
+        let owner = (TokenId(0), to, Owner::Protocol);
+        let record =
+            ops::add_withdrawal_record(ov, owner, amounts, Purpose::ProtocolFees, commit).unwrap();
+        EventKind::ProtocolFeesCollected {
+            token: TokenId(0),
+            amount: amounts.amount,
+            to,
+            transfer: record.id,
+            fee: amounts.fee,
+        }
+    });
+    dex.close_position(PositionId(0));
+    dex.pause_token(TokenId(1), TokenPauseBy::Guardian);
+    dex.pause_token(TokenId(0), TokenPauseBy::Sns);
+    let honest = outcome(&FakeSource::new(sent_by(&dex, 0, testkit::governance())));
+    assert!(honest.passed(), "{:?}", honest.rerun.divergences);
+
+    // Each of those events, sent by a stranger instead: verify fails on exactly that event.
+    let stranger = user(9);
+    let mut kinds = Vec::new();
+    for (index, block) in dex.blocks.iter().enumerate() {
+        let event = events::decode(block).unwrap();
+        let needs_authority = !matches!(
+            event.kind,
+            EventKind::Installed { .. }
+                | EventKind::Deposited { .. }
+                | EventKind::TransferSettled { .. }
+                | EventKind::PoolCreated { .. }
+        );
+        if !needs_authority {
+            continue;
+        }
+        let source = FakeSource::new(sent_by(&dex, index, stranger));
+        let outcome = outcome(&source);
+        assert!(!outcome.passed(), "event {index}: {:?}", event.kind);
+        let refused = format!("event {index}: the operation is refused now: ");
+        assert!(
+            outcome
+                .rerun
+                .divergences
+                .iter()
+                .all(|text| text.starts_with(&refused)),
+            "{:?}",
+            outcome.rerun.divergences
+        );
+        let reason = &outcome.rerun.divergences[0][refused.len()..];
+        match event.kind {
+            // Removing liquidity and collecting fees run again as the recorded caller: the
+            // engine refuses anyone but the owner.
+            EventKind::LiquidityRemoved(_) | EventKind::FeesCollected(_) => {
+                assert!(reason.starts_with("Liquidity(NotOwner"), "{reason}")
+            }
+            _ => assert_eq!(reason, format!("Unauthorized {{ caller: {stranger:?} }}")),
+        }
+        assert!(outcome.lines().contains(&"result: FAILED".to_owned()));
+        kinds.push(event.kind.number());
+    }
+    kinds.sort_unstable();
+    kinds.dedup();
+    // Every kind that needs an authority: token approval, fee tier, limits, both pauses,
+    // guardians, protocol fee, withdrawal, swap, liquidity added and removed, collected
+    // fees, token fee, collected protocol fees, token pauses.
+    assert_eq!(
+        kinds,
+        vec![2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15, 22, 23, 24]
+    );
+
+    // A guardian may pause, but never lift a pause.
+    let mut dex = FakeDex::session();
+    dex.pause_swaps(true);
+    let lifted = dex.blocks.len();
+    dex.commit(testkit::guardian(), |ov, _| {
+        let mut config = ov.config();
+        config.paused.swaps = false;
+        ov.set_config(config.clone());
+        EventKind::PauseChanged {
+            by: PauseBy::Guardian,
+            paused: config.paused,
+        }
+    });
+    let outcome = outcome(&FakeSource::new(dex));
+    assert_eq!(
+        outcome.rerun.divergences,
+        vec![format!(
+            "event {lifted}: the operation is refused now: Unauthorized {{ caller: {:?} }}",
+            testkit::guardian()
+        )]
+    );
+}
+
+/// The session plus a `LimitsSet` that certifies `max_page_size`.
+fn dex_with_page_size(max_page_size: u32) -> FakeDex {
+    let mut dex = FakeDex::session();
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut config = ov.config();
+        config.limits.max_page_size = max_page_size;
+        ov.set_config(config.clone());
+        EventKind::LimitsSet {
+            limits: config.limits,
+        }
+    });
+    dex
+}
+
+/// Every get_tokens page gets up to 100 more rows, each with a ledger never seen before,
+/// until `budget` rows were served: a listing that never ends on its own.
+fn stream_tokens(source: &FakeSource, budget: u32) -> std::rc::Rc<std::cell::Cell<u32>> {
+    let served = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&served);
+    let template = std::cell::RefCell::new(None);
+    source.edits.borrow_mut().tokens = Some(Box::new(move |page| {
+        if template.borrow().is_none() {
+            *template.borrow_mut() = page.first().cloned();
+        }
+        let Some(row) = template.borrow().clone() else {
+            return;
+        };
+        for _ in 0..100 {
+            let n = counter.get();
+            if n >= budget {
+                break;
+            }
+            let b = n.to_be_bytes();
+            let mut extra = row.clone();
+            extra.ledger = Principal::from_slice(&[0x5A, 0x23, b[0], b[1], b[2], b[3]]);
+            page.push(extra);
+            counter.set(n + 1);
+        }
+    }));
+    served
+}
+
+#[test]
+fn fix_listing_cap_is_clamped() {
+    let out_of_range = |certified: u32| {
+        difference(
+            "config",
+            "limits.max_page_size",
+            &format!("{certified}, outside the range 1..=1000 of the DEX's code"),
+            "listings capped with pages of 1000",
+        )
+    };
+    // A DEX that certifies the largest page size and streams rows without end: the listing
+    // stops 1000 rows past the 2 the rebuilt state expects, and the page size is named.
+    let source = FakeSource::new(dex_with_page_size(u32::MAX));
+    let served = stream_tokens(&source, 20_000);
+    let streamed = outcome(&source);
+    assert!(!streamed.passed());
+    let kept = streamed
+        .differences
+        .iter()
+        .filter(|difference| {
+            difference.object.starts_with("token ") && difference.live == "present"
+        })
+        .count();
+    assert_eq!(kept, 1_000);
+    assert!(served.get() <= 1_100, "{} rows served", served.get());
+    assert_eq!(streamed.differences[0], out_of_range(u32::MAX));
+    assert!(streamed.differences.contains(&difference(
+        "get_tokens listing",
+        "rows",
+        "2 rows",
+        "more than 1002 rows (2 rebuilt rows plus one page of 1000), so the listing stopped there"
+    )));
+
+    // The same page size with honest listings fails on the page size alone.
+    let honest = outcome(&FakeSource::new(dex_with_page_size(u32::MAX)));
+    assert_eq!(honest.differences, vec![out_of_range(u32::MAX)]);
+    assert_eq!(
+        honest.lines()[honest.lines().len() - 2],
+        format!("difference: {}", out_of_range(u32::MAX))
+    );
+    // Just past the range fails too; the top of the range passes.
+    let past = outcome(&FakeSource::new(dex_with_page_size(1_001)));
+    assert_eq!(past.differences, vec![out_of_range(1_001)]);
+    assert!(outcome(&FakeSource::new(dex_with_page_size(1_000))).passed());
+}
+
+#[test]
+fn fix_expect_init_compares_the_written_config() {
+    let empty = || FakeDex {
+        live: swapic_dex_core::store::MemStore::default(),
+        blocks: Vec::new(),
+        tip: events::GENESIS_PARENT,
+    };
+    // The install event states the argument's config, but writes one without guardians:
+    // the DEX ran with what it wrote.
+    let mut written = testkit::config();
+    written.guardians.clear();
+    let mut dex = empty();
+    dex.commit(testkit::governance(), |ov, _| {
+        ov.set_config(written.clone());
+        EventKind::Installed {
+            config: testkit::config(),
+        }
+    });
+    let (passed, lines) = init_lines(&FakeSource::new(dex), test_init_args());
+    assert!(!passed);
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "init argument: guardians: argument [{}], installed []: FAILED",
+                testkit::guardian()
+            ),
+            "init argument: event 0: argument a payload equal to the config the event writes, installed a payload that differs from the config the event writes: FAILED".to_owned(),
+        ]
+    );
+    // An install event that writes no config at all; a later event writes one, so the
+    // log still reads in pages.
+    let mut dex = empty();
+    dex.commit(testkit::governance(), |_, _| EventKind::Installed {
+        config: testkit::config(),
+    });
+    dex.commit(testkit::governance(), |ov, _| {
+        ov.set_config(testkit::config());
+        EventKind::LimitsSet {
+            limits: testkit::config().limits,
+        }
+    });
+    let (passed, lines) = init_lines(&FakeSource::new(dex), test_init_args());
+    assert!(!passed);
+    assert_eq!(
+        lines,
+        vec![
+            "init argument: event 0: argument the install, installed an install event that writes no config: FAILED"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_lagging_node_never_gives_verify_a_false_failure() {
+    // After the comparison, the first node to answer is one event behind the log the run
+    // holds, with an older certificate: it is asked again, and the run passes.
+    let source = open_session();
+    let mut asked = 0;
+    source.on_call(move |source, method| {
+        if method == "get_event_bytes" {
+            asked += 1;
+            // The pages of the download come first; the next one is the last page.
+            if asked == source.dex.borrow().blocks.len().div_ceil(3) + 1 {
+                source.behind.set(1);
+            }
+        }
+    });
+    let outcome = outcome(&source);
+    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert_eq!(source.count("pause"), 1);
+}
+
+#[test]
+fn a_failure_of_the_log_stands_when_a_later_read_stops_verify() {
+    // A divergence, then a live read that fails: the run fails with the divergence first.
+    let mut dex = FakeDex::session();
+    dex.deposit_one_unit_too_many(TokenId(0), account(4, None), 100);
+    let event = dex.blocks.len() - 1;
+    let source = FakeSource::new(dex);
+    source.failing.set(Some("get_config"));
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].starts_with(&format!("divergence: event {event}: the state differs: ")),
+        "{failed:?}"
+    );
+    assert!(
+        matches!(**then, CommandError::Source(SourceError::Call { ref method, .. }) if method == "get_config")
+    );
+    assert!(error.to_string().ends_with(&format!(
+        "; then the command stopped: the call get_config to {} failed: the fake network refused",
+        testkit::dex_id()
+    )));
+
+    // A rewritten history, then a DEX that keeps writing: the pin's failure stands.
+    let earlier = FakeDex::session();
+    let pins = crate::pins::Pins {
+        tip: Some(crate::pins::TipPin {
+            events: u64::try_from(earlier.blocks.len()).unwrap(),
+            tip: testkit::hash(0x99),
+        }),
+        ..testkit::pins()
+    };
+    let source = FakeSource::new(earlier);
+    source.grow.set(u32::MAX);
+    let error = run(verify(&source, &VerifyOptions::default(), &pins)).unwrap_err();
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(failed[0].starts_with("history: the first "), "{failed:?}");
+    assert_eq!(**then, CommandError::KeptChanging { attempts: ATTEMPTS });
+    assert_eq!(error.exit_code(), 1);
+
+    // A broken invariant and a failed --expect-init stand too, after the divergence.
+    let mut dex = FakeDex::session();
+    dex.deposit_one_unit_too_many(TokenId(0), account(4, None), 100);
+    dex.commit(testkit::governance(), |ov, _| {
+        let mut pool = ov.pool(PoolId(0)).unwrap();
+        pool.liquidity += 1;
+        ov.set_pool(PoolId(0), pool);
+        EventKind::PauseChanged {
+            by: PauseBy::Sns,
+            paused: Default::default(),
+        }
+    });
+    let source = FakeSource::new(dex);
+    source.failing.set(Some("get_tokens"));
+    let mut args = test_init_args();
+    args.test_mode = !args.test_mode;
+    let options = VerifyOptions {
+        expect_init: Some(args),
+        ..VerifyOptions::default()
+    };
+    let error = run(verify(&source, &options, &testkit::pins())).unwrap_err();
+    let CommandError::FailedThenStopped { failed, .. } = &error else {
+        panic!("{error:?}");
+    };
+    let kinds: Vec<&str> = failed
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "divergence",
+            "divergence",
+            "broken invariant",
+            "init argument"
+        ],
+        "{failed:?}"
+    );
 }

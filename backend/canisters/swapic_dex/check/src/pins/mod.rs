@@ -3,20 +3,25 @@
 //! The DEX writes its own log and sets the data the IC certifies, so a log that checks out
 //! proves only that the code running now stands behind it: code that rebuilt the whole log
 //! from the first event and certified the new tip would pass every other check. Two pins
-//! close that gap. The module hash the state tree certifies, against
-//! `--expect-module-hash`, ties the run to known code. The chained hash after the first N
-//! events, against `--expect-tip N:HASH` taken from an earlier run, proves the log only grew
-//! since that run.
+//! close that gap. The module hash and the controllers the state tree certifies, against
+//! `--expect-module-hash` and `--expect-controllers`, tie the run to known code; they are
+//! read before the first page and again after the last one, and a change between the two
+//! fails the run. The chained hash after the first N events, against `--expect-tip N:HASH`
+//! taken from an earlier run, proves the log only grew since that run.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
+use candid::Principal;
 use serde::Serialize;
 use swapic_dex_core::events::{self, GENESIS_PARENT};
 
+use crate::command::CommandError;
 use crate::hash::{Hash256, HashError};
-use crate::log::CheckedLog;
-use crate::source::{RootKey, Source, SourceError};
+use crate::log::{CheckedLog, STALE_TRIES};
+use crate::render;
+use crate::source::{CanisterInfo, CertTime, Certified, RootKey, Source, SourceError};
 
 #[cfg(test)]
 mod tests;
@@ -71,25 +76,87 @@ impl fmt::Display for TipPinError {
     }
 }
 
-/// The DEX's module hash as the certified state tree has it, and the hash expected.
+/// The DEX's code and controllers as one certificate of the state tree has them, and the
+/// values expected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CodeCheck {
     /// `None` when the DEX has no code.
     pub found: Option<Hash256>,
     /// `--expect-module-hash`.
     pub expected: Option<Hash256>,
+    /// The DEX's controllers, sorted; none when the canister does not exist.
+    pub controllers: Vec<Principal>,
+    /// `--expect-controllers`, sorted.
+    pub expected_controllers: Option<Vec<Principal>>,
+    /// The code and the controllers read again after the last page, when they differ from
+    /// the first read: part of the log may be certified by other code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<CodeRead>,
+}
+
+/// One read of the DEX's code and controllers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CodeRead {
+    /// `None` when the DEX has no code.
+    pub module_hash: Option<Hash256>,
+    /// Sorted; none when the canister does not exist.
+    pub controllers: Vec<Principal>,
+}
+
+impl CodeRead {
+    fn from_info(info: Option<CanisterInfo>) -> Self {
+        let (module_hash, controllers) = info.map_or((None, Vec::new()), |info| {
+            (info.module_hash, info.controllers)
+        });
+        Self {
+            module_hash,
+            controllers: sorted(controllers),
+        }
+    }
+}
+
+/// `principals` sorted, each once.
+pub fn sorted(principals: Vec<Principal>) -> Vec<Principal> {
+    let set: BTreeSet<Principal> = principals.into_iter().collect();
+    set.into_iter().collect()
 }
 
 impl CodeCheck {
     pub fn passed(&self) -> bool {
-        self.expected
-            .is_none_or(|expected| self.found == Some(expected))
+        self.failures().is_empty()
     }
 
-    pub fn line(&self) -> String {
-        let found = self
-            .found
-            .map_or_else(|| "no code".to_owned(), |hash| hash.to_string());
+    /// The lines of the checks that failed.
+    pub fn failures(&self) -> Vec<String> {
+        let mut failed = Vec::new();
+        if self
+            .expected
+            .is_some_and(|expected| self.found != Some(expected))
+        {
+            failed.push(self.hash_line());
+        }
+        if self
+            .expected_controllers
+            .as_ref()
+            .is_some_and(|expected| *expected != self.controllers)
+        {
+            failed.push(self.controllers_line());
+        }
+        failed.extend(self.changed_line());
+        failed
+    }
+
+    /// The module hash line, the controllers line, and a line when either changed during
+    /// the run.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![self.hash_line(), self.controllers_line()];
+        lines.extend(self.changed_line());
+        lines
+    }
+
+    /// The module hash, and the hash expected.
+    pub fn hash_line(&self) -> String {
+        let found = describe(self.found);
         match self.expected {
             None => format!(
                 "module hash: {found}; the code was not checked against an expected hash (--expect-module-hash)"
@@ -102,26 +169,96 @@ impl CodeCheck {
             ),
         }
     }
+
+    fn controllers_line(&self) -> String {
+        let found = render::principals(&self.controllers);
+        match &self.expected_controllers {
+            None => format!(
+                "controllers: {found}; not checked against expected controllers (--expect-controllers)"
+            ),
+            Some(expected) if *expected == self.controllers => {
+                format!("controllers: {found}, as expected")
+            }
+            Some(expected) => format!(
+                "controllers: expected {}, the certified state tree has {found}: FAILED",
+                render::principals(expected)
+            ),
+        }
+    }
+
+    fn changed_line(&self) -> Option<String> {
+        self.changed.as_ref().map(|after| {
+            format!(
+                "code: after the last page the DEX runs {} with the controllers {}, not what the run read first, so part of the log may be certified by other code: FAILED",
+                describe(after.module_hash),
+                render::principals(&after.controllers)
+            )
+        })
+    }
 }
 
-/// Reads the DEX's module hash with one certified read of the state tree.
+fn describe(hash: Option<Hash256>) -> String {
+    hash.map_or_else(|| "no code".to_owned(), |hash| hash.to_string())
+}
+
+/// Reads the DEX's module hash and controllers with one certified read of the state tree.
 pub async fn read_code<S: Source>(
     source: &S,
     expected: Option<Hash256>,
-) -> Result<CodeCheck, SourceError> {
-    let found = source
-        .canister_info(source.dex())
-        .await?
-        .and_then(|info| info.module_hash);
-    Ok(CodeCheck { found, expected })
+    expected_controllers: Option<Vec<Principal>>,
+) -> Result<Certified<CodeCheck>, SourceError> {
+    let info = source.canister_info(source.dex()).await?;
+    let read = CodeRead::from_info(info.value);
+    Ok(Certified {
+        value: CodeCheck {
+            found: read.module_hash,
+            expected,
+            controllers: read.controllers,
+            expected_controllers: expected_controllers.map(sorted),
+            changed: None,
+        },
+        time: info.time,
+    })
 }
 
-/// What a command checks its log against: the DEX's code, read once per run, and the tip
-/// of an earlier run.
+/// Reads the DEX's module hash and controllers again, from a certificate no older than
+/// `not_before` (the last page of the log), and records them in `code` when they differ
+/// from the first read. A node that answers an older certificate is asked again after a
+/// pause, at most `STALE_TRIES` times in a row.
+pub async fn read_code_again<S: Source>(
+    source: &S,
+    code: &CodeCheck,
+    not_before: CertTime,
+) -> Result<CodeCheck, CommandError> {
+    let mut tries: u32 = 0;
+    loop {
+        let info = source.canister_info(source.dex()).await?;
+        if info.time >= not_before {
+            let read = CodeRead::from_info(info.value);
+            let first = (code.found, &code.controllers);
+            let changed = (first != (read.module_hash, &read.controllers)).then_some(read);
+            return Ok(CodeCheck {
+                changed,
+                ..code.clone()
+            });
+        }
+        tries = tries.saturating_add(1);
+        if tries > STALE_TRIES {
+            return Err(CommandError::Stale { tries });
+        }
+        source.pause().await;
+    }
+}
+
+/// What a command checks its log against: the DEX's code and controllers, read once before
+/// the log, and the tip of an earlier run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pins {
     pub code: CodeCheck,
     pub tip: Option<TipPin>,
+    /// The time of the certificate of the code's read: the first page of the log must be
+    /// certified no earlier.
+    pub read_at: CertTime,
 }
 
 /// The log against the tip of an earlier run.
@@ -180,13 +317,15 @@ pub struct LogReport {
 }
 
 impl LogReport {
-    pub fn new(root_key: RootKey, log: &CheckedLog, pins: &Pins) -> Self {
+    /// The report of `log`, with the code and controllers `code` read, against the tip of an
+    /// earlier run.
+    pub fn new(root_key: RootKey, log: &CheckedLog, code: CodeCheck, tip: Option<TipPin>) -> Self {
         Self {
             root_key,
             events: log.event_count(),
             tip: log.tip,
-            module_hash: pins.code.clone(),
-            history: history(log, pins.tip),
+            module_hash: code,
+            history: history(log, tip),
         }
     }
 
@@ -194,16 +333,25 @@ impl LogReport {
         self.module_hash.passed() && self.history.passed()
     }
 
+    /// The lines of the checks that failed: the history against an earlier run. The code's
+    /// failures are the run's own, see `CodeCheck::failures`.
+    pub fn history_failures(&self) -> Vec<String> {
+        if self.history.passed() {
+            Vec::new()
+        } else {
+            vec![self.history_line()]
+        }
+    }
+
     /// The first lines of every outcome.
     pub fn lines(&self) -> Vec<String> {
-        vec![
-            format!(
-                "event log: {} events, tip {}, {} and chained from the first event",
-                self.events, self.tip, self.root_key
-            ),
-            self.module_hash.line(),
-            self.history_line(),
-        ]
+        let mut lines = vec![format!(
+            "event log: {} events, tip {}, {} and chained from the first event",
+            self.events, self.tip, self.root_key
+        )];
+        lines.extend(self.module_hash.lines());
+        lines.push(self.history_line());
+        lines
     }
 
     fn history_line(&self) -> String {

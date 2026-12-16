@@ -1,5 +1,5 @@
 //! The install argument the DEX must have been installed with, read from candid text, and
-//! checked against the config of the install event that opens the log.
+//! checked against the config the install event that opens the log wrote.
 
 use std::fmt;
 
@@ -75,7 +75,17 @@ fn parse_with(did: &str, text: &str) -> Result<InitArgs, InitArgError> {
     }
 }
 
-/// Compares the config of the install event with the install argument.
+/// The mismatch of an install event whose payload states another config than the one its
+/// changes write, which the DEX ran with.
+pub fn payload_mismatch() -> InitMismatch {
+    InitMismatch {
+        field: "event 0".to_owned(),
+        argument: "a payload equal to the config the event writes".to_owned(),
+        installed: "a payload that differs from the config the event writes".to_owned(),
+    }
+}
+
+/// Compares the config the install event wrote with the install argument.
 pub fn check(args: &InitArgs, config: &Config) -> InitCheck {
     let mut argument: Fields = vec![
         ("test_mode", args.test_mode.to_string()),
@@ -155,6 +165,18 @@ impl InitCheck {
                 field: "event 0".to_owned(),
                 argument: "the install".to_owned(),
                 installed: "not an install event".to_owned(),
+            }],
+            default_limits: None,
+        }
+    }
+
+    /// The check of an install event whose changes write no config.
+    pub fn no_config_written() -> Self {
+        Self {
+            mismatches: vec![InitMismatch {
+                field: "event 0".to_owned(),
+                argument: "the install".to_owned(),
+                installed: "an install event that writes no config".to_owned(),
             }],
             default_limits: None,
         }
