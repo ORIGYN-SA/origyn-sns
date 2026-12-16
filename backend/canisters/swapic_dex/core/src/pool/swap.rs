@@ -33,15 +33,29 @@ pub enum SwapAmount {
 /// The loop passes a call may still use. Every pass of the swap loop costs one unit before it
 /// does any work, passes over empty bitmap words included, so the work of a call is bounded
 /// whatever the pools look like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// A metered budget also asks its meter before each pass, and a `false` stops the swap as an
+/// empty budget does, with `TooManySteps`. A meter changes no result of a pass that runs: it
+/// only ends the loop early. A meter that once answers `false` must keep answering `false`.
+#[derive(Clone, Copy, Debug)]
 pub struct StepBudget {
     limit: u32,
     used: u32,
+    meter: Option<fn() -> bool>,
 }
 
 impl StepBudget {
     pub fn new(limit: u32) -> Self {
-        Self { limit, used: 0 }
+        Self::metered(limit, None)
+    }
+
+    /// A budget of `limit` passes that also asks `meter`, when there is one, before each pass.
+    pub fn metered(limit: u32, meter: Option<fn() -> bool>) -> Self {
+        Self {
+            limit,
+            used: 0,
+            meter,
+        }
     }
 
     /// The units the budget started with.
@@ -53,9 +67,9 @@ impl StepBudget {
         self.used
     }
 
-    /// Takes one unit; false when none is left.
+    /// Takes one unit; false when none is left or the meter says stop.
     fn charge(&mut self) -> bool {
-        if self.used < self.limit {
+        if self.used < self.limit && self.meter.is_none_or(|meter| meter()) {
             self.used = self.used.saturating_add(1);
             true
         } else {

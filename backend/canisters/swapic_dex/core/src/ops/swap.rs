@@ -154,6 +154,18 @@ pub fn swap<S: Store>(
     args: &SwapArgs,
     commit: Commit,
 ) -> Result<Swapped, SwapFailure> {
+    swap_metered(ov, route, args, commit, None)
+}
+
+/// `swap`, with its step budget metered by `meter` (`StepBudget::metered`): a meter that says
+/// stop ends the swap with `TooManySteps`, and changes nothing else.
+pub fn swap_metered<S: Store>(
+    ov: &mut Overlay<'_, S>,
+    route: &ValidatedRoute,
+    args: &SwapArgs,
+    commit: Commit,
+    meter: Option<fn() -> bool>,
+) -> Result<Swapped, SwapFailure> {
     if let Some((deadline, now)) = deadline_passed(args.deadline, commit.now) {
         return Err(SwapFailure::DeadlinePassed { deadline, now });
     }
@@ -171,7 +183,7 @@ pub fn swap<S: Store>(
     }
     credit_wallet_deposit(ov, route, args)?;
     let out_fee = token(ov, route.token_out())?.fee;
-    let mut budget = StepBudget::new(config.limits.max_swap_steps);
+    let mut budget = StepBudget::metered(config.limits.max_swap_steps, meter);
     let divisor = config.protocol_fee_divisor;
     let (run, landed) = match route.mode() {
         SwapMode::ExactInput => exact_input(ov, route, args, divisor, out_fee, &mut budget)?,

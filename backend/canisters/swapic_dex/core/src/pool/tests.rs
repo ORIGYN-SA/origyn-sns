@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::math::tests::any_u256;
 use crate::math::MathError;
-use crate::store::OverlayError;
+use crate::store::{Overlay, OverlayError};
 use crate::types::IdKind;
 
 #[test]
@@ -269,5 +269,108 @@ proptest! {
         prop_assert_eq!(counted, count_by_bits(spacing, before, after, &words));
         let reversed = count_initialized_ticks_crossed(spacing, after, before, word_at).unwrap();
         prop_assert_eq!(reversed, counted);
+    }
+}
+
+thread_local! {
+    /// The passes `counted` still lets run.
+    static PASSES_LEFT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A meter that lets `PASSES_LEFT` passes run, then says stop for good.
+fn counted() -> bool {
+    PASSES_LEFT.with(|left| match left.get().checked_sub(1) {
+        Some(rest) => {
+            left.set(rest);
+            true
+        }
+        None => false,
+    })
+}
+
+/// A pool at price 1 with two positions around it, so a swap down past tick -600 takes
+/// more than one pass.
+fn two_range_pool() -> (crate::store::MemStore, PoolId) {
+    use crate::ops::{create_pool, CreatePoolArgs};
+    use crate::store::testing::{account, fee, ledger, spacing, token_info, NOW};
+    use crate::store::{apply, MemStore};
+    use crate::types::{Config, EventId, FeeTier};
+
+    let mut store = MemStore::default();
+    let mut ov = Overlay::new(&store);
+    ov.set_config(Config {
+        fee_tiers: vec![FeeTier {
+            fee: fee(3_000),
+            tick_spacing: spacing(60),
+        }],
+        ..Config::default()
+    });
+    for index in 1..=2 {
+        let id = ov.alloc_token_id().unwrap();
+        ov.set_token(id, token_info(ledger(index)));
+    }
+    let commit = crate::ops::Commit {
+        now: NOW,
+        event: EventId(0),
+    };
+    let args = CreatePoolArgs {
+        token0: ledger(1),
+        token1: ledger(2),
+        fee: 3_000,
+        sqrt_price_x96: U256::from(1u8) << 96,
+    };
+    let pool = create_pool(&mut ov, &args, commit).unwrap().pool;
+    open_position(&mut ov, account(0), pool, -600, 600, 1_000_000_000).unwrap();
+    open_position(&mut ov, account(0), pool, -1_200, 1_200, 1_000_000_000).unwrap();
+    let changes = ov.into_changes();
+    apply(&mut store, &changes).unwrap();
+    (store, pool)
+}
+
+/// A metered budget asks its meter before each pass. A meter that lets every pass run changes
+/// nothing: the same outcome, the same writes, the same passes. One that stops a pass early
+/// ends the swap with `TooManySteps`, as an empty budget does.
+#[test]
+fn a_meter_ends_the_swap_loop_early_and_changes_nothing_else() {
+    let (store, pool) = two_range_pool();
+    let amount = SwapAmount::ExactIn(80_000_000);
+    let mut plain_ov = Overlay::new(&store);
+    let mut plain_budget = StepBudget::new(1_000);
+    let plain = swap(
+        &mut plain_ov,
+        pool,
+        true,
+        amount,
+        None,
+        0,
+        &mut plain_budget,
+    )
+    .unwrap();
+    assert!(plain.steps >= 2, "{} passes", plain.steps);
+    assert!(plain.tick_after < -600 && plain.tick_after > -1_200);
+
+    PASSES_LEFT.with(|left| left.set(plain.steps));
+    let mut metered_ov = Overlay::new(&store);
+    let mut metered_budget = StepBudget::metered(1_000, Some(counted));
+    let metered = swap(
+        &mut metered_ov,
+        pool,
+        true,
+        amount,
+        None,
+        0,
+        &mut metered_budget,
+    );
+    assert_eq!(metered, Ok(plain));
+    assert_eq!(metered_budget.used(), plain_budget.used());
+    assert_eq!(metered_ov.into_changes(), plain_ov.into_changes());
+
+    for left in 0..plain.steps {
+        PASSES_LEFT.with(|passes| passes.set(left));
+        let mut ov = Overlay::new(&store);
+        let mut budget = StepBudget::metered(1_000, Some(counted));
+        let stopped = swap(&mut ov, pool, true, amount, None, 0, &mut budget);
+        assert_eq!(stopped, Err(PoolError::TooManySteps { limit: 1_000 }));
+        assert_eq!(budget.used(), left);
     }
 }

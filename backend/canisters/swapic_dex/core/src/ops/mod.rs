@@ -36,7 +36,7 @@ pub use liquidity::{
 pub use pools::{
     create_pool, pool_for_key, CreatePoolArgs, CreatePoolFailure, PoolCreated, PoolKeyFailure,
 };
-pub use swap::{quote, swap, swap_route, Quote, RouteRun, SwapArgs, SwapFailure};
+pub use swap::{quote, swap, swap_metered, swap_route, Quote, RouteRun, SwapArgs, SwapFailure};
 pub use withdraw::{
     add_withdrawal_record, start_withdrawal, WithdrawStart, WithdrawStartFailure, WithdrawalStarted,
 };
