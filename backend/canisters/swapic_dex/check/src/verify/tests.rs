@@ -2103,3 +2103,34 @@ fn review_live_differences_stand_when_the_code_read_after_the_last_page_fails() 
         "{then:?}"
     );
 }
+
+#[test]
+fn review_a_difference_on_every_attempt_stands_when_the_log_keeps_changing() {
+    // The DEX writes an event during every attempt, and every attempt finds the same
+    // forged rows: they stand as failures behind KeptChanging.
+    let source = FakeSource::session();
+    source.grow.set(u32::MAX);
+    forge_symbols(&source);
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let CommandError::FailedThenStopped { failed, then } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*failed, forged_symbol_lines());
+    assert_eq!(**then, CommandError::KeptChanging { attempts: ATTEMPTS });
+
+    // A row that differs in another way on each attempt may be traffic the comparison
+    // caught: nothing stands, and the run stops as before.
+    let source = FakeSource::session();
+    source.grow.set(u32::MAX);
+    let lists = std::cell::Cell::new(0);
+    source.edits.borrow_mut().tokens = Some(Box::new(move |page| {
+        lists.set(lists.get() + 1);
+        for view in page.iter_mut() {
+            view.symbol = format!("FORGED{}", lists.get());
+        }
+    }));
+    let error = run(verify(&source, &VerifyOptions::default(), &testkit::pins())).unwrap_err();
+    assert_eq!(error, CommandError::KeptChanging { attempts: ATTEMPTS });
+    assert_eq!(error.exit_code(), 2);
+}

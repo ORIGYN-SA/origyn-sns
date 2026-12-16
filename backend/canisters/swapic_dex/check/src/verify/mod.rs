@@ -91,7 +91,8 @@ struct LogChecks {
 /// events, at most `ATTEMPTS` times. The DEX's code is read once the comparison ends, and a
 /// page certified no earlier than that read decides that the log did not change: a node
 /// that is behind, or a reply from the query cache, cannot confirm a log older than the live
-/// queries. The code and controllers are read again after that page.
+/// queries. The code and controllers are read again after that page. A difference found
+/// the same on every attempt stands as a failure when the DEX kept writing.
 pub async fn verify<S: Source>(
     source: &S,
     options: &VerifyOptions,
@@ -99,6 +100,8 @@ pub async fn verify<S: Source>(
 ) -> Result<VerifyOutcome, CommandError> {
     let mut log = log::download(source, None, options.max_events, pins.read_at).await?;
     let mut failed = Vec::new();
+    // The differences every attempt so far found, the same each time.
+    let mut every_attempt: Option<Vec<Difference>> = None;
     for _ in 0..ATTEMPTS {
         // A later attempt's log holds the earlier one, so its failures stand if it stops.
         let rebuilt = replay::rebuild(log.events.iter().cloned())
@@ -114,6 +117,13 @@ pub async fn verify<S: Source>(
         let (compared, differences) = compare::live_state(source, &rebuilt, events, &asked)
             .await
             .map_err(|error| stand(&failed, error.into()))?;
+        every_attempt = Some(match every_attempt {
+            None => differences.clone(),
+            Some(kept) => kept
+                .into_iter()
+                .filter(|difference| differences.contains(difference))
+                .collect(),
+        });
         // A certified time the IC reached after every live query answered.
         let compared_by = pins::read_code_after(source, &pins.code, log.certified_at)
             .await
@@ -140,6 +150,8 @@ pub async fn verify<S: Source>(
             init: checks.init,
         });
     }
+    // A difference the same on every attempt is no event the comparison caught midway.
+    failed.extend(every_attempt.iter().flatten().map(difference_line));
     Err(stand(
         &failed,
         CommandError::KeptChanging { attempts: ATTEMPTS },

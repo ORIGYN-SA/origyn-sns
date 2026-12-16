@@ -40,7 +40,8 @@ the two fails the run.
 Exit status:
   0  every check passed and everything was checked;
   1  a check failed: a pin, the history, a divergence, a broken invariant, a live
-     difference, --expect-init, a shortfall, a ledger changed and not explained, code or
+     difference (on a log that did not change while compared, or the same on every
+     attempt), --expect-init, a shortfall, a ledger changed and not explained, code or
      controllers that changed during the run, or an answer whose certificate or signature
      does not verify. A check that failed stands when a later read stops the run;
   2  no check failed, but the run could not finish or check everything: a usage error, a
