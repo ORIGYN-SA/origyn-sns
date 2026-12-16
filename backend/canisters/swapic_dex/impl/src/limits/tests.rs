@@ -1322,3 +1322,62 @@ fn the_limits_as_measured() {
     assert_eq!(limits(ArgClass::Consent), (1_972, 575_410, 10_000, false));
     assert_eq!(limits(ArgClass::Http), (65_536, 954_278, 10_000, true));
 }
+
+fn longest_swap() -> SwapArgs {
+    SwapArgs {
+        route: api::SwapRoute::ExactInput(api::ExactInputParams {
+            token_in: ledger_id(1),
+            path: longest_path(),
+            amount_in: max_swap_amount(),
+            amount_out_minimum: max_swap_amount(),
+        }),
+        from: wallet(),
+        to: to_wallet(),
+        deadline: Some(u64::MAX),
+    }
+}
+
+/// The method takes the argument its guard kept, once: the bytes it gets are not read. With
+/// nothing kept, or an argument of another type kept, it decodes its bytes as the guard does.
+#[test]
+fn a_method_takes_the_argument_its_guard_kept() {
+    let swap = encode_one(longest_swap()).unwrap();
+    assert_eq!(keep::<SwapArgs>(&swap), Ok(()));
+    assert_eq!(kept::<SwapArgs>(Vec::new()), longest_swap());
+    assert_eq!(kept::<SwapArgs>(swap.clone()), longest_swap());
+
+    let quote = encode_one(longest_quote()).unwrap();
+    assert_eq!(keep::<QuoteArgs>(&quote), Ok(()));
+    assert_eq!(kept::<SwapArgs>(swap), longest_swap());
+    assert_eq!(kept::<QuoteArgs>(quote), longest_quote());
+
+    let routes = vec![longest_quote(); most_quote_routes()];
+    assert_eq!(
+        keep::<Vec<QuoteArgs>>(&encode_one(&routes).unwrap()),
+        Ok(())
+    );
+    assert_eq!(kept::<Vec<QuoteArgs>>(Vec::new()), routes);
+}
+
+/// A guard that refuses keeps nothing, and gives the reason `quota` gives.
+#[test]
+fn a_refusing_guard_keeps_nothing() {
+    let too_long = vec![0; ArgClass::User.limits().max_bytes + 1];
+    assert_eq!(
+        keep::<SwapArgs>(&too_long),
+        Err(decode::<SwapArgs>(&too_long).unwrap_err().to_string())
+    );
+    assert_eq!(
+        keep::<SwapArgs>(b"DIDL"),
+        Err(decode::<SwapArgs>(b"DIDL").unwrap_err().to_string())
+    );
+    let swap = encode_one(longest_swap()).unwrap();
+    assert_eq!(kept::<SwapArgs>(swap), longest_swap());
+}
+
+/// With nothing kept, bytes the guard refuses trap.
+#[test]
+#[should_panic(expected = "trap should only be called inside canisters")]
+fn a_method_without_a_kept_argument_traps_on_bytes_the_guard_refuses() {
+    kept::<SwapArgs>(b"DIDL".to_vec());
+}

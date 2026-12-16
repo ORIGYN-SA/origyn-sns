@@ -6,12 +6,14 @@ pub use swapic_dex_api_canister::quote_many::{
 use crate::flows;
 use crate::state::read_state;
 
-/// The `quote_many` endpoint. Its reply's candid header is pinned (`reply::quote_many`). With that
-/// attribute the cdk would list it in can.did as giving bytes, so it is hidden there, and
+/// The `quote_many` endpoint. Its guard keeps the argument it decoded, and its reply's candid
+/// header is pinned (`limits::kept`, `reply::quote_many`). With those attributes the cdk would
+/// list it in can.did as taking and giving bytes, so it is hidden there, and
 /// `quote_many_interface` gives can.did its signature and its text.
 #[query(
     hidden = true,
-    guard = "crate::limits::quota::<QuoteManyArgs>",
+    guard = "crate::limits::quota_kept::<QuoteManyArgs>",
+    decode_with = "crate::limits::kept",
     encode_with = "crate::reply::quote_many"
 )]
 fn quote_many(args: QuoteManyArgs) -> QuoteManyResponse {

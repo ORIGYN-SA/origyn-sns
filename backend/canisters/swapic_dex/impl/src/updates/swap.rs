@@ -3,12 +3,14 @@ pub use swapic_dex_api_canister::swap::{Args as SwapArgs, Response as SwapRespon
 
 use crate::{custody, flows};
 
-/// The `swap` endpoint. Its reply's candid header is pinned (`reply::swap`). With that
-/// attribute the cdk would list it in can.did as giving bytes, so it is hidden there, and
+/// The `swap` endpoint. Its guard keeps the argument it decoded, and its reply's candid
+/// header is pinned (`limits::kept`, `reply::swap`). With those attributes the cdk would
+/// list it in can.did as taking and giving bytes, so it is hidden there, and
 /// `swap_interface` gives can.did its signature and its text.
 #[update(
     hidden = true,
-    guard = "crate::limits::quota::<SwapArgs>",
+    guard = "crate::limits::quota_kept::<SwapArgs>",
+    decode_with = "crate::limits::kept",
     encode_with = "crate::reply::swap"
 )]
 async fn swap(args: SwapArgs) -> SwapResponse {

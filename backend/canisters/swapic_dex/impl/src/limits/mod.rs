@@ -25,10 +25,16 @@
 //!
 //! A method that takes no argument has only its length checked: the cdk never reads its
 //! argument.
+//!
+//! `swap`, `quote` and `quote_many` name `quota_kept` instead, and `kept` as their decoder:
+//! the guard keeps the argument it decoded and the method takes it, so the argument is
+//! decoded once.
 
 mod header;
 pub mod inspect;
 
+use std::any::Any;
+use std::cell::RefCell;
 use std::fmt;
 
 use candid::utils::{decode_args_with_config, ArgumentDecoder};
@@ -250,6 +256,47 @@ pub fn quota<A: Argument>() -> Result<(), String> {
     decode::<A>(&ic_cdk::api::msg_arg_data())
         .map(drop)
         .map_err(|refusal| refusal.to_string())
+}
+
+thread_local! {
+    /// The argument `quota_kept` decoded, for its method to take. The cdk runs the method's
+    /// decoder right after the guards, in the same message, so it never outlives the call.
+    static KEPT: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+}
+
+/// `quota` for an endpoint whose decoder is `kept`: keeps the argument it decoded.
+pub fn quota_kept<A>() -> Result<(), String>
+where
+    A: Argument<Decoded = (A,)> + 'static,
+{
+    keep::<A>(&ic_cdk::api::msg_arg_data())
+}
+
+/// Decodes `bytes` as `quota` does and keeps the argument for `kept`.
+fn keep<A>(bytes: &[u8]) -> Result<(), String>
+where
+    A: Argument<Decoded = (A,)> + 'static,
+{
+    let (argument,) = decode::<A>(bytes).map_err(|refusal| refusal.to_string())?;
+    KEPT.with(|kept| *kept.borrow_mut() = Some(Box::new(argument)));
+    Ok(())
+}
+
+/// The `decode_with` of an endpoint guarded by `quota_kept`: the argument the guard kept.
+/// Should none be kept, it decodes `bytes` as the guard does, and traps with the guard's
+/// reason where the guard would refuse.
+pub fn kept<A>(bytes: Vec<u8>) -> A
+where
+    A: Argument<Decoded = (A,)> + 'static,
+{
+    let kept = KEPT.with(|kept| kept.borrow_mut().take());
+    if let Some(Ok(argument)) = kept.map(|kept| kept.downcast::<A>()) {
+        return *argument;
+    }
+    match decode::<A>(&bytes) {
+        Ok((argument,)) => argument,
+        Err(refusal) => ic_cdk::trap(refusal.to_string()),
+    }
 }
 
 /// Decodes `bytes` as `A`'s endpoint does, within the limits of `A`'s class: first the
