@@ -1,6 +1,8 @@
 //! What a caller may send, on PocketIC: the rules canister_inspect_message applies to ingress,
 //! the decode guard every method of can.did runs first, and what a refused huge argument costs
-//! the DEX (finding 15).
+//! the DEX (finding 15). Queries take no ingress, and the door decodes a swap's argument as its
+//! guard does, so the guard of those methods is reached from another canister, which never
+//! meets canister_inspect_message and whose calls the DEX pays for.
 
 use candid::types::{Serializer, Type, TypeInner};
 use candid::{decode_one, encode_args, encode_one, CandidType, Nat, Principal};
@@ -26,6 +28,10 @@ use swapic_dex_api_canister::{
 use types::{HttpRequest, HttpResponse};
 
 use crate::swapic_dex_suite::setup::custody::user;
+use crate::swapic_dex_suite::setup::fake_ledger::FakeLedger;
+use crate::swapic_dex_suite::setup::gate::{
+    caller_canister, door_refusal, query_only, rejected, would_fail, CANISTER_REJECT,
+};
 use crate::swapic_dex_suite::setup::governance::{assert_refused, SAFETY, SETTINGS, TREASURY};
 use crate::swapic_dex_suite::setup::safety::{
     guard_refusal, huge_nat, inspect_refusal, instructions, interface, is_guard_reason, Answer,
@@ -141,10 +147,20 @@ fn accepted(env: &DexEnv, sender: Principal, method: &str, arg: Vec<u8>) -> Answ
     answer
 }
 
+/// The guard's refusal of a call from a canister: the DEX rejected it as a canister.
+#[track_caller]
+fn guard_reject<T: std::fmt::Debug>(answer: Result<T, String>) -> String {
+    let (code, message) = rejected(answer);
+    assert_eq!(code, CANISTER_REJECT, "{message}");
+    message
+}
+
 /// PocketIC runs canister_inspect_message on ingress, as the IC does. An anonymous swap comes
 /// back as a trap with the inspect reason, and the DEX paid nothing for it: the message was
-/// never inducted. The swap method itself never traps on an anonymous caller; it answers with
-/// a typed error. Signed, the same message runs, the swap refuses it, and the DEX pays.
+/// never inducted. Signed, the same message meets the door, which runs the swap's checks and
+/// refuses it for its unapproved token, for nothing too. The swap method itself never traps
+/// on such a swap: from another canister, which never meets canister_inspect_message, the
+/// message runs, the swap answers with a typed error, and the DEX pays.
 #[test]
 fn pocket_ic_runs_inspect_message_on_ingress() {
     with_installed_dex(|env| {
@@ -156,10 +172,17 @@ fn pocket_ic_runs_inspect_message_on_ingress() {
         );
         assert_eq!(cycles, 0);
 
-        let answer = accepted(env, user(1), "swap", arg);
-        let reply: swap::Response = decode_one(&answer.expect("the signed swap was refused"))
+        let failure = SwapFailure::TokenNotApproved { token: ledger(1) };
+        let (answer, cycles) = env.ingress_cost(user(1), "swap", arg.clone());
+        assert_eq!(door_refusal(answer).reason, would_fail(&failure));
+        assert_eq!(cycles, 0);
+
+        let caller = caller_canister(env);
+        let (answer, cost) = env.canister_call_cost(&caller, "swap", arg);
+        let reply: swap::Response = decode_one(&answer.expect("the canister's swap was rejected"))
             .expect("the swap's answer does not decode");
-        assert!(matches!(reply, Err(SwapError::Rejected(_))), "{reply:?}");
+        assert_eq!(reply, Err(SwapError::Rejected(failure)));
+        assert!(cost > 0);
     });
 }
 
@@ -168,11 +191,23 @@ fn inspect_refuses_anonymous_callers_of_the_update_methods() {
     with_installed_dex(|env| {
         // canister_inspect_message reads no argument, so any bytes do.
         let arg = huge_nat(64);
+        let caller = caller_canister(env);
         for method in SIGNED {
             assert_eq!(
                 inspect_refusal(env.ingress(Principal::anonymous(), method, arg.clone())),
                 format!("anonymous callers cannot call {method}")
             );
+            if method == "swap" {
+                // Signed, the swap meets the door, which decodes its argument as the swap's
+                // guard does and refuses the nat for nothing. From a canister, the guard does.
+                let (answer, cycles) = env.ingress_cost(user(1), method, arg.clone());
+                let reason = door_refusal(answer).reason;
+                let guard = guard_reject(env.canister_call_cost(&caller, method, arg.clone()).0);
+                assert!(is_guard_reason(&guard), "{method}: {guard}");
+                assert_eq!(reason, format!("swap: {guard}"));
+                assert_eq!(cycles, 0);
+                continue;
+            }
             // Signed, the message runs, and the method's decode guard refuses the nat.
             let reason = guard_refusal(accepted(env, user(1), method, arg.clone()));
             assert!(is_guard_reason(&reason), "{method}: {reason}");
@@ -275,28 +310,61 @@ fn query_arguments() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// `query_arguments` covers every query of can.did and the hidden ones.
+fn every_query() -> Vec<(&'static str, Vec<u8>)> {
+    let arguments = query_arguments();
+    let mut listed: Vec<&str> = arguments
+        .iter()
+        .map(|(method, _)| *method)
+        .filter(|method| !HIDDEN_QUERIES.contains(method))
+        .collect();
+    let mut queries: Vec<String> = interface()
+        .into_iter()
+        .filter(|(_, query)| *query)
+        .map(|(method, _)| method)
+        .collect();
+    listed.sort_unstable();
+    queries.sort_unstable();
+    assert_eq!(listed, queries);
+    arguments
+}
+
+/// Ingress always asks for the update route, which the DEX pays for. Every query, the hidden
+/// ones too, refuses it from everyone, with a reason that says to send a query call, and the
+/// DEX pays nothing.
 #[test]
-fn inspect_lets_queries_called_as_updates_through_for_everyone() {
+fn eff_queries_refused_by_the_update_route() {
     with_installed_dex(|env| {
-        let arguments = query_arguments();
-        let mut listed: Vec<&str> = arguments
-            .iter()
-            .map(|(method, _)| *method)
-            .filter(|method| !HIDDEN_QUERIES.contains(method))
-            .collect();
-        let mut queries: Vec<String> = interface()
-            .into_iter()
-            .filter(|(_, query)| *query)
-            .map(|(method, _)| method)
-            .collect();
-        listed.sort_unstable();
-        queries.sort_unstable();
-        assert_eq!(listed, queries);
-        for (method, arg) in arguments {
+        let events = env.config().event_count;
+        for (method, arg) in every_query() {
+            for sender in [
+                Principal::anonymous(),
+                user(1),
+                guardian(1),
+                env.sns.governance_id,
+            ] {
+                let (answer, cycles) = env.ingress_cost(sender, method, arg.clone());
+                assert_eq!(inspect_refusal(answer), query_only(method), "{sender}");
+                assert_eq!(cycles, 0, "{method} from {sender}");
+            }
+        }
+        assert_eq!(env.config().event_count, events);
+    });
+}
+
+/// Every query, the hidden ones too, still answers anyone by the query route, and another
+/// canister by a call, which never meets canister_inspect_message.
+#[test]
+fn eff_queries_still_answer_by_the_query_route() {
+    with_installed_dex(|env| {
+        let caller = caller_canister(env);
+        for (method, arg) in every_query() {
             for sender in [Principal::anonymous(), user(1)] {
-                let answer = accepted(env, sender, method, arg.clone());
+                let answer = env.query_bytes(sender, method, arg.clone());
                 assert!(answer.is_ok(), "{method} from {sender}: {answer:?}");
             }
+            let (answer, _) = env.canister_call_cost(&caller, method, arg);
+            assert!(answer.is_ok(), "{method} from a canister: {answer:?}");
         }
     });
 }
@@ -406,10 +474,21 @@ fn inspect_refuses_unknown_methods_and_ingress_arguments_over_4_kb() {
             );
         }
         // At 4 KB the message runs, and the method's own limit refuses it.
+        let too_long = "the argument has 4096 bytes; this method takes at most 804";
         assert_eq!(
-            guard_refusal(env.ingress(user(1), "swap", huge_nat(MAX_INGRESS_ARG_BYTES))),
-            "the argument has 4096 bytes; this method takes at most 804"
+            guard_refusal(env.ingress(user(1), "withdraw", huge_nat(MAX_INGRESS_ARG_BYTES))),
+            too_long
         );
+        // A swap of 4 KB meets the door, which refuses it by the swap's own limit, for
+        // nothing; from a canister, the swap's guard refuses it.
+        let (answer, cycles) = env.ingress_cost(user(1), "swap", huge_nat(MAX_INGRESS_ARG_BYTES));
+        assert_eq!(door_refusal(answer).reason, format!("swap: {too_long}"));
+        assert_eq!(cycles, 0);
+        let caller = caller_canister(env);
+        let answer = env
+            .canister_call_cost(&caller, "swap", huge_nat(MAX_INGRESS_ARG_BYTES))
+            .0;
+        assert_eq!(guard_reject(answer), too_long);
         // As a query, the longer argument meets the method's limit only.
         assert_eq!(
             guard_refusal(env.query_bytes(Principal::anonymous(), "get_config", over)),
@@ -434,19 +513,42 @@ struct ApproveTokenArgs {
     ledger_kind: LedgerKind,
 }
 
+#[derive(CandidType)]
+struct FillTicksArgs {
+    pool: u32,
+    first_tick: i32,
+    count: u32,
+    remove: bool,
+}
+
 /// The debug methods of the inttest build take ingress only from their caller: SNS
 /// governance, which the tests stand in for, and for `debug_replace_config_bytes` a
-/// controller of the DEX, here SNS root. Inspect refuses every other caller of the first
-/// seven. The eighth must run while the stored config does not decode, so inspect only
-/// refuses the anonymous principal for it, and its guard refuses every signed caller that is
-/// not a controller. Each argument here changes nothing for good.
+/// controller of the DEX, here SNS root. Inspect refuses every other caller of the seven
+/// updates SNS governance calls. `debug_replace_config_bytes` must run while the stored config
+/// does not decode, so inspect only refuses the anonymous principal for it, and its guard
+/// refuses every signed caller that is not a controller. The two debug queries take no ingress
+/// at all, their caller's included, and answer it by the query route. Each argument here
+/// changes nothing for good.
 #[test]
 fn inspect_lets_the_debug_methods_through_only_from_their_caller_in_inttest_builds() {
     with_installed_dex(|env| {
         let none = || encode_args(()).unwrap();
+        let strangers = [
+            Principal::anonymous(),
+            user(1),
+            guardian(1),
+            env.sns.root_id,
+        ];
+        for method in ["debug_state_dump", "debug_custody"] {
+            for sender in strangers.into_iter().chain([env.debug_caller()]) {
+                let (answer, cycles) = env.ingress_cost(sender, method, none());
+                assert_eq!(inspect_refusal(answer), query_only(method), "{sender}");
+                assert_eq!(cycles, 0);
+            }
+            let answer = env.query_bytes(env.debug_caller(), method, none());
+            assert!(answer.is_ok(), "{method}: {answer:?}");
+        }
         let calls = [
-            ("debug_state_dump", none()),
-            ("debug_custody", none()),
             ("lose_next_ledger_reply", encode_one(0u32).unwrap()),
             // This DEX approves no ledger, so the hook never fires.
             ("trap_after_next_ledger_call", none()),
@@ -474,12 +576,19 @@ fn inspect_lets_the_debug_methods_through_only_from_their_caller_in_inttest_buil
                 })
                 .unwrap(),
             ),
-        ];
-        let strangers = [
-            Principal::anonymous(),
-            user(1),
-            guardian(1),
-            env.sns.root_id,
+            // No rows: the pool does not exist, and nothing is written.
+            (
+                "debug_fill_ticks",
+                encode_one(FillTicksArgs {
+                    pool: u32::MAX,
+                    first_tick: 0,
+                    count: 0,
+                    remove: true,
+                })
+                .unwrap(),
+            ),
+            // The default budget, which the door already has.
+            ("debug_set_door_budget", encode_one(None::<u64>).unwrap()),
         ];
         for (method, arg) in calls {
             for sender in strangers {
@@ -556,10 +665,12 @@ const NESTING_CAP: u128 = 13_000_000;
 
 /// A huge nat sent by ingress is refused before the method's code runs. Over 4 KB,
 /// canister_inspect_message refuses it, the message is never inducted, and the DEX pays
-/// nothing. Up to 4 KB the message runs: the decode guard refuses it by its length, or, within
-/// the length, by its type, and a nat that decodes as an amount is refused by the swap's own
-/// check. A nat or a nesting after the swap's argument is skipped, as the cdk's own decode
-/// skips it, and the swap answers. Each of these costs the DEX under a fixed cap.
+/// nothing. Up to 4 KB, the door decodes the swap's argument as the swap's guard does and runs
+/// the swap's checks, so it refuses each of these too, for nothing. From another canister,
+/// which never meets the door, the call runs: the decode guard refuses the nat by its length,
+/// or, within the length, by its type, and a nat that decodes as an amount is refused by the
+/// swap's own check. A nat or a nesting after the swap's argument is skipped, as the cdk's own
+/// decode skips it, and the swap answers. Each of these costs the DEX under a fixed cap.
 #[test]
 fn finding_15_huge_nat_ingress_rejected_cheaply() {
     with_installed_dex(|env| {
@@ -576,29 +687,30 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
             assert_eq!(cycles, 0, "{bytes} bytes");
         }
 
+        let caller = caller_canister(env);
         let mut costs = Vec::new();
-        let mut measure = |what: &'static str, cap: u128, arg: Vec<u8>| -> Answer {
+        // The door's reason for `arg` by ingress, which costs the DEX nothing, and the answer
+        // of the same call from a canister, whose cost is kept.
+        let mut measure = |what: &'static str, cap: u128, arg: Vec<u8>| {
             let bytes = arg.len();
-            let (answer, cycles) = env.ingress_cost(sender, "swap", arg);
-            let cost = instructions(cycles, "swap", bytes);
-            println!("refusal cost: {what} ({bytes} bytes): {cost} instructions");
+            let (answer, cycles) = env.ingress_cost(sender, "swap", arg.clone());
+            let door = door_refusal(answer).reason;
+            assert_eq!(cycles, 0, "{what}");
+            let (answer, cost) = env.canister_call_cost(&caller, "swap", arg);
+            println!("refusal cost: {what} ({bytes} bytes), from a canister: {cost} instructions");
             costs.push((what, cost, cap));
-            answer
+            (door, answer)
         };
         let guard = GUARD_REFUSAL_CAP;
+        let (door, answer) = measure("a nat of 4 KB", guard, huge_nat(MAX_INGRESS_ARG_BYTES));
+        let reason = guard_reject(answer);
         assert_eq!(
-            guard_refusal(measure(
-                "a nat of 4 KB",
-                guard,
-                huge_nat(MAX_INGRESS_ARG_BYTES)
-            )),
+            reason,
             "the argument has 4096 bytes; this method takes at most 804"
         );
-        let reason = guard_refusal(measure(
-            "a nat for the swap",
-            guard,
-            huge_nat(USER_MAX_BYTES),
-        ));
+        assert_eq!(door, format!("swap: {reason}"));
+        let (door, answer) = measure("a nat for the swap", guard, huge_nat(USER_MAX_BYTES));
+        let reason = guard_reject(answer);
         assert!(
             reason.starts_with(
                 "the argument does not decode within this method's limits: Fail to decode \
@@ -606,9 +718,10 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
             ),
             "{reason}"
         );
+        assert_eq!(door, format!("swap: {reason}"));
 
         // The swap's amount, of 19 bytes and as long as the argument may be: both decode, and
-        // the swap refuses the amount. The difference is the two decodes of the long nat.
+        // the swap refuses the amount. The difference is the decode of the long nat.
         let short = encode_one(swap_of(nat_of(19))).unwrap();
         let base = encode_one(swap_of(Nat::from(0u8))).unwrap().len();
         let long = encode_one(swap_of(nat_of(USER_MAX_BYTES - base + 1))).unwrap();
@@ -617,13 +730,11 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
             ("an amount of 19 bytes", short),
             ("a nat as the swap's amount", long),
         ] {
-            let answer = measure(what, LONG_NAT_CAP, arg);
+            let (door, answer) = measure(what, LONG_NAT_CAP, arg);
             let reply: swap::Response = decode_one(&answer.unwrap()).unwrap();
-            assert_eq!(
-                reply,
-                Err(SwapError::Rejected(SwapFailure::AmountTooLarge)),
-                "{what}"
-            );
+            let failure = SwapFailure::AmountTooLarge;
+            assert_eq!(reply, Err(SwapError::Rejected(failure.clone())), "{what}");
+            assert_eq!(door, would_fail(&failure), "{what}");
         }
 
         // After a valid swap argument, a nat and a deep nesting the swap does not take: the
@@ -637,14 +748,11 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
         let arg = encode_args((swap(), Nested(USER_MAX_BYTES - base))).unwrap();
         assert_eq!(arg.len(), USER_MAX_BYTES);
         let nested = measure("a nesting the swap does not take", NESTING_CAP, arg);
-        for answer in [skipped_nat, nested] {
+        let failure = SwapFailure::TokenNotApproved { token: ledger(1) };
+        for (door, answer) in [skipped_nat, nested] {
             let reply: swap::Response = decode_one(&answer.unwrap()).unwrap();
-            assert_eq!(
-                reply,
-                Err(SwapError::Rejected(SwapFailure::TokenNotApproved {
-                    token: ledger(1)
-                }))
-            );
+            assert_eq!(reply, Err(SwapError::Rejected(failure.clone())));
+            assert_eq!(door, would_fail(&failure));
         }
 
         assert_eq!(env.config().event_count, events);
@@ -662,11 +770,51 @@ fn finding_15_huge_nat_ingress_rejected_cheaply() {
 /// one costs nothing to ignore.
 const UNGUARDED: [&str; 1] = ["icrc10_supported_standards"];
 
+/// Sends `arg` to `method` as an update: by ingress from `sender` when canister_inspect_message
+/// lets the message through to the method; for a query, which takes no ingress, and for the
+/// swap, whose argument the door decodes as its guard does, by a call from `caller`, after
+/// checking that the same ingress is refused for nothing. Returns the reply, or the reason of
+/// the method's decode guard.
+fn by_update(
+    env: &DexEnv,
+    caller: &FakeLedger,
+    sender: Principal,
+    (method, query): (&str, bool),
+    arg: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !query && method != "swap" {
+        return match env.ingress(sender, method, arg) {
+            Ok(reply) => Ok(reply),
+            refused => Err(guard_refusal(refused)),
+        };
+    }
+    let (answer, cycles) = env.ingress_cost(sender, method, arg.clone());
+    assert_eq!(cycles, 0, "{method}");
+    let refused = if query {
+        assert_eq!(inspect_refusal(answer), query_only(method));
+        None
+    } else {
+        Some(door_refusal(answer).reason)
+    };
+    match env.canister_call_cost(caller, method, arg).0 {
+        Ok(reply) => Ok(reply),
+        rejected => {
+            let reason = guard_reject(rejected);
+            if let Some(door) = refused {
+                assert_eq!(door, format!("swap: {reason}"));
+            }
+            Err(reason)
+        }
+    }
+}
+
 /// Every method of can.did and the two hidden queries refuse a huge nat in their decode guard
-/// before their code runs: as a query, by ingress from a caller canister_inspect_message lets
-/// through, and within the method's own byte limit. http_request refuses a nat within its limit
-/// of 64 KiB for being one. A method without an argument never reads it, so within its limit a
-/// nat passes, as the cdk lets it. A method added without the guard fails here.
+/// before their code runs: as a query, as an update, and within the method's own byte limit.
+/// An update is ingress from a caller canister_inspect_message lets through, or, for the
+/// queries and the swap, which it refuses, a call from another canister. http_request refuses
+/// a nat within its limit of 64 KiB for being one. A method without an argument never reads
+/// it, so within its limit a nat passes, as the cdk lets it. A method added without the guard
+/// fails here.
 #[test]
 fn every_method_of_the_interface_refuses_a_huge_nat() {
     with_installed_dex(|env| {
@@ -680,6 +828,7 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
             assert!(listed, "can.did has no {method}");
         }
         methods.extend(HIDDEN_QUERIES.map(|method| (method.to_string(), true)));
+        let caller = caller_canister(env);
         let events = env.config().event_count;
         for (method, query) in &methods {
             let method = method.as_str();
@@ -690,11 +839,16 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
             } else {
                 user(1)
             };
-            let by_query =
-                query.then(|| env.query_bytes(Principal::anonymous(), method, huge_nat(100_000)));
-            let by_ingress = env.ingress(sender, method, huge_nat(MAX_INGRESS_ARG_BYTES));
+            let update = |arg| by_update(env, &caller, sender, (method, *query), arg);
+            let by_query = query.then(|| {
+                match env.query_bytes(Principal::anonymous(), method, huge_nat(100_000)) {
+                    Ok(reply) => Ok(reply),
+                    refused => Err(guard_refusal(refused)),
+                }
+            });
+            let by_update = update(huge_nat(MAX_INGRESS_ARG_BYTES));
             if UNGUARDED.contains(&method) {
-                for answer in by_query.into_iter().chain([by_ingress]) {
+                for answer in by_query.into_iter().chain([by_update]) {
                     assert!(answer.is_ok(), "{method}: {answer:?}");
                 }
                 continue;
@@ -702,19 +856,19 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
             if method == "http_request" {
                 let by_query = by_query.expect("http_request is a query");
                 assert_eq!(
-                    guard_refusal(by_query),
-                    "the argument has 100000 bytes; this method takes at most 65536"
+                    by_query,
+                    Err("the argument has 100000 bytes; this method takes at most 65536".into())
                 );
-                assert_eq!(guard_refusal(by_ingress), NAT_OR_INT);
+                assert_eq!(by_update, Err(NAT_OR_INT.to_string()));
                 continue;
             }
             let mut max = MAX_INGRESS_ARG_BYTES;
             for (answer, bytes) in [
                 (by_query, 100_000),
-                (Some(by_ingress), MAX_INGRESS_ARG_BYTES),
+                (Some(by_update), MAX_INGRESS_ARG_BYTES),
             ] {
                 let Some(answer) = answer else { continue };
-                let reason = guard_refusal(answer);
+                let reason = answer.expect_err(method);
                 let prefix = format!("the argument has {bytes} bytes; this method takes at most ");
                 match reason.strip_prefix(&prefix) {
                     Some(limit) => max = limit.parse().unwrap(),
@@ -734,12 +888,12 @@ fn every_method_of_the_interface_refuses_a_huge_nat() {
                     None => panic!("{method}: {reason}"),
                 }
             }
-            let fits = env.ingress(sender, method, huge_nat(max.min(MAX_INGRESS_ARG_BYTES)));
+            let fits = update(huge_nat(max.min(MAX_INGRESS_ARG_BYTES)));
             if NO_ARGUMENT.contains(&method) {
                 assert!(fits.is_ok(), "{method}: {fits:?}");
                 continue;
             }
-            let reason = guard_refusal(fits);
+            let reason = fits.expect_err(method);
             assert!(
                 reason.starts_with("the argument does not decode within this method's limits: "),
                 "{method}: {reason}"
@@ -773,10 +927,12 @@ fn a_proposal_whose_payload_is_a_huge_nat_is_refused_by_the_validator_guard() {
 
 /// get_config and the candid query take no argument, and the cdk never reads theirs, so the
 /// decode guard checks its length alone: an empty argument, without even candid's magic
-/// bytes, gets the answer of candid's empty argument list, by query and by ingress.
+/// bytes, gets the answer of candid's empty argument list, by query and by a call from
+/// another canister. Both are queries, so ingress is refused for nothing.
 #[test]
 fn a_method_without_an_argument_takes_an_empty_argument() {
     with_installed_dex(|env| {
+        let caller = caller_canister(env);
         for method in NO_ARGUMENT {
             let none = encode_args(()).unwrap();
             let candid = env
@@ -784,7 +940,7 @@ fn a_method_without_an_argument_takes_an_empty_argument() {
                 .unwrap();
             let empty = env.query_bytes(Principal::anonymous(), method, Vec::new());
             assert_eq!(empty.unwrap(), candid, "{method}");
-            let empty = accepted(env, user(1), method, Vec::new());
+            let empty = by_update(env, &caller, user(1), (method, true), Vec::new());
             assert_eq!(empty.unwrap(), candid, "{method}");
         }
     });
@@ -933,11 +1089,12 @@ fn route_of(amount_in: Nat) -> QuoteArgs {
     }
 }
 
-/// The most instructions a nat as long as a 4 KB method's argument may cost the DEX by
-/// ingress. Candid decodes a nat in time quadratic in its length, before it charges the
-/// decoding quota for it, and the guard and the cdk each decode it: 78,557,921 instructions as
-/// quote_many's amount, which anyone may send as an update, and 81,088,928 after a guardian's
-/// list, on 2026-12-10. The fixed fees of such a message are about 14.3 M cycles.
+/// The most instructions a nat as long as a 4 KB method's argument may cost the DEX. Candid
+/// decodes a nat in time quadratic in its length, before it charges the decoding quota for it:
+/// 78,557,921 instructions as quote_many's amount and 81,088,928 after a guardian's list, by
+/// ingress on 2026-12-10, when the guard and the cdk each decoded it. quote_many now decodes
+/// it once, and takes it only from a canister. The fixed fees of such a message are about
+/// 14.3 M cycles.
 const LONG_NAT_4_KB_CAP: u128 = 100_000_000;
 
 /// The most instructions the deepest nesting the skipping quota allows after quote_many's
@@ -954,23 +1111,33 @@ fn routes_then_nesting(routes: &[QuoteArgs], depth: usize) -> Vec<u8> {
     arg
 }
 
-/// The dearest arguments of the 4 KB methods cost the DEX under a cap by ingress: a nat as
-/// long as the argument may be, as quote_many's amount and after a guardian's list, and the
-/// deepest nesting after quote_many's routes. The wasm skips that nesting one level at a time
-/// without a trap, as the cdk's own decode does, up to the skipping quota, and one level more
-/// is refused by that quota.
+/// The dearest arguments of the 4 KB methods cost the DEX under a cap: a nat as long as the
+/// argument may be, as quote_many's amount and after a guardian's list, and the deepest
+/// nesting after quote_many's routes. A guardian sends its list by ingress; quote_many, a
+/// query, takes no ingress, so the DEX pays for it only when another canister calls it. The
+/// wasm skips that nesting one level at a time without a trap, as the cdk's own decode does,
+/// up to the skipping quota, and one level more is refused by that quota.
 #[test]
 fn the_dearest_4_kb_arguments_cost_the_dex_under_a_cap() {
     with_installed_dex(|env| {
+        let caller = caller_canister(env);
         let mut costs = Vec::new();
         let mut measure =
             |what: &'static str, cap: u128, sender: Principal, method: &str, arg: Vec<u8>| {
                 let bytes = arg.len();
-                let (answer, cycles) = env.ingress_cost(sender, method, arg);
-                let cost = instructions(cycles, method, bytes);
+                let (answer, cost) = if method == "quote_many" {
+                    let (answer, cycles) = env.ingress_cost(sender, method, arg.clone());
+                    assert_eq!(inspect_refusal(answer), query_only(method));
+                    assert_eq!(cycles, 0);
+                    env.canister_call_cost(&caller, method, arg)
+                } else {
+                    let (answer, cycles) = env.ingress_cost(sender, method, arg);
+                    let answer = answer.map_err(|reject| format!("{reject:?}"));
+                    (answer, instructions(cycles, method, bytes))
+                };
                 println!("4 KB cost: {what} ({bytes} bytes): {cost} instructions");
                 costs.push((what, cost, cap));
-                answer.unwrap_or_else(|reject| panic!("{what}: {reject:?}"))
+                answer.unwrap_or_else(|error| panic!("{what}: {error}"))
             };
         let anyone = Principal::anonymous();
         let base = encode_one(vec![route_of(Nat::from(0u8))]).unwrap().len();
