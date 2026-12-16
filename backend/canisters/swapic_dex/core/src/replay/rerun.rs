@@ -23,7 +23,10 @@ use crate::events::{
     PauseBy, RefundReason, Swapped, TokenFeeBy,
 };
 use crate::governance::{self, ActionError, Approval, Change, LedgerFacts, REQUIRED_STANDARDS};
-use crate::journal::{DepositCall, DepositFee, Owner, Purpose, TransferRecord, TransferState};
+use crate::journal::{
+    DepositCall, DepositFee, FailCause, LedgerError, LedgerReply, Owner, Purpose, TransferRecord,
+    TransferState,
+};
 use crate::ops::{
     self, AddLiquidityArgs, CollectFeesArgs, Commit, CreatePoolArgs, CreatePoolFailure,
     DepositFailure, Destination, LiquidityAmounts, LiquidityFailure, OpenPositionArgs,
@@ -137,9 +140,10 @@ pub(crate) fn rerun_with(
 ) -> Result<RerunReport, ReplayError> {
     let mut store = MemStore::default();
     let mut report = RerunReport::default();
+    let mut before = Before::default();
     for (event, number) in events.iter().zip(0u64..) {
         let id = EventId(number);
-        if let Some(failure) = unauthorized(&store, event) {
+        if let Some(failure) = unauthorized(&store, event, &before) {
             report.divergences.push(Divergence {
                 event: id,
                 refused: Some(failure),
@@ -166,6 +170,7 @@ pub(crate) fn rerun_with(
             };
             report.divergences.extend(divergence);
         }
+        before.pass(&store, event);
         apply(&mut store, &event.changes)
             .map_err(|error| ReplayError::Apply { event: id, error })?;
         report.events = report.events.saturating_add(1);
@@ -173,15 +178,69 @@ pub(crate) fn rerun_with(
     Ok(report)
 }
 
+/// Who sent an event and when: every event one message writes has both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Message {
+    caller: Principal,
+    time: u64,
+}
+
+impl Message {
+    fn of(event: &Event) -> Self {
+        Self {
+            caller: event.caller,
+            time: event.time,
+        }
+    }
+}
+
+/// What the events before one allow it, for the kinds the DEX writes only right after
+/// another event of the same message: the upgrade whose message is still writing, with the
+/// version it installs (only an upgrade resolves a transfer), and the withdrawal that the
+/// event just before failed for lack of funds, with its token (only then does the DEX pause
+/// a token itself).
+#[derive(Debug, Default)]
+struct Before {
+    upgrade: Option<(Message, BuildVersion)>,
+    refused: Option<(Message, TransferId, TokenId)>,
+}
+
+impl Before {
+    /// Moves past `event`, with `store` the state just before it.
+    fn pass(&mut self, store: &MemStore, event: &Event) {
+        let message = Message::of(event);
+        // An upgrade's message ends at the first event of another message.
+        if self.upgrade.is_some_and(|(upgrade, _)| upgrade != message) {
+            self.upgrade = None;
+        }
+        if let EventKind::Upgraded { version, .. } = event.kind {
+            self.upgrade = Some((message, version));
+        }
+        self.refused = match &event.kind {
+            EventKind::TransferFailed {
+                transfer,
+                cause: FailCause::Reply(LedgerReply::Refused(LedgerError::InsufficientFunds { .. })),
+            } => store
+                .transfer(*transfer)
+                .filter(TransferRecord::is_withdrawal)
+                .map(|record| (message, *transfer, record.token)),
+            _ => None,
+        };
+    }
+}
+
 /// The failure of an event whose recorded caller lacks the authority of its kind, under the
 /// config of the state just before it. SNS governance alone changes the settings, approves
 /// tokens and collects protocol fees; a guardian may only pause; a user moves only its own
 /// balances and opens positions only for itself. A remove or a collect is checked by the
-/// engine itself, which gets the recorded caller. The kinds the DEX writes for itself keep
-/// their own rules.
-fn unauthorized(store: &MemStore, event: &Event) -> Option<RerunFailure> {
+/// engine itself, which gets the recorded caller. The DEX pauses a token itself only in the
+/// message that failed a withdrawal of that token for lack of funds, right after that
+/// failure, and never resumes one; only the message of an upgrade resolves a transfer, with
+/// that upgrade's version. The other kinds the DEX writes for itself keep their own rules.
+fn unauthorized(store: &MemStore, event: &Event, before: &Before) -> Option<RerunFailure> {
     let config = store.config();
     let caller = event.caller;
+    let message = Message::of(event);
     let governance = caller == config.sns_governance;
     let guardian = config.guardians.contains(&caller);
     let allowed = match &event.kind {
@@ -211,6 +270,12 @@ fn unauthorized(store: &MemStore, event: &Event) -> Option<RerunFailure> {
             paused,
             ..
         } => guardian && *paused,
+        EventKind::TokenPauseChanged {
+            by: TokenPauseBy::Dex { transfer },
+            paused,
+            token,
+        } => *paused && before.refused == Some((message, *transfer, *token)),
+        EventKind::TransferResolved { version, .. } => before.upgrade == Some((message, *version)),
         EventKind::WithdrawStarted { from, .. } => from.owner == caller,
         EventKind::Swapped(swapped) => swapped.from.owner == caller,
         EventKind::LiquidityAdded(added) => {

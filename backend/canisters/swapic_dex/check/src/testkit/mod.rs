@@ -23,8 +23,8 @@ use swapic_dex_core::events::{
 };
 use swapic_dex_core::invariants;
 use swapic_dex_core::journal::{
-    ErrorText, LedgerReply, Owner, Purpose, RecordStart, TransferKind, TransferRecord,
-    TransferState, WithdrawalAmounts,
+    ErrorText, FailCause, LedgerError, LedgerReply, Owner, Purpose, RecordStart, TransferKind,
+    TransferRecord, TransferState, WithdrawalAmounts,
 };
 use swapic_dex_core::math::constants::Q96;
 use swapic_dex_core::math::liquidity_amounts::get_amounts_for_liquidity;
@@ -186,16 +186,24 @@ pub struct FakeDex {
     pub live: MemStore,
     pub blocks: Vec<Vec<u8>>,
     pub tip: [u8; 32],
+    /// The time of every commit while set: the commits of one message share it.
+    pub at: Option<u64>,
 }
 
 impl FakeDex {
-    /// The DEX right after its install: one `Installed` event.
-    pub fn installed() -> Self {
-        let mut dex = Self {
+    /// A DEX with no event at all.
+    pub fn empty() -> Self {
+        Self {
             live: MemStore::default(),
             blocks: Vec::new(),
             tip: events::GENESIS_PARENT,
-        };
+            at: None,
+        }
+    }
+
+    /// The DEX right after its install: one `Installed` event.
+    pub fn installed() -> Self {
+        let mut dex = Self::empty();
         let config = config();
         dex.commit(governance(), |ov, _| {
             ov.set_config(config.clone());
@@ -236,7 +244,7 @@ impl FakeDex {
         write: impl FnOnce(&mut Overlay<'_, MemStore>, Commit) -> EventKind,
     ) {
         let event = self.next_event();
-        let now = START + event.0 * SECOND;
+        let now = self.at.unwrap_or(START + event.0 * SECOND);
         let mut overlay = Overlay::new(&self.live);
         let kind = write(&mut overlay, Commit { now, event });
         let event = Event {
@@ -247,6 +255,45 @@ impl FakeDex {
             parent_hash: self.tip,
         };
         self.store(&event);
+    }
+
+    /// Commits what `write` commits as one message: every event gets the time of the first.
+    pub fn message(&mut self, write: impl FnOnce(&mut Self)) {
+        let event = self.next_event();
+        self.at = Some(START + event.0 * SECOND);
+        write(self);
+        self.at = None;
+    }
+
+    /// The ledger refused the withdrawal `transfer` for lack of funds, as custody handles
+    /// it in one message: the record closes and gives `amount + fee` back, and the DEX
+    /// pauses the token unless it is paused already.
+    pub fn refuse_for_lack_of_funds(&mut self, transfer: TransferId) {
+        let record = self.live.transfer(transfer).unwrap();
+        self.message(|dex| {
+            dex.commit(dex_id(), |ov, _| {
+                ov.set_transfer(transfer, None);
+                if let Some(credit) = record.closing_credit(false).unwrap() {
+                    match credit.owner {
+                        Owner::Account(owner) => {
+                            ov.add_balance(&owner, credit.token, credit.amount).unwrap()
+                        }
+                        Owner::Protocol => {
+                            ov.add_protocol_fees(credit.token, credit.amount).unwrap()
+                        }
+                    }
+                }
+                EventKind::TransferFailed {
+                    transfer,
+                    cause: FailCause::Reply(LedgerReply::Refused(LedgerError::InsufficientFunds {
+                        balance: 0,
+                    })),
+                }
+            });
+            if !dex.live.token(record.token).unwrap().paused {
+                dex.pause_token(record.token, TokenPauseBy::Dex { transfer });
+            }
+        });
     }
 
     /// Stores `event` as the next block and applies its changes.

@@ -1030,11 +1030,7 @@ fn a_later_config_that_matches_the_argument_does_not_hide_another_install() {
 
 #[test]
 fn a_log_that_does_not_open_with_the_install_fails_the_install_argument() {
-    let mut dex = FakeDex {
-        live: swapic_dex_core::store::MemStore::default(),
-        blocks: Vec::new(),
-        tip: events::GENESIS_PARENT,
-    };
+    let mut dex = FakeDex::empty();
     dex.commit(testkit::governance(), |ov, _| {
         ov.set_config(testkit::config());
         EventKind::LimitsSet {
@@ -1392,12 +1388,9 @@ fn every_transfer_purpose_is_compared() {
 fn paused_tokens_are_compared() {
     use swapic_dex_core::types::TokenPauseBy;
     let mut dex = FakeDex::session();
-    dex.pause_token(
-        TokenId(0),
-        TokenPauseBy::Dex {
-            transfer: TransferId(3),
-        },
-    );
+    // The DEX pauses token 0 itself: the ledger refused a withdrawal for lack of funds.
+    let refused = dex.withdraw(TokenId(0), account(1, None), 100, 10);
+    dex.refuse_for_lack_of_funds(refused);
     dex.pause_token(TokenId(1), TokenPauseBy::Sns);
     let third = dex.approve(3, swapic_dex_core::types::LedgerKind::Other);
     dex.pause_token(third, TokenPauseBy::Guardian);
@@ -1415,7 +1408,7 @@ fn paused_tokens_are_compared() {
             difference(
                 format!("token {}", ledger(1)),
                 "paused_by",
-                "Dex (transfer 3)",
+                &format!("Dex (transfer {})", refused.0),
                 "Guardian"
             ),
             difference(
@@ -1514,11 +1507,7 @@ fn every_rebuilt_variant_is_named() {
 /// `dex` with event `index` recorded as sent by `caller`, and every later event chained
 /// again: a log the DEX could certify if it ran other code.
 fn sent_by(dex: &FakeDex, index: usize, caller: Principal) -> FakeDex {
-    let mut forged = FakeDex {
-        live: swapic_dex_core::store::MemStore::default(),
-        blocks: Vec::new(),
-        tip: events::GENESIS_PARENT,
-    };
+    let mut forged = FakeDex::empty();
     for (number, block) in dex.blocks.iter().enumerate() {
         let mut event: Event = events::decode(block).unwrap();
         if number == index {
@@ -1776,11 +1765,7 @@ fn fix_listing_cap_is_clamped() {
 
 #[test]
 fn fix_expect_init_compares_the_written_config() {
-    let empty = || FakeDex {
-        live: swapic_dex_core::store::MemStore::default(),
-        blocks: Vec::new(),
-        tip: events::GENESIS_PARENT,
-    };
+    let empty = || FakeDex::empty();
     // The install event states the argument's config, but writes one without guardians:
     // the DEX ran with what it wrote.
     let mut written = testkit::config();
@@ -1938,4 +1923,97 @@ fn a_log_without_events_has_no_install_to_check() {
         install_check(&test_init_args(), &[]),
         InitCheck::no_install_event()
     );
+}
+
+/// A resolution of the Stuck withdrawal `transfer` that did not execute: its record closes
+/// and gives `amount + fee` back.
+fn resolve_unexecuted(dex: &mut FakeDex, caller: Principal, transfer: TransferId) {
+    let record = dex.live.transfer(transfer).unwrap();
+    let version = dex.live.config().version;
+    dex.commit(caller, |ov, _| {
+        ov.set_transfer(transfer, None);
+        let credit = record.closing_credit(false).unwrap().unwrap();
+        let Owner::Account(owner) = credit.owner else {
+            panic!("a user's withdrawal");
+        };
+        ov.add_balance(&owner, credit.token, credit.amount).unwrap();
+        EventKind::TransferResolved {
+            transfer,
+            executed: false,
+            block_index: None,
+            version,
+        }
+    });
+}
+
+#[test]
+fn review_a_resume_or_a_resolution_without_its_cause_fails_verify() {
+    // A guardian pauses token 0; then an event says the DEX itself resumes it, with no
+    // withdrawal it failed for lack of funds: verify fails, whoever sent it.
+    for caller in [testkit::dex_id(), user(9)] {
+        let mut dex = FakeDex::session();
+        dex.pause_token(TokenId(0), TokenPauseBy::Guardian);
+        let resumed = dex.blocks.len();
+        dex.commit(caller, |ov, _| {
+            let row = ov.token(TokenId(0)).unwrap().with_pause(None);
+            ov.set_token(TokenId(0), row);
+            EventKind::TokenPauseChanged {
+                token: TokenId(0),
+                paused: false,
+                by: TokenPauseBy::Dex {
+                    transfer: TransferId(0),
+                },
+            }
+        });
+        let result = outcome(&FakeSource::new(dex));
+        assert_eq!(
+            result.rerun.divergences,
+            vec![format!(
+                "event {resumed}: the operation is refused now: Unauthorized {{ caller: {caller:?} }}"
+            )]
+        );
+        assert_eq!(result.lines().last().unwrap(), "result: FAILED");
+    }
+
+    // A Stuck withdrawal resolved outside an upgrade fails; resolved by the upgrade's own
+    // message, it passes.
+    let stuck = || {
+        let mut dex = FakeDex::session();
+        let transfer = dex.withdraw(TokenId(0), account(1, None), 100, 10);
+        dex.stick(transfer);
+        (dex, transfer)
+    };
+    let (mut dex, transfer) = stuck();
+    dex.upgrade(
+        BuildVersion {
+            major: 1,
+            minor: 3,
+            patch: 0,
+        },
+        "next",
+    );
+    let resolved = dex.blocks.len();
+    resolve_unexecuted(&mut dex, testkit::governance(), transfer);
+    let result = outcome(&FakeSource::new(dex));
+    assert_eq!(
+        result.rerun.divergences,
+        vec![format!(
+            "event {resolved}: the operation is refused now: Unauthorized {{ caller: {:?} }}",
+            testkit::governance()
+        )]
+    );
+    let (mut dex, transfer) = stuck();
+    dex.message(|dex| {
+        dex.upgrade(
+            BuildVersion {
+                major: 1,
+                minor: 3,
+                patch: 0,
+            },
+            "next",
+        );
+        resolve_unexecuted(dex, testkit::governance(), transfer);
+    });
+    let result = outcome(&FakeSource::new(dex));
+    assert!(result.passed(), "{:?}", result.lines());
 }
