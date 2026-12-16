@@ -214,8 +214,9 @@ pub async fn download<S: Source>(
 }
 
 /// Fails when `page`, shorter than the `held` events of a log certified at `known_at`, is
-/// certified no earlier: the DEX itself dropped events it had certified. A shorter page with
-/// an older certificate is from a node that is behind.
+/// certified no earlier: the DEX itself dropped events it had certified. Only a shorter page
+/// whose certificate verifies, with an older time, is from a node that is behind; one whose
+/// certificate fails stops the download with that failure.
 fn shrank<S: Source>(
     source: &S,
     page: &GetEventBytesResult,
@@ -228,9 +229,7 @@ fn shrank<S: Source>(
     if page.log_length >= held {
         return Ok(());
     }
-    let Ok((_, time)) = certify(source, &page.tip_hash, page.certificate.as_deref()) else {
-        return Ok(());
-    };
+    let (_, time) = certify(source, &page.tip_hash, page.certificate.as_deref())?;
     if time < known_at {
         return Ok(());
     }

@@ -484,7 +484,7 @@ fn a_log_longer_than_the_cap_stops_the_download() {
 }
 
 #[test]
-fn a_page_shorter_than_what_was_read_is_asked_again_unless_certified_later() {
+fn a_shorter_page_is_asked_again_only_from_a_node_behind() {
     // A node that is behind in the middle of the first download.
     let source = FakeSource::session();
     let full = source.dex.borrow().blocks.clone();
@@ -530,8 +530,8 @@ fn a_page_shorter_than_what_was_read_is_asked_again_unless_certified_later() {
     assert_eq!(log.blocks, source.dex.borrow().blocks);
     assert_eq!(source.count("pause"), 1);
 
-    // Shorter than the log held, with a certificate that does not verify: not proof that
-    // the DEX dropped events, so it is asked again.
+    // Shorter than the log held, with no certificate: an answer the tool cannot trust is
+    // never taken for a node that is behind, so the download stops.
     let source = FakeSource::session();
     let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
     let held = known.event_count();
@@ -545,13 +545,69 @@ fn a_page_shorter_than_what_was_read_is_asked_again_unless_certified_later() {
             page.certificate = None;
         }
     });
-    let log = run(download(
+    let error = run(download(
         &source,
         Some(known.clone()),
         DEFAULT_MAX_EVENTS,
         CertTime(0),
     ))
-    .unwrap();
-    assert_eq!(log.blocks, known.blocks);
-    assert_eq!(source.count("pause"), 1);
+    .unwrap_err();
+    assert_eq!(error, LogError::Failed(LogFailure::NoCertificate));
+    assert_eq!(source.count("pause"), 0);
+}
+
+#[test]
+fn review_a_shorter_page_whose_certificate_fails_stops_the_download() {
+    // Each answer shortens the log held to one event less, with a certificate that fails in
+    // its own way: the download stops with that failure, never as a node that is behind.
+    let shorter = |edit: fn(&mut GetEventBytesResult), knob: fn(&FakeSource)| {
+        let source = FakeSource::session();
+        let known = run(download(&source, None, DEFAULT_MAX_EVENTS, CertTime(0))).unwrap();
+        let held = known.event_count();
+        edit_pages(&source, move |page| {
+            page.log_length = held - 1;
+            page.blocks.clear();
+            edit(page);
+        });
+        knob(&source);
+        let error = run(download(
+            &source,
+            Some(known),
+            DEFAULT_MAX_EVENTS,
+            CertTime(0),
+        ));
+        assert_eq!(source.count("pause"), 0);
+        error.unwrap_err()
+    };
+    assert_eq!(
+        shorter(|page| page.certificate = None, |_| ()),
+        LogError::Failed(LogFailure::NoCertificate)
+    );
+    // The certificate certifies another tip than the page states.
+    let error = shorter(
+        |_| (),
+        |source| {
+            *source.certified.borrow_mut() = Some(vec![7; 32]);
+        },
+    );
+    assert!(
+        matches!(error, LogError::Failed(LogFailure::NotCertified { .. })),
+        "{error:?}"
+    );
+    // The certificate does not verify.
+    let error = shorter(
+        |_| (),
+        |source| {
+            source.untrusted.set(Some("certified_data"));
+        },
+    );
+    assert!(
+        matches!(error, LogError::Source(SourceError::Untrusted { .. })),
+        "{error:?}"
+    );
+    // A tip hash of the wrong length.
+    assert_eq!(
+        shorter(|page| page.tip_hash = vec![1; 3], |_| ()),
+        LogError::Failed(LogFailure::TipLength { len: 3 })
+    );
 }
