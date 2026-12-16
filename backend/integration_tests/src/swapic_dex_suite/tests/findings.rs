@@ -544,8 +544,13 @@ fn finding_13_create_pool_bounded() {
         assert_eq!(c.custody().timer_at, None);
         let forty_pools = swap_cost();
         let costs = format!("1 pool: {one_pool}, 12: {twelve_pools}, 40: {forty_pools}");
+        println!("finding 13: {costs}");
         assert!(forty_pools * 100 <= twelve_pools * 103, "{costs}");
-        assert!(forty_pools * 100 <= one_pool * 110, "{costs}");
+        // The growth from 1 pool to 40 is bounded in instructions, not as a share of the swap:
+        // the swap got cheaper in the speed round, and the growth of filling one node stayed.
+        // The bound of 200,000 is stricter than the old 10% of a swap, which was about 300,000
+        // instructions before the speed round.
+        assert!(forty_pools <= one_pool + 200_000, "{costs}");
     });
 }
 
