@@ -2,7 +2,9 @@ use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use ic_agent::hash_tree::{fork, label, leaf, pruned, HashTree, HashTreeNode};
+use std::time::Instant;
+
+use ic_agent::hash_tree::{empty, fork, label, leaf, pruned, HashTree, HashTreeNode};
 use swapic_dex_api_canister::get_tokens::GetTokensArgs;
 
 use super::*;
@@ -579,7 +581,7 @@ fn sns_w_replies_decode_and_skip_the_fields_the_tool_does_not_use() {
     let reply = FullDeployedSnses {
         instances: vec![sns(Some(ledger)), sns(None)],
     };
-    let reply: DeployedSnses = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    let reply: DeployedSnses = decode_reply(&candid::encode_one(reply).unwrap()).unwrap();
     let snses: Vec<(Option<Principal>, Option<Principal>)> = reply
         .instances
         .into_iter()
@@ -610,7 +612,7 @@ fn sns_w_replies_decode_and_skip_the_fields_the_tool_does_not_use() {
             },
         ],
     };
-    let reply: UpgradeSteps = candid::decode_one(&candid::encode_one(reply).unwrap()).unwrap();
+    let reply: UpgradeSteps = decode_reply(&candid::encode_one(reply).unwrap()).unwrap();
     let versions: Vec<Option<SnsVersion>> =
         reply.steps.into_iter().map(|step| step.version).collect();
     assert_eq!(versions, vec![Some(sns_version(1)), None]);
@@ -892,4 +894,309 @@ fn a_certificate_that_does_not_answer_the_paths_fails_the_check() {
         };
         assert!(reason.starts_with(start), "{reason}");
     }
+}
+
+/// `hex` as bytes.
+fn unhex(hex: &str) -> Vec<u8> {
+    hex::decode(hex).unwrap()
+}
+
+/// A `nat 5` reply of icrc1_balance_of followed by a `vec null` of `length` (LEB128 hex).
+fn balance_reply(length: &str) -> Vec<u8> {
+    unhex(&format!("4449444c016d7f027d0005{length}"))
+}
+
+/// An empty get_event_bytes reply with no certificate, followed by a `vec null` of `length`
+/// (LEB128 hex).
+fn event_page_reply(length: &str) -> Vec<u8> {
+    unhex(&format!(
+        "4449444c056c0597928bda0101e2e8ada0087881d586b70a7886dda8bf0a03f2c0ecc90b026e026d7b6d026d7f020004000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000{length}"
+    ))
+}
+
+#[test]
+fn fix_reply_decoding_has_a_quota() {
+    // The quotas: skipping is bounded by the reply cap, decoding by 64 times that.
+    let config = reply_decoder();
+    assert_eq!(config.skipping_quota, Some(MAX_REPLY_BYTES));
+    assert_eq!(config.decoding_quota, Some(MAX_REPLY_BYTES * 64));
+
+    let ledger = Principal::from_slice(&[0x1E, 1]);
+    let two_to_the_62 = "808080808080808040";
+    // 20 bytes that name 2^62 trailing elements: a certified reply fails its check at once.
+    let reply = balance_reply(two_to_the_62);
+    assert_eq!(reply.len(), 20);
+    let started = Instant::now();
+    let Err(SourceError::Untrusted { reason, .. }) =
+        certified_reply::<Nat>(ledger, "icrc1_balance_of", &reply)
+    else {
+        panic!("a reply past the quota passed");
+    };
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(reason.starts_with("it does not decode: "), "{reason}");
+    // The same for the 108 bytes of an event page.
+    let reply = event_page_reply(two_to_the_62);
+    assert_eq!(reply.len(), 108);
+    let started = Instant::now();
+    assert!(decode_reply::<GetEventBytesResult>(&reply).is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    // 2^20 trailing elements cost 4 units each and 3 more, past the skipping quota.
+    let two_to_the_20 = "808040";
+    const { assert!(4 * (1 << 20) + 3 > MAX_REPLY_BYTES) };
+    assert_eq!(balance_reply(two_to_the_20).len(), 14);
+    assert!(decode_reply::<Nat>(&balance_reply(two_to_the_20)).is_err());
+    assert_eq!(event_page_reply(two_to_the_20).len(), 102);
+    assert!(decode_reply::<GetEventBytesResult>(&event_page_reply(two_to_the_20)).is_err());
+    // 2^16 still decodes, inside both quotas.
+    let two_to_the_16 = "808004";
+    assert_eq!(
+        decode_reply::<Nat>(&balance_reply(two_to_the_16)).unwrap(),
+        Nat::from(5_u8)
+    );
+    let page = decode_reply::<GetEventBytesResult>(&event_page_reply(two_to_the_16)).unwrap();
+    assert_eq!((page.blocks.len(), page.certificate), (0, None));
+}
+
+/// `certificate` as CBOR with a delegation from `subnet_id` that holds `inner`.
+fn delegated_certificate_cbor(
+    certificate: &Certificate,
+    subnet_id: &[u8],
+    inner: &[u8],
+) -> Vec<u8> {
+    let mut bytes = certificate_cbor(certificate);
+    bytes[3] = 0xa3;
+    bytes.extend(cbor_text("delegation"));
+    bytes.push(0xa2);
+    bytes.extend(cbor_text("subnet_id"));
+    bytes.extend(cbor_bytes(subnet_id));
+    bytes.extend(cbor_text("certificate"));
+    bytes.extend(cbor_bytes(inner));
+    bytes
+}
+
+/// A map of the self-describing tag with `fields`, each a text key and a CBOR value.
+fn certificate_map(fields: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = vec![0xd9, 0xd9, 0xf7];
+    bytes.extend(cbor_head(5, fields.len()));
+    for (key, value) in fields {
+        bytes.extend(cbor_text(key));
+        bytes.extend_from_slice(value);
+    }
+    bytes
+}
+
+/// The reason `decode_certificate` gives for `bytes`.
+fn refusal(bytes: &[u8]) -> String {
+    match decode_certificate(bytes) {
+        Err(reason) => reason,
+        Ok(certificate) => panic!("{certificate:?} decoded"),
+    }
+}
+
+#[test]
+fn a_certificate_decodes_every_node_and_its_delegation() {
+    let tree = fork(
+        fork(label("time", leaf(vec![0x96, 0x01])), empty()),
+        label("canister", pruned([7; 32])),
+    );
+    let certificate = Certificate {
+        tree,
+        signature: vec![1, 2, 3],
+        delegation: None,
+    };
+    let bytes = certificate_cbor(&certificate);
+    assert_eq!(decode_certificate(&bytes), Ok(certificate.clone()));
+    assert_eq!(certificate_time(&certificate), Ok(CertTime(150)));
+    // Without the self-describing tag too.
+    assert_eq!(decode_certificate(&bytes[3..]), Ok(certificate.clone()));
+
+    let bytes = delegated_certificate_cbor(&certificate, &[9; 29], &[0xA0]);
+    let delegated = decode_certificate(&bytes).unwrap();
+    assert_eq!(
+        (delegated.tree, delegated.signature),
+        (certificate.tree, certificate.signature)
+    );
+    let delegation = delegated.delegation.unwrap();
+    assert_eq!(
+        (delegation.subnet_id, delegation.certificate),
+        (vec![9; 29], vec![0xA0])
+    );
+}
+
+#[test]
+fn a_certificate_of_another_shape_does_not_decode() {
+    let tree = cbor_node(leaf(vec![1]).as_ref());
+    let signature = cbor_bytes(&[1]);
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (vec![0x80], "it is not a map"),
+        (
+            certificate_map(&[("tree", tree.clone())]),
+            "it has no signature",
+        ),
+        (
+            certificate_map(&[("signature", signature.clone())]),
+            "it has no tree",
+        ),
+        (
+            certificate_map(&[("tree", tree.clone()), ("tree", tree.clone())]),
+            "it has a field twice or a field it does not know",
+        ),
+        (
+            certificate_map(&[("tree", tree.clone()), ("time", signature.clone())]),
+            "it has a field twice or a field it does not know",
+        ),
+        (
+            certificate_map(&[("tree", tree.clone()), ("signature", cbor_text("x"))]),
+            "its signature is not bytes",
+        ),
+        (
+            certificate_map(&[("tree", vec![0x01]), ("signature", signature.clone())]),
+            "a node of its tree is not an array",
+        ),
+        (
+            certificate_map(&[("tree", vec![0x81, 0x05]), ("signature", signature.clone())]),
+            "a node of its tree is none of the five kinds",
+        ),
+        (
+            certificate_map(&[
+                ("tree", vec![0x82, 0x03, 0x01]),
+                ("signature", signature.clone()),
+            ]),
+            "a node of its tree is none of the five kinds",
+        ),
+        (
+            certificate_map(&[
+                ("tree", vec![0x82, 0x00, 0x00]),
+                ("signature", signature.clone()),
+            ]),
+            "a node of its tree is none of the five kinds",
+        ),
+        (
+            certificate_map(&[
+                ("tree", vec![0x81, 0x18, 0xFF]),
+                ("signature", signature.clone()),
+            ]),
+            "a node of its tree is none of the five kinds",
+        ),
+        (
+            certificate_map(&[
+                ("tree", [vec![0x82, 0x04], cbor_bytes(&[0; 31])].concat()),
+                ("signature", signature.clone()),
+            ]),
+            "a pruned node of its tree is not 32 bytes",
+        ),
+        (
+            certificate_map(&[
+                ("tree", vec![0x84, 0x01, 0x81, 0x00, 0x81, 0x00, 0x00]),
+                ("signature", signature.clone()),
+            ]),
+            "a node of its tree has more items than its kind",
+        ),
+    ];
+    for (bytes, reason) in cases {
+        assert_eq!(refusal(&bytes), format!("it does not decode: {reason}"));
+    }
+    let delegation = certificate_map(&[
+        ("tree", tree),
+        ("signature", signature),
+        ("delegation", cbor_text("x")),
+    ]);
+    assert!(
+        refusal(&delegation).starts_with("it does not decode: its delegation: "),
+        "{}",
+        refusal(&delegation)
+    );
+    // Bytes after the certificate.
+    let mut trailing = certificate_cbor(&certificate(leaf(vec![1])));
+    trailing.extend([0x00, 0x00]);
+    assert_eq!(
+        refusal(&trailing),
+        "it does not decode: 2 bytes follow the certificate"
+    );
+}
+
+#[test]
+fn fix_certificate_that_sizes_or_nests_without_bound_fails_the_check() {
+    // A map header that states 2^64 - 1 or 2^44 entries in 9 bytes, 100,000 nested arrays
+    // or tags: each ends with an error, at once, before anything verifies the certificate.
+    let mut nested_arrays = vec![0x81_u8; 100_000];
+    nested_arrays.push(0x00);
+    let nested_tags = vec![0xc0_u8; 100_000];
+    let cases: [&[u8]; 4] = [
+        &[0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0xbb, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00],
+        &nested_arrays,
+        &nested_tags,
+    ];
+    for bytes in cases {
+        let started = Instant::now();
+        let reason = refusal(bytes);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(reason.starts_with("it does not decode: "), "{reason}");
+    }
+    // An honest tree well inside the depth decodes; one past it does not.
+    let deep = |depth: usize| {
+        let mut tree = leaf(vec![1]);
+        for _ in 0..depth {
+            tree = label("a", tree);
+        }
+        certificate_cbor(&certificate(tree))
+    };
+    assert!(decode_certificate(&deep(100)).is_ok());
+    assert!(refusal(&deep(MAX_CERTIFICATE_DEPTH)).starts_with("it does not decode: "));
+    // A certificate past 1 MiB is refused before it is decoded.
+    let large = vec![0; MAX_CERTIFICATE_BYTES + 1];
+    assert_eq!(
+        refusal(&large),
+        format!(
+            "it has {} bytes, more than 1048576",
+            MAX_CERTIFICATE_BYTES + 1
+        )
+    );
+    assert_eq!(MAX_CERTIFICATE_BYTES, 1024 * 1024);
+}
+
+#[tokio::test]
+async fn an_unbounded_certificate_fails_the_check_of_the_tip() {
+    let source = AgentSource::connect(&network(&closed_port(), false), dex())
+        .await
+        .unwrap();
+    let Err(SourceError::Untrusted { answer, reason }) =
+        source.certified_data(&[0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+    else {
+        panic!("an unbounded certificate passed");
+    };
+    assert_eq!(
+        answer,
+        format!("the certificate of the tip hash of {}", dex())
+    );
+    assert!(reason.starts_with("it does not decode: "), "{reason}");
+}
+
+#[test]
+fn the_time_of_a_certificate_is_its_leb128_leaf() {
+    let time = |bytes: Vec<u8>| certificate_time(&certificate(label("time", leaf(bytes))));
+    assert_eq!(time(vec![0x00]), Ok(CertTime(0)));
+    assert_eq!(time(vec![0xE5, 0x8E, 0x26]), Ok(CertTime(624_485)));
+    let max = vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+    assert_eq!(time(max), Ok(CertTime(u64::MAX)));
+    let not_a_time = Err("its time is not a number of nanoseconds".to_owned());
+    for bytes in [
+        // Nothing, a number cut short, bytes after the number.
+        Vec::new(),
+        vec![0x80],
+        vec![0x01, 0x00],
+        // Past 64 bits: in the tenth byte, and in an eleventh.
+        vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02],
+        vec![
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,
+        ],
+    ] {
+        assert_eq!(time(bytes.clone()), not_a_time, "{bytes:?}");
+    }
+    assert_eq!(
+        certificate_time(&certificate(label("other", leaf(vec![1])))),
+        Err("it holds no time".to_owned())
+    );
 }
