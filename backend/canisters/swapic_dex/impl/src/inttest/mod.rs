@@ -11,6 +11,7 @@
 
 mod debug_approve_token;
 mod debug_custody;
+mod debug_fill_ticks;
 mod debug_replace_config_bytes;
 mod debug_set_paused;
 mod debug_state_dump;

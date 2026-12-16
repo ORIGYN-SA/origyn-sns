@@ -86,9 +86,10 @@ pub const HIDDEN_QUERIES: [&str; 2] = ["http_request", "__get_candid_interface_t
 /// config does not decode, so this reads no config for it; its guard takes only a
 /// controller.
 #[cfg(feature = "inttest")]
-const DEBUG_METHODS: [(&str, Ingress); 8] = [
+const DEBUG_METHODS: [(&str, Ingress); 9] = [
     ("debug_approve_token", Ingress::SnsGovernance),
     ("debug_custody", Ingress::Query),
+    ("debug_fill_ticks", Ingress::SnsGovernance),
     ("debug_replace_config_bytes", Ingress::Signed),
     ("debug_set_paused", Ingress::SnsGovernance),
     ("debug_set_token_paused", Ingress::SnsGovernance),
