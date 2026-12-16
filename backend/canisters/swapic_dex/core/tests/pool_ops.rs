@@ -484,12 +484,9 @@ fn swap_refusals_write_nothing() {
     );
     // More output than the pool holds.
     let greedy = exact_output(&[(1, MEDIUM)], 2);
+    let held = dex.balance(trader, dex.token(1));
     assert_eq!(
-        refused_swap(
-            &mut dex,
-            &greedy,
-            balance_swap(trader, 2_000_000, u128::MAX)
-        ),
+        refused_swap(&mut dex, &greedy, balance_swap(trader, 2_000_000, held)),
         SwapFailure::NotEnoughLiquidity { pool: PoolId(0) }
     );
     // More input than the pool takes before its price reaches the end of the range.
@@ -660,7 +657,7 @@ fn swap_to_a_wallet_withdraws_the_output() {
     assert_eq!(record.in_transit(), Some(amount + TOKEN_FEE));
     let exact = SwapArgs {
         to: Destination::Wallet(trader),
-        ..balance_swap(trader, 100, u128::MAX)
+        ..balance_swap(trader, 100, dex.balance(trader, dex.token(1)))
     };
     let swapped = dex.swap(&exact_output(&[(1, MEDIUM)], 2), exact).unwrap();
     assert_eq!(swapped.amount_out, 100);
