@@ -20,6 +20,7 @@ use crate::swapic_dex_suite::setup::custody::{
     FAKE_FEE,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::gate::{canister_payer, door_refused, would_fail, WOULD_FAIL};
 use crate::swapic_dex_suite::setup::governance::{assert_failed, FakeSpec};
 use crate::swapic_dex_suite::setup::trading::{
     exact_input, exact_output, from_dex, from_wallet, nat, raw, swap_args, to_dex, to_wallet,
@@ -364,9 +365,11 @@ fn fix_review_a_user_has_at_most_32_stuck_transfers_of_a_token() {
     });
 }
 
-/// Item 6: a wallet swap deposits before any math. Without an approval it fails at the ledger;
-/// with one, a swap whose minimum out cannot be met deposits, runs once and sends the deposit
-/// back: the payer pays the deposit and refund fees, and the pool does not move.
+/// Item 6: a wallet swap deposits before any math. Sent by ingress, a swap whose minimum out
+/// cannot be met is refused by the door before any deposit, for free. Called by a canister,
+/// which never meets the door: without an approval it fails at the ledger; with one, it
+/// deposits, runs once and sends the deposit back: the payer pays the deposit and refund
+/// fees, and the pool does not move.
 #[test]
 fn fix_review_a_wallet_swap_deposits_before_any_math() {
     with_custody(|c| {
@@ -374,20 +377,25 @@ fn fix_review_a_wallet_swap_deposits_before_any_math() {
         let token = c.fake;
         let pool = c.liquid_pool(token, c.icrc, FEE_MEDIUM);
         let before = c.pool_view(&pool);
+        let payer = canister_payer(&c.dex);
+        let bob = payer.account;
         let route = exact_input(token, &[(c.icrc, FEE_MEDIUM)], 1_000, 1_000_000);
-        let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
-        c.mint(token, bob(), 10_000);
+        let args = swap_args(route, from_wallet(bob), to_dex(bob));
+        c.mint(token, bob, 10_000);
+        let door = c.moves_nothing(|| door_refused(&c.dex, bob.owner, &args));
+        let too_little = format!("{WOULD_FAIL}TooLittleReceived {{");
+        assert!(door.reason.starts_with(&too_little), "{}", door.reason);
         let unapproved = TransferFromError::InsufficientAllowance {
             allowance: Nat::from(0u8),
         };
         assert_eq!(
-            c.swap(bob().owner, &args),
+            payer.swap(&c.dex, &args),
             Err(SwapError::DepositFailed(unapproved))
         );
 
-        c.approve_dex(token, bob(), 1_000 + FAKE_FEE);
-        let wallet = c.wallet(token, bob());
-        let reply = c.swap(bob().owner, &args);
+        c.approve_dex(token, bob, 1_000 + FAKE_FEE);
+        let wallet = c.wallet(token, bob);
+        let reply = payer.swap(&c.dex, &args);
         assert!(
             matches!(
                 reply,
@@ -398,36 +406,41 @@ fn fix_review_a_wallet_swap_deposits_before_any_math() {
             ),
             "{reply:?}"
         );
-        assert_eq!(c.wallet(token, bob()), wallet - 2 * FAKE_FEE);
-        assert_eq!(c.balance(bob(), token), 0);
+        assert_eq!(c.wallet(token, bob), wallet - 2 * FAKE_FEE);
+        assert_eq!(c.balance(bob, token), 0);
         assert_eq!(c.pool_view(&pool), before);
         c.assert_bystander_unharmed();
     });
 }
 
 /// Item 7: an exact output from a DEX balance needs its maximum input in the balance before
-/// any math: InsufficientDexBalance, nothing moved. With the maximum there it runs, and only
-/// what it used leaves the balance.
+/// any math: InsufficientDexBalance, nothing moved. Sent by ingress the door refuses it for
+/// free; called by a canister, which never meets the door, the method refuses it. With the
+/// maximum there it runs, and only what it used leaves the balance.
 #[test]
 fn fix_review_an_exact_output_needs_its_maximum_in_the_dex_balance() {
     with_custody(|c| {
         c.liquid_pool(c.fake, c.icrc, FEE_MEDIUM);
-        c.deposit_ok(c.fake, bob(), 1_000);
+        let payer = canister_payer(&c.dex);
+        let bob = payer.account;
+        c.deposit_ok(c.fake, bob, 1_000);
         let swap = |maximum: u128| {
             let route = exact_output(c.icrc, &[(c.fake, FEE_MEDIUM)], 10, maximum);
-            swap_args(route, from_dex(bob()), to_dex(bob()))
+            swap_args(route, from_dex(bob), to_dex(bob))
         };
         let short = SwapFailure::InsufficientDexBalance {
             token: c.fake.ledger,
             balance: nat(1_000),
             required: nat(1_001),
         };
+        let door = c.moves_nothing(|| door_refused(&c.dex, bob.owner, &swap(1_001)));
+        assert_eq!(door.reason, would_fail(&short));
         assert_eq!(
-            c.moves_nothing(|| c.swap(bob().owner, &swap(1_001))),
+            c.moves_nothing(|| payer.swap(&c.dex, &swap(1_001))),
             Err(SwapError::Rejected(short))
         );
-        let ok = c.swap(bob().owner, &swap(1_000)).expect("the swap failed");
+        let ok = payer.swap(&c.dex, &swap(1_000)).expect("the swap failed");
         assert_eq!(raw(&ok.amount_out), 10);
-        assert_eq!(c.balance(bob(), c.fake), 1_000 - raw(&ok.amount_in));
+        assert_eq!(c.balance(bob, c.fake), 1_000 - raw(&ok.amount_in));
     });
 }

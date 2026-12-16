@@ -30,7 +30,9 @@ use crate::swapic_dex_suite::setup::custody::{
     alice, bob, carol, sub, user, wire, with_custody, CustodyEnv, Token, FAKE_FEE, TIMEOUT_SECONDS,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::{FakeLedger, Method, ReceivedArg};
-use crate::swapic_dex_suite::setup::gate::{caller_canister, door_refusal, would_fail};
+use crate::swapic_dex_suite::setup::gate::{
+    caller_canister, canister_account, door_refusal, would_fail,
+};
 use crate::swapic_dex_suite::setup::trading::{
     add_from, amounts, collect_args, delivered, exact_input, exact_output, from_dex, from_wallet,
     fund, holdings, lands, nat, open_args, path, price_one, provider, quote_of, raw, remove_args,
@@ -685,16 +687,30 @@ fn finding_17_tick_ladder_fails_before_pull() {
         let limit = c.dex.config().limits.max_swap_steps;
         let budget = SwapFailure::TooManySteps { limit };
         let route = exact_input(pool.token1, &[(pool.token0, FEE_LOWEST)], 100_000_000, 0);
-        // From a DEX balance it is refused in the dry run: nothing moves.
-        let args = swap_args(route.clone(), from_dex(payer), to_wallet(payer));
-        let reply = c.moves_nothing(|| c.swap(payer.owner, &args));
-        assert_eq!(reply, Err(SwapError::Rejected(budget.clone())));
+        // Sent by a user, refused by the door from a DEX balance and from a wallet: the door
+        // runs the swap to its step limit within its own budget, before any deposit. Nothing
+        // moves, and the DEX pays nothing.
+        for from in [from_dex(payer), from_wallet(payer)] {
+            let args = swap_args(route.clone(), from, to_wallet(payer));
+            door_refuses(c, payer, &args, &budget);
+        }
         assert_eq!(c.quote(&quote_of(&route)), Err(budget.clone()));
         assert_eq!(c.wallet(pool.token1, payer), wallet);
-        // From a wallet the dry run comes after the deposit, which goes back: the wallet pays
-        // the two fees.
+        assert_eq!(c.balance(payer, pool.token1), balance);
+        // A canister never meets the door. From its DEX balance the swap is refused in its
+        // build: nothing moves.
+        let caller = caller_canister(&c.dex);
+        let payer = canister_account(&caller);
+        c.deposit_ok(pool.token1, payer, 100_000_000);
+        c.ready_to_deposit(pool.token1, payer, 100_000_000);
+        let (wallet, balance) = (c.wallet(pool.token1, payer), c.balance(payer, pool.token1));
+        let args = swap_args(route.clone(), from_dex(payer), to_wallet(payer));
+        let reply = from_canister(c, &caller, &args);
+        assert_eq!(reply, Err(SwapError::Rejected(budget.clone())));
+        assert_eq!(c.wallet(pool.token1, payer), wallet);
+        // From its wallet the deposit comes first and goes back: the wallet pays the two fees.
         let args = swap_args(route, from_wallet(payer), to_wallet(payer));
-        let reply = c.swap(payer.owner, &args);
+        let (reply, _): (swap::Response, u128) = c.dex.canister_call(&caller, "swap", &args);
         let Err(SwapError::Refunded { error, refund }) = reply else {
             panic!("not refunded: {reply:?}");
         };

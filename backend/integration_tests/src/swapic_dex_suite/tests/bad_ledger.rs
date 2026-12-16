@@ -21,6 +21,7 @@ use crate::swapic_dex_suite::setup::custody::{
 use crate::swapic_dex_suite::setup::fake_ledger::{
     Method, Misbehaviour, OutgoingCall, Query, ReceivedArg,
 };
+use crate::swapic_dex_suite::setup::gate::{canister_payer, door_refused, would_fail};
 use crate::swapic_dex_suite::setup::governance::{
     approve_token, assert_failed, assert_refused, failure, FakeSpec, SETTINGS,
 };
@@ -1632,10 +1633,13 @@ fn refused_for_balance(reply: &[u8], token: Token, balance: u128) {
 /// with `lie`, and shows his allowance, which the DEX reads first on a ledger of another
 /// kind. The swap runs on the deposit that never happened and bob takes real tokens,
 /// but only out of the pools of the lying token; no pool pays more than it holds, and every
-/// other pool stays as it was.
+/// other pool stays as it was. Bob is a canister, so his swaps reach the method without the
+/// door, as an attacker's would; the same swaps sent by ingress meet the door.
 fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
     with_custody(|c| {
         c.bystander_deposits();
+        let payer = canister_payer(&c.dex);
+        let bob = payer.account;
         let honest = c.liquid_pool(c.icrc, c.add_fake(FAKE_FEE), FEE_MEDIUM);
         let mut untouched = vec![(honest, c.pool_view(&honest))];
         for token in [c.fake, c.fake_other] {
@@ -1645,38 +1649,40 @@ fn fake_deposits_drain_only_their_pools(lie: fn(Nat) -> Misbehaviour) {
             let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], take, 0);
             let cost = raw(&c.quote(&quote_of(&route)).expect("no quote").amount_in);
             let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], take, cost);
-            let args = swap_args(route, from_wallet(bob()), to_dex(bob()));
+            let args = swap_args(route, from_wallet(bob), to_dex(bob));
             c.fake_ledger(token)
-                .set_allowance(bob(), c.dex_account(), cost + token.fee);
+                .set_allowance(bob, c.dex_account(), cost + token.fee);
             c.fake_ledger(token)
                 .misbehave_next(Method::TransferFrom, lie(Nat::from(77u8)), 1);
-            let ok = c.swap(bob().owner, &args).expect("the swap failed");
+            let ok = c.swap(bob.owner, &args).expect("the swap failed");
             assert_eq!((raw(&ok.amount_in), raw(&ok.amount_out)), (cost, take));
-            assert_eq!(c.balance(bob(), c.icrc), take);
+            assert_eq!(c.balance(bob, c.icrc), take);
             assert_eq!(reserve(&c.pool_view(&pool), c.icrc), held - take);
             // The token's books count tokens its ledger never moved.
             let numbers = c.solvency(token);
             assert_eq!(numbers.held + cost, numbers.books);
             c.skip_solvency(token);
             // What bob took is real: he withdraws it.
-            let wallet = c.wallet(c.icrc, bob());
-            CustodyEnv::completed_block(&c.withdraw(bob(), c.icrc, take - REAL_FEE, None));
-            assert_eq!(c.wallet(c.icrc, bob()), wallet + take - REAL_FEE);
+            let wallet = c.wallet(c.icrc, bob);
+            CustodyEnv::completed_block(&c.withdraw(bob, c.icrc, take - REAL_FEE, None));
+            assert_eq!(c.wallet(c.icrc, bob), wallet + take - REAL_FEE);
             // However much the ledger lets him pay, the pool pays no more than it holds: the
             // ledger lies again and credits him 2^100 tokens, which he offers from his DEX
             // balance.
             let left = held - take;
             let plenty = 1u128 << 100;
             c.fake_ledger(token)
-                .set_allowance(bob(), c.dex_account(), plenty + token.fee);
+                .set_allowance(bob, c.dex_account(), plenty + token.fee);
             c.fake_ledger(token)
                 .misbehave_next(Method::TransferFrom, lie(Nat::from(78u8)), 1);
-            let credited = c.deposit(bob(), token, plenty);
+            let credited = c.deposit(bob, token, plenty);
             assert!(credited.is_ok(), "{credited:?}");
             let route = exact_output(c.icrc, &[(token, FEE_MEDIUM)], left + 1, plenty);
-            let args = swap_args(route, from_dex(bob()), to_dex(bob()));
-            let reply = c.moves_nothing(|| c.swap(bob().owner, &args));
+            let args = swap_args(route, from_dex(bob), to_dex(bob));
             let short = SwapFailure::NotEnoughLiquidity { pool: pool.key };
+            let door = c.moves_nothing(|| door_refused(&c.dex, bob.owner, &args));
+            assert_eq!(door.reason, would_fail(&short));
+            let reply = c.moves_nothing(|| payer.swap(&c.dex, &args));
             assert_eq!(reply, Err(SwapError::Rejected(short)));
             // The pools without this token, and the pools of the other lying token, did not
             // move.

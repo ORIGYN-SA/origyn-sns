@@ -4,8 +4,10 @@
 
 use std::fmt::Debug;
 
-use candid::{encode_one, CandidType};
+use candid::{encode_one, CandidType, Principal};
+use icrc_ledger_types::icrc1::account::Account;
 use pocket_ic::RejectResponse;
+use swapic_dex_api_canister::swap::{self, SwapArgs};
 use swapic_dex_api_canister::SwapFailure;
 
 use crate::swapic_dex_suite::setup::custody::user;
@@ -20,9 +22,12 @@ pub const OVER_BUDGET: &str =
     "swap: this swap needs more steps than one ingress swap can check; split it into smaller \
      swaps";
 
+/// The start of the door's reason for a swap that would fail.
+pub const WOULD_FAIL: &str = "swap: the swap would fail, so the DEX refused it before it ran: ";
+
 /// The door's reason for a swap that would fail with `failure`.
 pub fn would_fail(failure: &SwapFailure) -> String {
-    format!("swap: the swap would fail, so the DEX refused it before it ran: {failure:?}")
+    format!("{WOULD_FAIL}{failure:?}")
 }
 
 /// canister_inspect_message's reason for a query sent by ingress.
@@ -71,6 +76,45 @@ pub fn caller_canister(env: &DexEnv) -> FakeLedger {
         pic: env.pic.clone(),
         id,
     }
+}
+
+/// The default account of `caller`: its wallet on each ledger, and its DEX balances.
+pub fn canister_account(caller: &FakeLedger) -> Account {
+    Account {
+        owner: caller.id,
+        subaccount: None,
+    }
+}
+
+/// A payer that is a canister. Its own calls run the DEX's methods, as a canister's calls never
+/// meet the door; ingress in its name, which PocketIC sends for any principal, meets the door
+/// with the same arguments and the same balances.
+pub struct CanisterPayer {
+    pub caller: FakeLedger,
+    pub account: Account,
+}
+
+/// A new canister that pays from its default account.
+pub fn canister_payer(env: &DexEnv) -> CanisterPayer {
+    let caller = caller_canister(env);
+    let account = canister_account(&caller);
+    CanisterPayer { caller, account }
+}
+
+impl CanisterPayer {
+    /// The swap method's reply to `args`, called by the canister.
+    pub fn swap(&self, env: &DexEnv, args: &SwapArgs) -> swap::Response {
+        env.canister_call(&self.caller, "swap", args).0
+    }
+}
+
+/// Sends `args` from `sender` by ingress, which the door refuses before the method runs: the
+/// refusal costs the DEX nothing. Returns the refusal.
+#[track_caller]
+pub fn door_refused(env: &DexEnv, sender: Principal, args: &SwapArgs) -> DoorRefusal {
+    let (answer, cycles) = env.ingress_cost(sender, "swap", encode_one(args).unwrap());
+    assert_eq!(cycles, 0, "the door's refusal cost the DEX {cycles} cycles");
+    door_refusal(answer)
 }
 
 /// The reject message of a call from a canister that the DEX rejected, from the error the

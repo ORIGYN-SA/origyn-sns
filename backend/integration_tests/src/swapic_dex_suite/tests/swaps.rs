@@ -1,8 +1,10 @@
 //! Swaps through the DEX's pools: one to four hops, exact input and exact output, from a DEX
-//! balance or a wallet to a DEX balance or a wallet; from a DEX balance every refusal comes
-//! before anything moves, and from a wallet the deadline and the pauses are refused before the
-//! deposit and the rest after it; a deposit that cannot be used goes back, and dust at or below
-//! the fee stays in the DEX balance; the protocol fees swaps accrue go out by a CollectProtocolFees proposal.
+//! balance or a wallet to a DEX balance or a wallet. A failing swap sent by ingress is refused
+//! by the door before any deposit, for free. Called by a canister, which never meets the door,
+//! from a DEX balance every refusal comes before anything moves, and from a wallet the deadline
+//! and the pauses are refused before the deposit and the rest after it; a deposit that cannot
+//! be used goes back, and dust at or below the fee stays in the DEX balance; the protocol fees
+//! swaps accrue go out by a CollectProtocolFees proposal.
 //! findings.rs holds the rest of the list: leftovers of an exact output (hardening
 //! 65), the minimum on what lands (66), pending and failed withdrawals of the output (73), a
 //! price that moves during the deposit (finding n1) and the tick ladder (finding 17).
@@ -22,6 +24,9 @@ use crate::swapic_dex_suite::setup::custody::{
     Token, FAKE_FEE, REAL_FEE,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::gate::{
+    canister_payer, door_refused, would_fail, CanisterPayer, WOULD_FAIL,
+};
 use crate::swapic_dex_suite::setup::governance::assert_executed;
 use crate::swapic_dex_suite::setup::trading::{
     core_account, exact_input, exact_output, from_dex, from_wallet, nat, path, provider, quote_of,
@@ -279,43 +284,55 @@ fn routes_of_one_to_four_hops_swap_as_quoted_in_both_modes() {
     });
 }
 
+/// Whether the door's `reason` names `failure`. A deadline refusal names the time of its
+/// check, which the door's and the method's need not share.
+fn names(reason: &str, failure: &SwapFailure) -> bool {
+    match failure {
+        SwapFailure::DeadlinePassed { deadline, .. } => reason.starts_with(&format!(
+            "{WOULD_FAIL}DeadlinePassed {{ deadline: {deadline}, now: "
+        )),
+        other => reason == would_fail(other),
+    }
+}
+
 /// The swap is refused, and nothing moved: no call to a fake ledger, no event, no state
-/// change.
-fn refused(c: &CustodyEnv, payer: Account, args: &SwapArgs) -> SwapFailure {
-    let ledgers = [c.fake_ledger(c.fake), c.fake_ledger(c.fake_other)];
-    let calls: Vec<usize> = ledgers
-        .iter()
-        .map(|ledger| ledger.received().len())
-        .collect();
-    let reply = c.changes_nothing(|| c.swap(payer.owner, args));
-    let after: Vec<usize> = ledgers
-        .iter()
-        .map(|ledger| ledger.received().len())
-        .collect();
-    assert_eq!(after, calls, "a ledger was called");
-    match reply {
-        Err(SwapError::Rejected(failure)) => failure,
+/// change. Sent by ingress the door refuses it for free; called by the canister the method
+/// refuses it, for the same reason.
+fn refused(c: &CustodyEnv, payer: &CanisterPayer, args: &SwapArgs) -> SwapFailure {
+    let door = c.moves_nothing(|| door_refused(&c.dex, payer.account.owner, args));
+    match c.moves_nothing(|| payer.swap(&c.dex, args)) {
+        Err(SwapError::Rejected(failure)) => {
+            assert!(names(&door.reason, &failure), "{}", door.reason);
+            failure
+        }
         other => panic!("not refused: {other:?}"),
     }
 }
 
-/// Runs a swap of `amount` of `token` from `payer`'s wallet that the DEX refuses after the
-/// deposit: the deposit lands and comes back to the wallet less the fee, so the wallet pays the
-/// two fees, or stays in the payer's DEX balance when it is at or below the fee. No pool swaps.
+/// Runs a swap of `amount` of `token` from the payer's wallet that the DEX refuses after the
+/// deposit. Sent by ingress the door refuses it before the deposit, for free. Called by the
+/// canister the deposit lands and comes back to the wallet less the fee, so the wallet pays
+/// the two fees, or stays in the payer's DEX balance when it is at or below the fee. No pool
+/// swaps.
 fn refunded(
     c: &CustodyEnv,
-    payer: Account,
+    payer: &CanisterPayer,
     token: Token,
     amount: u128,
     args: &SwapArgs,
 ) -> SwapFailure {
+    let canister = payer;
+    let payer = canister.account;
     c.ready_to_deposit(token, payer, amount);
     let (wallet, balance) = (c.wallet(token, payer), c.balance(payer, token));
+    let door = c.moves_nothing(|| door_refused(&c.dex, payer.owner, args));
+    assert_eq!(c.wallet(token, payer), wallet);
     let start = c.event_count();
-    let reply = c.swap(payer.owner, args);
+    let reply = canister.swap(&c.dex, args);
     let Err(SwapError::Refunded { error, refund }) = reply else {
         panic!("not refunded: {reply:?}");
     };
+    assert_eq!(door.reason, would_fail(&error));
     if amount > token.fee {
         assert!(
             matches!(
@@ -347,8 +364,10 @@ fn refunded(
     error
 }
 
-/// From a DEX balance every refusal comes before anything moves. From a wallet the deadline
-/// and the pauses do too; what the swap math refuses comes after the deposit, which goes back.
+/// Sent by ingress, the door refuses each failing swap before anything moves, for free. Called
+/// by a canister, which never meets the door: from a DEX balance every refusal comes before
+/// anything moves; from a wallet the deadline and the pauses do too, and what the swap math
+/// refuses comes after the deposit, which goes back.
 #[test]
 fn every_refusal_comes_before_any_deposit() {
     with_custody(|c| {
@@ -356,14 +375,15 @@ fn every_refusal_comes_before_any_deposit() {
         let (fake, other) = (c.fake, c.fake_other);
         let hop = [(other, FEE_MEDIUM)];
         let back = [(fake, FEE_MEDIUM)];
-        let wallet = from_wallet(alice());
-        c.deposit_ok(fake, alice(), 1_000);
+        let (alice, bob) = (canister_payer(&c.dex), canister_payer(&c.dex));
+        let wallet = from_wallet(alice.account);
+        c.deposit_ok(fake, alice.account, 1_000);
         // Bob pays the swaps the math refuses: from his DEX balance, which covers each of them,
         // they are refused before anything moves; from his wallet the deposit lands and comes
         // back.
-        let dex = from_dex(bob());
-        let bob_wallet = from_wallet(bob());
-        c.deposit_ok(fake, bob(), 2_000_000);
+        let dex = from_dex(bob.account);
+        let bob_wallet = from_wallet(bob.account);
+        c.deposit_ok(fake, bob.account, 2_000_000);
         let quoted = |route| raw(&c.quote(&quote_of(&route)).unwrap().amount_out);
         let route_of = |amount| exact_input(fake, &hop, amount, 0);
         let out = quoted(exact_input(fake, &hop, 1_000_000, 0));
@@ -375,47 +395,55 @@ fn every_refusal_comes_before_any_deposit() {
             amount_out: nat(out),
             amount_out_minimum: nat(out + 1),
         };
-        let args = swap_args(route.clone(), dex.clone(), to_dex(bob()));
-        assert_eq!(refused(c, bob(), &args), failure);
-        let args = swap_args(route, bob_wallet.clone(), to_dex(bob()));
-        assert_eq!(refunded(c, bob(), fake, 1_000_000, &args), failure);
+        let args = swap_args(route.clone(), dex.clone(), to_dex(bob.account));
+        assert_eq!(refused(c, &bob, &args), failure);
+        let args = swap_args(route, bob_wallet.clone(), to_dex(bob.account));
+        assert_eq!(refunded(c, &bob, fake, 1_000_000, &args), failure);
         let route = exact_output(other, &back, 500_000, needed - 1);
         let failure = SwapFailure::TooMuchRequested {
             amount_in: nat(needed),
             amount_in_maximum: nat(needed - 1),
         };
-        let args = swap_args(route.clone(), dex.clone(), to_dex(bob()));
-        assert_eq!(refused(c, bob(), &args), failure);
-        let args = swap_args(route, bob_wallet.clone(), to_dex(bob()));
-        assert_eq!(refunded(c, bob(), fake, needed - 1, &args), failure);
+        let args = swap_args(route.clone(), dex.clone(), to_dex(bob.account));
+        assert_eq!(refused(c, &bob, &args), failure);
+        let args = swap_args(route, bob_wallet.clone(), to_dex(bob.account));
+        assert_eq!(refunded(c, &bob, fake, needed - 1, &args), failure);
         let route = exact_input(fake, &hop, 1_000_000, 0);
         let args = SwapArgs {
             deadline: Some(1),
-            ..swap_args(route.clone(), wallet.clone(), to_dex(alice()))
+            ..swap_args(route.clone(), wallet.clone(), to_dex(alice.account))
         };
-        let failure = refused(c, alice(), &args);
+        let failure = refused(c, &alice, &args);
         assert!(
             matches!(failure, SwapFailure::DeadlinePassed { deadline: 1, .. }),
             "{failure:?}"
         );
         let failure = SwapFailure::ZeroOutput { pool: pool.key };
-        let args = swap_args(exact_input(fake, &hop, 1, 0), dex.clone(), to_dex(bob()));
-        assert_eq!(refused(c, bob(), &args), failure);
+        let args = swap_args(
+            exact_input(fake, &hop, 1, 0),
+            dex.clone(),
+            to_dex(bob.account),
+        );
+        assert_eq!(refused(c, &bob, &args), failure);
         let args = swap_args(
             exact_input(fake, &hop, 1, 0),
             bob_wallet.clone(),
-            to_dex(bob()),
+            to_dex(bob.account),
         );
-        assert_eq!(refunded(c, bob(), fake, 1, &args), failure);
+        assert_eq!(refunded(c, &bob, fake, 1, &args), failure);
         let route = exact_output(other, &back, DEPTH + 1, 2_000_000);
         let failure = SwapFailure::NotEnoughLiquidity { pool: pool.key };
-        let args = swap_args(route.clone(), dex.clone(), to_dex(bob()));
-        assert_eq!(refused(c, bob(), &args), failure);
-        let args = swap_args(route, bob_wallet.clone(), to_dex(bob()));
-        assert_eq!(refunded(c, bob(), fake, 2_000_000, &args), failure);
-        let args = swap_args(route_of(1_001), from_dex(alice()), to_dex(alice()));
+        let args = swap_args(route.clone(), dex.clone(), to_dex(bob.account));
+        assert_eq!(refused(c, &bob, &args), failure);
+        let args = swap_args(route, bob_wallet.clone(), to_dex(bob.account));
+        assert_eq!(refunded(c, &bob, fake, 2_000_000, &args), failure);
+        let args = swap_args(
+            route_of(1_001),
+            from_dex(alice.account),
+            to_dex(alice.account),
+        );
         assert_eq!(
-            refused(c, alice(), &args),
+            refused(c, &alice, &args),
             SwapFailure::InsufficientDexBalance {
                 token: fake.ledger,
                 balance: nat(1_000),
@@ -430,16 +458,16 @@ fn every_refusal_comes_before_any_deposit() {
             amount_out: nat(small_out),
             fee: nat(FAKE_FEE),
         };
-        let args = swap_args(small.clone(), dex.clone(), to_wallet(bob()));
-        assert_eq!(refused(c, bob(), &args), failure);
-        let args = swap_args(small, bob_wallet, to_wallet(bob()));
-        assert_eq!(refunded(c, bob(), fake, 10, &args), failure);
+        let args = swap_args(small.clone(), dex.clone(), to_wallet(bob.account));
+        assert_eq!(refused(c, &bob, &args), failure);
+        let args = swap_args(small, bob_wallet, to_wallet(bob.account));
+        assert_eq!(refunded(c, &bob, fake, 10, &args), failure);
         // A paused token stops the swaps and quotes through its pools only.
         let unpaused = c.liquid_pool(c.fake, c.icrc, FEE_MEDIUM);
         c.pause_token(other, true);
-        let args = swap_args(route_of(1_000), wallet.clone(), to_dex(alice()));
+        let args = swap_args(route_of(1_000), wallet.clone(), to_dex(alice.account));
         assert_eq!(
-            refused(c, alice(), &args),
+            refused(c, &alice, &args),
             SwapFailure::TokenPaused {
                 token: other.ledger
             }
@@ -453,14 +481,16 @@ fn every_refusal_comes_before_any_deposit() {
         let route = exact_input(fake, &[(c.icrc, FEE_MEDIUM)], 1_000, 0);
         assert!(c.quote(&quote_of(&route)).is_ok());
         let ok = c.swap(
-            alice().owner,
-            &swap_args(route, from_dex(alice()), to_dex(alice())),
+            alice.account.owner,
+            &swap_args(route, from_dex(alice.account), to_dex(alice.account)),
         );
         assert!(ok.is_ok(), "{ok:?} through {unpaused:?}");
         c.pause_token(other, false);
     });
 }
 
+/// The step budget refuses a swap and its quote: by ingress the door refuses the swap before
+/// any deposit, for free.
 #[test]
 fn the_step_budget_refuses_a_swap_and_its_quote_before_any_deposit() {
     // At price 1 a hop from token0 to token1 takes two swap loop passes.
@@ -482,12 +512,14 @@ fn the_step_budget_refuses_a_swap_and_its_quote_before_any_deposit() {
         let budget = SwapFailure::TooManySteps { limit: 3 };
         assert_eq!(c.quote(&quote_of(&two)), Err(budget.clone()));
         assert_eq!(c.quote_many(&[quote_of(&two)]), vec![Err(budget.clone())]);
-        c.deposit_ok(first, alice(), 1_000);
-        let args = swap_args(two.clone(), from_dex(alice()), to_dex(alice()));
-        assert_eq!(refused(c, alice(), &args), budget);
-        // From a wallet the budget is checked after the deposit, which goes back.
-        let args = swap_args(two, from_wallet(alice()), to_dex(alice()));
-        assert_eq!(refunded(c, alice(), first, 1_000, &args), budget);
+        let alice = canister_payer(&c.dex);
+        c.deposit_ok(first, alice.account, 1_000);
+        let args = swap_args(two.clone(), from_dex(alice.account), to_dex(alice.account));
+        assert_eq!(refused(c, &alice, &args), budget);
+        // Called by a canister from a wallet, the budget is checked after the deposit, which
+        // goes back; sent by ingress, the door refuses it before the deposit.
+        let args = swap_args(two, from_wallet(alice.account), to_dex(alice.account));
+        assert_eq!(refunded(c, &alice, first, 1_000, &args), budget);
     });
 }
 

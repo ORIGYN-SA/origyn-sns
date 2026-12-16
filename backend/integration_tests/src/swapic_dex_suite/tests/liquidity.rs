@@ -24,6 +24,7 @@ use crate::swapic_dex_suite::setup::custody::{
     alice, bob, sub, user, wire, with_custody, CustodyEnv, Token,
 };
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
+use crate::swapic_dex_suite::setup::gate::{canister_payer, door_refused, would_fail};
 use crate::swapic_dex_suite::setup::governance::{assert_executed, set_token_paused};
 use crate::swapic_dex_suite::setup::guardian;
 use crate::swapic_dex_suite::setup::safety::inspect_refusal;
@@ -811,8 +812,9 @@ fn a_paused_token_stops_every_liquidity_call_in_its_pools_only() {
 
 /// A token paused by an SNS proposal, and then by a guardian key, stops every trading call that
 /// involves it with TokenPaused, before any deposit: create_pool, swap, quote, quote_many,
-/// open_position, add_liquidity, remove_liquidity and collect_fees. Each time the SNS unpauses
-/// it and every one of them works again.
+/// open_position, add_liquidity, remove_liquidity and collect_fees. A swap sent by ingress is
+/// refused by the door, for free; called by a canister, which never meets the door, the method
+/// refuses it. Each time the SNS unpauses it and every one of them works again.
 #[test]
 fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sns_unpauses_it() {
     with_custody(|c| {
@@ -834,6 +836,7 @@ fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sn
         let add = |from: Source| add_args(held, amounts(1_000, 1_000), from);
         let remove = remove_args(held, Some(quarter), to_dex(owner));
         let collect = collect_args(held, to_dex(owner));
+        let canister = canister_payer(&c.dex);
 
         for (by, fee) in [
             (TokenPauseBy::Sns, FEE_LOW),
@@ -871,8 +874,11 @@ fn a_token_paused_by_the_sns_or_a_guardian_stops_every_trading_call_until_the_sn
                 token: token.ledger,
             };
             for from in [from_dex(owner), from_wallet(owner)] {
+                let args = swap(from.clone());
+                let door = c.moves_nothing(|| door_refused(&c.dex, owner.owner, &args));
+                assert_eq!(door.reason, would_fail(&paused));
                 assert_eq!(
-                    c.moves_nothing(|| c.swap(owner.owner, &swap(from.clone()))),
+                    c.moves_nothing(|| canister.swap(&c.dex, &args)),
                     Err(SwapError::Rejected(paused.clone()))
                 );
                 assert_eq!(
