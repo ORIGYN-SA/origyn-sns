@@ -321,7 +321,7 @@ fn collect<S: Store>(
 
 /// The code and the controllers an ApproveToken proposal pins, so that voters approve the
 /// ledger they reviewed: the management canister must report exactly this module hash and
-/// these controllers, in any order, when the proposal is made and again when it executes.
+/// these controllers, in any order, when the proposal executes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pins {
     module_hash: [u8; 32],

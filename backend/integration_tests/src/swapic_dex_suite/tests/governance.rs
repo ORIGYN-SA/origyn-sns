@@ -21,7 +21,7 @@ use crate::swapic_dex_suite::setup::custody::{
 use crate::swapic_dex_suite::setup::fake_ledger::Method;
 use crate::swapic_dex_suite::setup::governance::{
     add_fee_tier, approve_token, assert_executed, assert_failed, assert_refused, failure,
-    set_switches, set_token_paused, voter_text, FakeSpec, SAFETY, SETTINGS,
+    set_switches, set_token_paused, voter_text, FakeSpec, SAFETY,
 };
 use crate::swapic_dex_suite::setup::ledgers::install_icp_without_icrc2;
 use crate::swapic_dex_suite::setup::safety::inspect_refusal;
@@ -162,7 +162,7 @@ fn validators_and_executors_refuse_every_caller_but_sns_governance() {
 }
 
 /// A validator only reads: SNS governance calling it with actions it passes changes no setting,
-/// approves nothing and writes no event.
+/// approves nothing and writes no event. The settings validator reads no ledger at all.
 #[test]
 fn validators_change_nothing() {
     with_governed_dex(|env| {
@@ -189,7 +189,7 @@ fn validators_change_nothing() {
 
         assert_eq!(env.config(), config);
         assert!(env.tokens().is_empty());
-        assert_eq!(fake.approval_checks().len(), 1);
+        assert!(fake.approval_checks().is_empty());
     });
 }
 
@@ -210,9 +210,10 @@ fn hardening_29_only_sns_governance_makes_the_dex_read_a_ledger_it_has_not_appro
         assert!(fake.received_all().is_empty());
         assert_eq!(env.config().token_count, 0);
 
-        // SNS governance makes the DEX read it twice: in the validator and in the executor.
+        // SNS governance makes the DEX read it once, in the executor: the validator reads no
+        // ledger.
         assert_executed(&env.propose_settings(approval.to_vec()));
-        assert_eq!(fake.approval_checks().len(), 2);
+        assert_eq!(fake.approval_checks().len(), 1);
         assert_eq!(env.config().token_count, 1);
     });
 }
@@ -222,29 +223,31 @@ fn hardening_30_a_token_is_approved_only_if_its_ledger_reports_what_the_proposal
     with_governed_dex(|env| {
         let minter = random_principal();
         let fake = env.install_fake(minter, &TEST_TOKEN);
-        let refused = |symbol: &str, decimals: u8, fee: u128, text: &str| {
+        // The executor reads the ledger and fails the proposal; the validator reads nothing.
+        let failed = |symbol: &str, decimals: u8, fee: u128, text: &str| {
             let action = approve_token(fake.id, symbol, decimals, fee, LedgerKind::Dfinity);
-            assert_refused(&env.propose_settings(vec![action]), text);
+            assert_failed(&env.propose_settings(vec![action]), text);
         };
-        refused(
+        // SNS governance keeps the executor's error in its debug form, quotes escaped.
+        failed(
             "ckOTHER",
             6,
             7,
-            "the ledger's symbol is \"ckTEST\", not \"ckOTHER\"",
+            r#"the ledger's symbol is \"ckTEST\", not \"ckOTHER\""#,
         );
-        refused("ckTEST", 8, 7, "the ledger has 6 decimals, not 8");
-        refused("ckTEST", 6, 8, "the ledger's fee is 7, not 8");
+        failed("ckTEST", 8, 7, "the ledger has 6 decimals, not 8");
+        failed("ckTEST", 6, 8, "the ledger's fee is 7, not 8");
 
         // The ICP ledger with ICRC-2 turned off: its icrc2_transfer_from traps, in its own
         // words.
         let icp = install_icp_without_icrc2(&env.pic.borrow(), minter, 10_000);
         let action = approve_token(icp, "ICP", 8, 10_000, LedgerKind::Dfinity);
-        let refused = env.propose_settings(vec![action]);
-        assert_refused(
-            &refused,
+        let failed = env.propose_settings(vec![action]);
+        assert_failed(
+            &failed,
             "action 1 of 1 (ApproveToken): icrc2_transfer_from: the canister failed the call",
         );
-        assert_refused(&refused, "ICRC-2 features are not enabled on the ledger.");
+        assert_failed(&failed, "ICRC-2 features are not enabled on the ledger.");
         assert_eq!(env.config().token_count, 0);
 
         // A proposal that states exactly what the ledger reports passes, and voters read the
@@ -282,27 +285,20 @@ fn hardening_30_a_token_is_approved_only_if_its_ledger_reports_what_the_proposal
     });
 }
 
-/// The executor reads the ledger again: a fee that changed after the validator read it fails
-/// the proposal, and nothing is approved.
+/// The executor reads the ledger: the validator reads nothing, so a proposal that states fee 7
+/// for a ledger whose fee is 9 is made, and its execution fails. Nothing is approved.
 #[test]
 fn the_executor_reads_the_ledger_again_and_a_mismatch_fails_the_proposal() {
     with_governed_dex(|env| {
         let fake = env.install_fake(random_principal(), &TEST_TOKEN);
         let action = approve_token(fake.id, "ckTEST", 6, 7, LedgerKind::Dfinity);
-        // The validator's ICRC-2 check is held after the validator read the fee; the fee
-        // changes before the executor reads it.
-        fake.hold_next(1);
-        let call = env.submit_actions(SETTINGS, &[action]);
-        for _ in 0..10 {
-            env.pic.borrow().tick();
-        }
-        assert_eq!(fake.approval_checks().len(), 1);
         fake.set_fee(9);
-        fake.release();
-
-        assert_failed(&env.await_actions(call), "the ledger's fee is 9, not 7");
+        assert_failed(
+            &env.propose_settings(vec![action]),
+            "the ledger's fee is 9, not 7",
+        );
         assert_eq!(env.config().token_count, 0);
-        assert_eq!(fake.approval_checks().len(), 2);
+        assert_eq!(fake.approval_checks().len(), 1);
     });
 }
 
@@ -526,8 +522,8 @@ fn an_sns_unpause_and_refresh_token_fee_store_the_fee_the_ledger_reports() {
         let text = voter_text(&proposal.unwrap());
         assert!(
             text.ends_with(
-                "\n1. Read the fee of \"FAKE\" again: its ledger says 12 (0.00000012 \"FAKE\") \
-                 now; the DEX has 10 (0.0000001 \"FAKE\")."
+                "\n1. Read the fee of \"FAKE\" from its ledger when the proposal executes, and \
+                 store it even when unchanged; the DEX has 10 (0.0000001 \"FAKE\") now."
             ),
             "{text}"
         );
