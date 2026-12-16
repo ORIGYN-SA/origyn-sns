@@ -36,14 +36,15 @@ pub const EXIT_SHARE_PERCENT: u32 = 25;
 
 /// The limits a fresh install gets when its argument names none. The step limits come from
 /// the measured worst cases (integration test `cost.rs`): the worst four-hop swap from a
-/// wallet to a wallet costs about 317 K instructions a step, so 5,000 steps keep it near
-/// 1.6 B; a quote costs about 88 K a step, so quote_many's 10,000 shared steps stay near 0.9 B.
-/// The ledger call timeout is its ceiling, 50 s (see `limit_ranges`).
+/// wallet to a wallet costs about 132 K instructions a step, so 5,000 steps keep it near
+/// 0.66 B. A quote costs about 34 K a step. quote_many shares as many steps as one swap may
+/// take, never fewer, so one call prices at most what the longest swap runs: 5,000 steps,
+/// near 0.17 B. The ledger call timeout is its ceiling, 50 s (see `limit_ranges`).
 pub fn default_limits() -> Limits {
     Limits {
         max_swap_steps: 5_000,
         max_quote_routes: 10,
-        max_quote_steps: 10_000,
+        max_quote_steps: 5_000,
         max_page_size: 500,
         max_events_per_page: 1_000,
         max_in_flight_per_caller: 32,

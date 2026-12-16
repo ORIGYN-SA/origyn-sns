@@ -84,6 +84,17 @@ fn the_default_limits_are_inside_their_ranges() {
     assert_eq!(check_limits(&default_limits()), Ok(()));
 }
 
+/// One `quote_many` call shares as many steps as one swap may take, so its worst case costs
+/// what the worst quote of one route costs. A swap's limit never goes above the shared
+/// steps: each route of `quote_many` gets at most a swap's steps.
+#[test]
+fn eff_quote_many_default_budget_equals_swap_steps() {
+    let limits = default_limits();
+    assert_eq!(limits.max_quote_steps, 5_000);
+    assert_eq!(limits.max_quote_steps, limits.max_swap_steps);
+    assert!(limits.max_quote_steps >= limits.max_swap_steps);
+}
+
 #[test]
 fn every_limit_takes_both_ends_of_its_range() {
     for (index, (range, _)) in limit_ranges(&default_limits()).into_iter().enumerate() {

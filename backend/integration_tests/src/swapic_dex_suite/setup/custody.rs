@@ -71,7 +71,7 @@ pub fn default_limits() -> Limits {
     Limits {
         max_swap_steps: 5_000,
         max_quote_routes: 10,
-        max_quote_steps: 10_000,
+        max_quote_steps: 5_000,
         max_page_size: 500,
         max_events_per_page: 1_000,
         max_in_flight_per_caller: 32,
