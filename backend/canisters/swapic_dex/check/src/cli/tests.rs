@@ -541,19 +541,36 @@ fn every_command_reads_the_code_before_and_after_the_log_and_names_it() {
         assert_eq!(lines[2], unchecked_controllers_line(), "{name}");
         assert!(lines[3].starts_with("history: not pinned to an earlier run; "));
         let reads = source.count("read_state");
-        // Ledgers reads each ledger's state tree too.
-        assert_eq!(reads, if name == "ledgers" { 4 } else { 2 }, "{name}");
+        // Ledgers reads each ledger's state tree too; verify reads the code once more when
+        // the live comparison ends.
+        let expected = match name {
+            "ledgers" => 4,
+            "verify" => 3,
+            _ => 2,
+        };
+        assert_eq!(reads, expected, "{name}");
         let calls = source.calls.borrow();
         assert_eq!(calls[0], "read_state", "{name}");
-        // The second read of the code comes after the last page.
         let last_page = calls.iter().rposition(|call| *call == "get_event_bytes");
-        let second = calls
+        let read_at: Vec<usize> = calls
             .iter()
             .enumerate()
             .filter(|(_, call)| **call == "read_state")
-            .nth(1)
-            .map(|(index, _)| index);
-        assert!(second > last_page, "{name}: {calls:?}");
+            .map(|(index, _)| index)
+            .collect();
+        let mut after_log = read_at[1];
+        if name == "verify" {
+            // The read that ends the comparison comes after every live query and before
+            // the last page; the code is read again after that page.
+            let compared = calls
+                .iter()
+                .rposition(|call| call.starts_with("get_") && *call != "get_event_bytes");
+            assert!(Some(read_at[1]) > compared, "{name}: {calls:?}");
+            assert!(Some(read_at[1]) < last_page, "{name}: {calls:?}");
+            after_log = read_at[2];
+        }
+        // The read of the code after the log comes after the last page.
+        assert!(Some(after_log) > last_page, "{name}: {calls:?}");
     }
 }
 

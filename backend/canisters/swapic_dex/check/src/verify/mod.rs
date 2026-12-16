@@ -88,8 +88,10 @@ struct LogChecks {
 /// Runs `verify`. The log alone gives the re-run, the invariants and the install check;
 /// then the rebuilt state is compared with the live queries. When the DEX wrote events while
 /// they were compared, the comparison could mix two states, so it starts again with the new
-/// events, at most `ATTEMPTS` times. A page certified after the comparison decides that the
-/// log did not change, and the DEX's code and controllers are read again after it.
+/// events, at most `ATTEMPTS` times. The DEX's code is read once the comparison ends, and a
+/// page certified no earlier than that read decides that the log did not change: a node
+/// that is behind, or a reply from the query cache, cannot confirm a log older than the live
+/// queries. The code and controllers are read again after that page.
 pub async fn verify<S: Source>(
     source: &S,
     options: &VerifyOptions,
@@ -112,8 +114,12 @@ pub async fn verify<S: Source>(
         let (compared, differences) = compare::live_state(source, &rebuilt, events, &asked)
             .await
             .map_err(|error| stand(&failed, error.into()))?;
-        let floor = log.certified_at;
-        let last = log::download(source, Some(log), options.max_events, floor)
+        // A certified time the IC reached after every live query answered.
+        let compared_by = pins::read_code_after(source, &pins.code, log.certified_at)
+            .await
+            .map_err(|error| stand(&failed, error))?
+            .time;
+        let last = log::download(source, Some(log), options.max_events, compared_by)
             .await
             .map_err(|error| stand(&failed, error.into()))?;
         if last.event_count() != events {

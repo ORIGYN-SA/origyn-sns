@@ -230,6 +230,15 @@ pub async fn read_code_again<S: Source>(
     code: &CodeCheck,
     not_before: CertTime,
 ) -> Result<CodeCheck, CommandError> {
+    Ok(read_code_after(source, code, not_before).await?.value)
+}
+
+/// `read_code_again`, with the time of the certificate that answered.
+pub async fn read_code_after<S: Source>(
+    source: &S,
+    code: &CodeCheck,
+    not_before: CertTime,
+) -> Result<Certified<CodeCheck>, CommandError> {
     let mut tries: u32 = 0;
     loop {
         let info = source.canister_info(source.dex()).await?;
@@ -237,9 +246,13 @@ pub async fn read_code_again<S: Source>(
             let read = CodeRead::from_info(info.value);
             let first = (code.found, &code.controllers);
             let changed = (first != (read.module_hash, &read.controllers)).then_some(read);
-            return Ok(CodeCheck {
+            let value = CodeCheck {
                 changed,
                 ..code.clone()
+            };
+            return Ok(Certified {
+                value,
+                time: info.time,
             });
         }
         tries = tries.saturating_add(1);

@@ -1,5 +1,5 @@
 use candid::{Int, Nat};
-use swapic_dex_api_canister::{OpenTransferStatus, TransferOwner};
+use swapic_dex_api_canister::{GetEventBytesResult, OpenTransferStatus, TransferOwner};
 use swapic_dex_core::events::{
     self, Event, EventKind, PauseBy, Source as PaidFrom, TokenFeeBy, TokenPauseBy,
 };
@@ -880,9 +880,9 @@ fn the_module_hash_of_the_run_is_checked_and_named() {
         outcome.lines()[1],
         format!("module hash: {}, as expected", testkit::dex_hash())
     );
-    // The run read the module hash before the command; verify reads it once more, after
-    // the last page.
-    assert_eq!(source.count("read_state"), 1);
+    // The run read the module hash before the command; verify reads it when the live
+    // comparison ends, and once more after the last page.
+    assert_eq!(source.count("read_state"), 2);
 
     let outcome = run(verify(&source, &options, &expecting(testkit::hash(1)))).unwrap();
     assert!(!outcome.passed());
@@ -2016,4 +2016,42 @@ fn review_a_resume_or_a_resolution_without_its_cause_fails_verify() {
     });
     let result = outcome(&FakeSource::new(dex));
     assert!(result.passed(), "{:?}", result.lines());
+}
+
+#[test]
+fn review_the_last_page_must_be_certified_after_the_live_queries() {
+    // The DEX writes a deposit of an owner the tool compares while it compares the live
+    // queries, so they show it.
+    // The first node asked for the last page answers the log as certified before the
+    // queries: as long as the log compared, with the first download's certificate.
+    let source = FakeSource::session();
+    let held = u64::try_from(source.dex.borrow().blocks.len()).unwrap();
+    let mut written = false;
+    source.on_call(move |source, method| {
+        if method == "get_tokens" && !written {
+            written = true;
+            source
+                .dex
+                .borrow_mut()
+                .deposit(TokenId(0), account(1, None), 3);
+        }
+    });
+    let first = std::cell::RefCell::new(None::<GetEventBytesResult>);
+    let lagged = std::cell::Cell::new(false);
+    source.edits.borrow_mut().event_page = Some(Box::new(move |page| {
+        if page.log_length == held {
+            *first.borrow_mut() = Some(page.clone());
+        } else if !lagged.get() {
+            lagged.set(true);
+            let old = first.borrow().clone().unwrap();
+            page.blocks.clear();
+            page.log_length = old.log_length;
+            page.tip_hash = old.tip_hash;
+            page.certificate = old.certificate;
+        }
+    }));
+    let outcome = outcome(&source);
+    assert!(outcome.passed(), "{:?}", outcome.differences);
+    assert_eq!(outcome.log.events, held + 1);
+    assert_eq!(source.count("pause"), 1);
 }
