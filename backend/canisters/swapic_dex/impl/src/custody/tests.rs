@@ -253,6 +253,43 @@ fn admit_keeps_the_exit_share_of_each_token_room() {
     );
 }
 
+/// A call that opens any deposit is an entry for every token it opens: the withdrawal of a
+/// wallet swap's output counts against the entry part of the output token's room too, so
+/// held swaps can never take the exit share that withdrawals rely on.
+#[test]
+fn fix_review_a_call_with_a_deposit_is_an_entry_for_all_its_tokens() {
+    let (custody, env, _) = setup();
+    let token = testkit::approve(&env, 1);
+    let other = testkit::approve(&env, 2);
+    set_limits(&env, |limits| limits.max_open_transfers_per_token = 4);
+    let held: Vec<_> = (0..3)
+        .map(|_| heap::reserve(Counted::withdrawal(token)))
+        .collect();
+    let busy = CommonError::TokenBusy { token: ledger(1) };
+    assert_eq!(
+        custody
+            .admit(user(1), &[deposit_of(other, 2), withdrawal_of(token, 1)])
+            .unwrap_err(),
+        busy,
+        "a wallet swap from `other` into `token` is an entry for `token` too"
+    );
+    assert_eq!(
+        custody
+            .admit(user(1), &[withdrawal_of(token, 1), deposit_of(other, 2)])
+            .unwrap_err(),
+        busy,
+        "whatever the order of its openings"
+    );
+    assert!(custody.admit(user(1), &[withdrawal_of(token, 1)]).is_ok());
+    assert!(custody
+        .admit(user(1), &[withdrawal_of(other, 2), withdrawal_of(token, 1)])
+        .is_ok());
+    drop(held);
+    assert!(custody
+        .admit(user(1), &[deposit_of(other, 2), withdrawal_of(token, 1)])
+        .is_ok());
+}
+
 /// A payer may have `max_in_flight_per_caller` open deposits of each token, 2 here, counting
 /// those the call opens and those reserved while an allowance is read. Other tokens, other
 /// payers and exits are not held back.

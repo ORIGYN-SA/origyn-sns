@@ -153,9 +153,9 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
     /// anything moves, in order: the room of each token (`TokenBusy`), the open deposits of
     /// `caller` in each token it deposits, and the calls in flight of `caller` and in total
     /// (`TooManyInFlight`). `openings` names each transfer the call opens. A call that opens a
-    /// deposit is an entry: it may use only the entry part of each room (`entry_room`), so the
-    /// exit share stays free for calls that only withdraw. The guard counts the call until it
-    /// drops.
+    /// deposit is an entry for all its tokens: it may use only the entry part of each room
+    /// (`entry_room`), so the exit share stays free for calls that only withdraw. The guard
+    /// counts the call until it drops.
     pub fn admit(
         &self,
         caller: Principal,
@@ -245,16 +245,19 @@ impl<E: Env + Clone + 'static, L: LedgerClient + Clone + 'static> Custody<E, L> 
 }
 
 /// Refuses `TokenBusy` for the first token of `openings` without room: what its room holds
-/// plus every transfer `openings` opens of it would pass the room. A call that deposits the
-/// token may use only the entry part of `max_open_transfers_per_token`, and counts the landed
-/// deposits that wait for another leg (`heap::used_room`); a call that only withdraws it may
-/// use all of it, and does not count them (`heap::used_room_for_exits`).
+/// plus every transfer `openings` opens of it would pass the room. A call that opens any
+/// deposit is an entry for all its tokens, as `InFlightGuard::entry` judges it: each may use
+/// only the entry part of `max_open_transfers_per_token`, and counts the landed deposits that
+/// wait for another leg (`heap::used_room`). So the places a wallet swap holds for its output
+/// cannot take the exit share of the output token. A call that only withdraws may use all of
+/// each room, and does not count them (`heap::used_room_for_exits`).
 fn check_room(openings: &[Opening], limits: &Limits) -> Result<(), CommonError> {
+    let entry = openings.iter().any(Opening::is_deposit);
     let busy = openings.iter().find(|opening| {
         let token = opening.token();
-        let same = || openings.iter().filter(move |other| other.token() == token);
-        let count = u32::try_from(same().count()).unwrap_or(u32::MAX);
-        let (room, used) = if same().any(Opening::is_deposit) {
+        let count = openings.iter().filter(|other| other.token() == token).count();
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let (room, used) = if entry {
             (
                 entry_room(limits.max_open_transfers_per_token),
                 heap::used_room(token),

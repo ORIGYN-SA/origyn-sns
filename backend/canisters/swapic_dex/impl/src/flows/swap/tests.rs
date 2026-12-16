@@ -1656,6 +1656,81 @@ fn fix_wallet_swap_output_reserves_room() {
     assert_books();
 }
 
+/// Dustin's flood at the default limits: 32 principals try to keep 1,000 wallet swaps from
+/// tokens 1 and 3 into token 2 in flight, each with no approval, so its deposit is held and
+/// then refused. Each swap deposits, so it is an entry for token 2 as well: the places held
+/// for their outputs fill only the entry part of token 2's room (750 of 1,000), and the last
+/// 250 are refused. Bob's withdrawal of token 2 and his DEX balance swap into token 2, both
+/// exits, still go through. Once the deposits are refused, no attacker holds anything.
+#[test]
+fn fix_review_held_wallet_swaps_cannot_take_the_exit_share_of_their_output() {
+    let market = market();
+    let [token1, token2, token3, ..] = market.tokens;
+    let releases: Vec<_> = (0..1_000)
+        .map(|_| market.icrc.hold_transfer_from())
+        .collect();
+    let mut held = Vec::new();
+    let mut refused = 0;
+    for index in 0..1_000u32 {
+        let attacker = user(10 + u8::try_from(index / 32).unwrap());
+        market.env.set_caller(attacker);
+        let input = if index % 2 == 0 { 1 } else { 3 };
+        let args = exact_input(&[input, 2], 1_000, 0, wallet(), to_wallet());
+        let custody = market.custody.clone();
+        let mut call = start(async move { swap(&custody, &args).await });
+        match call.poll() {
+            None => held.push(call),
+            Some(reply) => {
+                assert_eq!(
+                    reply,
+                    Err(SwapError::Rejected(SwapFailure::TokenBusy {
+                        token: ledger(2)
+                    }))
+                );
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!((held.len(), refused), (750, 250));
+    assert_eq!(used_room(token2), 750);
+    market.env.set_caller(bob().owner);
+    fund(&market.env, bob(), token2, 1_000);
+    market.icrc.reply_transfer(executed_at(1));
+    let withdraw = api::withdraw::WithdrawArgs {
+        token: ledger(2),
+        amount: nat(500),
+        subaccount: None,
+        to: None,
+    };
+    assert!(run(market.custody.withdraw(withdraw)).is_ok());
+    fund(&market.env, bob(), token1, 1_000);
+    market.icrc.reply_transfer(executed_at(2));
+    let into_2 = exact_input(&[1, 2], 1_000, 0, dex_balance(), to_wallet());
+    assert!(swap_now(&market, &into_2).is_ok());
+    for release in releases {
+        let _ = release.send(refusal(TransferFromError::InsufficientAllowance {
+            allowance: nat(0),
+        }));
+    }
+    for mut call in held {
+        assert!(matches!(
+            call.poll().unwrap(),
+            Err(SwapError::DepositFailed(_))
+        ));
+    }
+    for index in 0..32u8 {
+        let attacker = Account::new(user(10 + index), None);
+        for token in [token1, token2, token3] {
+            assert_eq!(balance(attacker, token), 0);
+        }
+    }
+    assert_eq!(
+        (used_room(token1), used_room(token2), used_room(token3)),
+        (0, 0, 0)
+    );
+    assert_books();
+}
+
 /// A wallet swap from a token on a ledger of another kind reads the allowance first, an await,
 /// and runs its checks again once the read answers. A guardian that paused the input token
 /// meanwhile refuses the swap: no deposit is sent, nothing moves, and the places held for its
