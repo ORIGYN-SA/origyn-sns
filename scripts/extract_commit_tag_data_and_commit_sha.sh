@@ -2,23 +2,34 @@
 
 CANISTER_NAME=$1
 NETWORK=$2
+INSTALL=""
 
 if [[ -n $CI_COMMIT_TAG && $NETWORK == "ic" ]]; then
 
-	if [[ ! $CI_COMMIT_TAG =~ ^([a-zA-Z0-9_]+-v[0-9]+\.[0-9]+\.[0-9]+(-reinstall)?)$ ]]; then
-			echo "Error: commit tag $CI_COMMIT_TAG doesn't match expected format of $CANISTER_NAME-v1.2.3(-reinstall)" >&2
+	# swapic_dex takes no -reinstall tag, which would wipe the DEX's books and its transfer
+	# journal, and is the only canister with an -install tag: the first install of its empty
+	# canister by SNS proposal.
+	if [[ $CANISTER_NAME == "swapic_dex" && $CI_COMMIT_TAG == *-reinstall ]]; then
+			echo "Error: swapic_dex is never reinstalled, and $CI_COMMIT_TAG asks for a reinstall." >&2
+			exit 1
+	fi
+	if [[ $CANISTER_NAME == "swapic_dex" ]]; then
+			TAG_FORMAT='^swapic_dex-v[0-9]+\.[0-9]+\.[0-9]+(-install)?$'
+	else
+			TAG_FORMAT='^[a-zA-Z0-9_]+-v[0-9]+\.[0-9]+\.[0-9]+(-reinstall)?$'
+	fi
+	if [[ ! $CI_COMMIT_TAG =~ $TAG_FORMAT ]]; then
+			echo "Error: commit tag $CI_COMMIT_TAG doesn't match expected format of $CANISTER_NAME-v1.2.3(-reinstall), or swapic_dex-v1.2.3(-install)" >&2
 			exit 1
 	fi
 
 	NAME=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $1}')
 	VERSION_STRING=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $2}')
-	REINSTALL=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $3}')
-
-	# swapic_dex is never reinstalled: a reinstall would wipe the DEX's books and its transfer
-	# journal.
-	if [[ $CANISTER_NAME == "swapic_dex" && -n $REINSTALL ]]; then
-			echo "Error: swapic_dex is never reinstalled, and $CI_COMMIT_TAG asks for a reinstall." >&2
-			exit 1
+	SUFFIX=$(echo "$CI_COMMIT_TAG" | awk -F'-' '{print $3}')
+	if [[ $SUFFIX == "install" ]]; then
+			INSTALL="install"
+	else
+			REINSTALL=$SUFFIX
 	fi
 
 	VERSION="${VERSION_STRING#*v}" # converts v1.2.3 into 1.2.3
@@ -64,3 +75,4 @@ export VERSION
 export COMMIT_SHA
 export BUILD_VERSION
 export REINSTALL
+export INSTALL

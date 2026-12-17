@@ -81,5 +81,9 @@
   "gldt_swap_old_archive": {
     "ic": "van23-gaaaa-aaaar-qajmq-cai",
     "staging": "yx6zg-byaaa-aaaak-qucpq-cai"
+  },
+  "swapic_dex": {
+    "ic": "gcykj-wiaaa-aaaam-qjw7q-cai",
+    "staging": "ym6om-byaaa-aaaac-qhs6a-cai"
   }
 }

@@ -11,8 +11,9 @@ in the tag pipeline, from the repository's root folder.
 Usage:
   scripts/github-release-swapic_dex.sh
 
-It reads CI_COMMIT_TAG (swapic_dex-vX.Y.Z) and CI_COMMIT_SHA, and GITHUB_TOKEN and GITHUB_REPO
-(<owner>/<repo>), the protected CI/CD variables of the environment github_release.
+It reads CI_COMMIT_TAG (swapic_dex-vX.Y.Z, or swapic_dex-vX.Y.Z-install for the first
+install) and CI_COMMIT_SHA, and GITHUB_TOKEN and GITHUB_REPO (<owner>/<repo>), the protected
+CI/CD variables of the environment github_release.
 
 It fails closed:
 - before its first call to GitHub it checks the variables, the tag, the commit, the files of
@@ -60,8 +61,8 @@ check_sha256() {
 
 # The checks that need no call to GitHub. Nothing is sent before all of them passed.
 check_github_variables
-[[ ${CI_COMMIT_TAG:-} =~ ^swapic_dex-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] \
-  || fail "'${CI_COMMIT_TAG:-}' is not a release tag swapic_dex-vX.Y.Z"
+[[ ${CI_COMMIT_TAG:-} =~ ^swapic_dex-v([0-9]+\.[0-9]+\.[0-9]+)(-install)?$ ]] \
+  || fail "'${CI_COMMIT_TAG:-}' is not a release tag swapic_dex-vX.Y.Z or swapic_dex-vX.Y.Z-install"
 VERSION=${BASH_REMATCH[1]}
 check_commit_sha
 for file in "$WASM_GZ" "$SHA256_FILE" "$CAN_DID" "$CAN_DID_SHA256_FILE"; do

@@ -17,13 +17,18 @@ if [[ ! $NETWORK =~ ^(local|staging|ic)$ ]]; then
 fi
 
 # if deployment is to production/ic, the CI_COMMIT_TAG needs to match the expected pattern
-if [[ $NETWORK == ic && ! $CI_COMMIT_TAG =~ ^($CANISTER-v[0-9]+\.[0-9]+\.[0-9]+(-reinstall)?)$ ]]; then
+# (swapic_dex has an -install tag instead of -reinstall: the first install of its empty canister)
+TAG_SUFFIX='(-reinstall)?'
+if [[ $CANISTER == "swapic_dex" ]]; then
+  TAG_SUFFIX='(-install)?'
+fi
+if [[ $NETWORK == ic && ! $CI_COMMIT_TAG =~ ^($CANISTER-v[0-9]+\.[0-9]+\.[0-9]+$TAG_SUFFIX)$ ]]; then
   echo "Error: Enter valid commit tag to deploy to production. Received $CI_COMMIT_TAG."
   exit 2
 fi
 
 # swapic_dex on ic: never a reinstall, which would wipe the DEX's books and its transfer
-# journal; and nothing at all while canister_ids.json has no swapic_dex id on ic, as now.
+# journal; and nothing at all while canister_ids.json has no swapic_dex id on ic.
 if [[ $CANISTER == "swapic_dex" && $NETWORK == "ic" ]]; then
   if [[ $REINSTALL == "reinstall" || $CI_COMMIT_TAG == *-reinstall ]]; then
     echo "Error: swapic_dex is never reinstalled." >&2
@@ -74,9 +79,17 @@ if [[ $DEPLOYMENT_VIA == "direct" || $NETWORK != "ic" ]]; then
 elif [[ $DEPLOYMENT_VIA == "proposal" ]]; then
 
   INSTALL_MODE="upgrade"
+  PROPOSAL_TITLE="Upgrade $CANISTER to version $VERSION"
 
   if [[ $REINSTALL == "reinstall" ]]; then
     INSTALL_MODE="reinstall"
+  fi
+
+  # The first install of an empty canister (swapic_dex's -install tag): the sixth argument is
+  # "install".
+  if [[ $REINSTALL == "install" ]]; then
+    INSTALL_MODE="install"
+    PROPOSAL_TITLE="Install $CANISTER version $VERSION"
   fi
 
   echo "Deploying $CANISTER via SNS proposal on $NETWORK to $INSTALL_MODE the canister."
@@ -126,7 +139,7 @@ elif [[ $DEPLOYMENT_VIA == "proposal" ]]; then
     --mode $INSTALL_MODE \
     --target-canister-id $(cat canister_ids.json | jq -r .$CANISTER.$NETWORK) \
     --wasm-path "$WASM_PATH" \
-    --title "Upgrade $CANISTER to version $VERSION" \
+    --title "$PROPOSAL_TITLE" \
     --url ${DETAILS_URL} --summary-path proposal.md > proposal_message.json || exit 1
 
   # quill send prints the whole message, the wasm too, and GitLab cuts a job log at 4 MB, so

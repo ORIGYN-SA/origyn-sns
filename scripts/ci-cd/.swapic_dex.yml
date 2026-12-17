@@ -1,28 +1,46 @@
-# swapic_dex: its build, its export gate, the unit tests of its integration-test code, and its
-# release path. The shared templates (.canister_builds.yml, .canister_deploys.yml) are not used
-# for swapic_dex, because its release path is stricter than theirs:
-# - the production build runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z: never for a
-#   branch of that name, and never for a -reinstall tag, since a reinstall would wipe the
-#   DEX's books and its transfer journal;
+# swapic_dex: its build, its export gate, the unit tests of its integration-test code, its
+# staging deploy and its release path. Every deploy, controller change and SNS proposal of the
+# DEX is made by a job of this file, never by hand. The shared templates (.canister_builds.yml,
+# .canister_deploys.yml) are not used for swapic_dex, because its release path is stricter than
+# theirs:
+# - the production build runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z or
+#   swapic_dex-vX.Y.Z-install: never for a branch of that name, and never for a -reinstall tag,
+#   since a reinstall would wipe the DEX's books and its transfer journal;
 # - both builds below fail unless their wasm's interface is the committed api/can.did and the
 #   wasm exports exactly the functions of a release build (scripts/check-swapic_dex-exports.sh),
 #   so an integration-test wasm, which also exports the test hooks, never reaches a proposal;
-# - the GitHub release runs only in the tag pipeline of a tag swapic_dex-vX.Y.Z, by hand, after
+# - the GitHub release runs only in the tag pipeline of a release tag, by hand, after
 #   the integration tests passed, and publishes the tagged commit with the wasm's sha256 (h25.2);
-# - the production deploy never retries: a retry after quill sent the proposal would submit a
-#   second one;
+# - no production job retries: a retry after quill sent a proposal would submit a second one;
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
-#   no swapic_dex id on ic, as now.
+#   no swapic_dex id on ic.
+#
+# The launch on ic is the tag pipeline of swapic_dex-vX.Y.Z-install, whose manual jobs run in
+# this order, each once the proposal of the one before it is adopted (each checks that on the
+# IC first and stops otherwise):
+#   1. swapic_dex production hand over: the pipeline key hands the empty canister to SNS root
+#      and proposes RegisterDappCanisters;
+#   2. swapic_dex production deploy: proposes the install, mode install, with the Init argument
+#      (the guardian keys of scripts/canister-deploy/swapic_dex-guardians-ic.did);
+#   3. swapic_dex production register functions: proposes the three SNS functions of the DEX;
+#   4. swapic_dex production approve tokens: proposes the approval of the tokens of
+#      scripts/canister-deploy/swapic_dex-tokens-ic.txt; its adoption opens the DEX;
+#   and swapic_dex production check, which only reads, after each step that changed the DEX.
+# No step sends a proposal while one of its own is still open. A later release tag
+# swapic_dex-vX.Y.Z proposes an upgrade, any SNS function still missing, and the tokens added to
+# the list.
 # The integration-test build and the integration tests of swapic_dex stay in
 # .integration_tests.yml.
 
 # Builds the release wasm on a merge request and on develop, and runs the export gate on it.
-# There is no swapic_dex staging canister, so nothing deploys this build.
+# The staging deploy installs this build.
 swapic_dex build:
   extends: .rust template
   stage: build
   rules:
-    # A staging reinstall of a named canister builds nothing else.
+    # A staging reinstall of swapic_dex (or of all canisters) builds it for the staging deploy;
+    # a staging reinstall of another canister builds nothing else.
+    - if: ($REINSTALL_STAGING == "swapic_dex" || $REINSTALL_STAGING == "all") && $CI_COMMIT_TAG == null
     - if: $REINSTALL_STAGING
       when: never
     - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
@@ -78,14 +96,15 @@ swapic_dex inttest unit tests:
   script:
     - cargo test -p swapic_dex --features inttest --lib
 
-# The wasm a proposal installs. It is built only in the tag pipeline of a release tag; a tag
-# with -reinstall gets no build, so it can get no deploy.
+# The wasm a proposal installs. It is built only in the tag pipeline of a release tag
+# (swapic_dex-vX.Y.Z or swapic_dex-vX.Y.Z-install); a tag with -reinstall gets no build, so it
+# can get no deploy.
 swapic_dex production build:
   extends: .rust template
   # Builds keep the template's retries: a build has no side effects. The deploy keeps retry: 0.
   stage: build
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
   script:
     # As in the swapic_dex build: the wasm's interface must be the committed one
     - COMMITTED_DID=$(mktemp)
@@ -110,7 +129,7 @@ swapic_dex production build:
       - backend/canisters/swapic_dex/api/can.did
     expire_in: 6 months
 
-# Publishes the GitHub release of the tag. The other canisters use the shared github release job
+# Publishes the GitHub release of the tag, swapic_dex-vX.Y.Z or swapic_dex-vX.Y.Z-install. The other canisters use the shared github release job
 # of .canister_deploys.yml. Both take the same GitHub steps (scripts/github-release-functions.sh),
 # but the shared job needs only the production build, so it can publish before or despite failed
 # integration tests (h25.2), and it also publishes on -reinstall tags. This job does neither:
@@ -133,7 +152,7 @@ swapic_dex github release:
   retry: 0
   resource_group: github_release
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
       when: manual
   needs:
     # The tag gate of .gitlab-ci.yml, which the production build waits for too
@@ -158,15 +177,17 @@ swapic_dex github release:
     deployment_tier: production
     action: start
 
-# Submits the SNS proposal that upgrades swapic_dex, by hand, after every earlier stage passed,
-# the integration tests included. It runs once: no retry.
+# Submits the SNS proposal that upgrades swapic_dex (a tag swapic_dex-vX.Y.Z), or that installs
+# it into its empty canister (the tag swapic_dex-vX.Y.Z-install, once the hand over is adopted),
+# by hand, after every earlier stage passed, the integration tests included. It runs once: no
+# retry.
 swapic_dex production deploy:
   stage: deploy
   interruptible: false
   retry: 0
   resource_group: production
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
       when: manual
   variables:
     TARGET_NETWORK: ic
@@ -178,10 +199,12 @@ swapic_dex production deploy:
     # Fails closed before the key is loaded: no swapic_dex id on ic, no proposal.
     - |
       if [[ -z $(jq -r '.swapic_dex.ic // empty' canister_ids.json) ]]; then
-        echo "canister_ids.json has no swapic_dex id on ic: there is no DEX to upgrade yet."
+        echo "canister_ids.json has no swapic_dex id on ic: there is no DEX to deploy to."
         exit 1
       fi
     - !reference [.import dfx identity, before_script]
+    # The install argument is encoded with the Candid types of can.did
+    - !reference [.include didc, before_script]
   script:
     # Stop unless the wasm is the one the production build made and gated
     - sha256sum -c backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
@@ -190,3 +213,154 @@ swapic_dex production deploy:
     name: production/swapic_dex
     deployment_tier: production
     action: start
+
+# The production steps of the launch (the header lists their order). Each runs by hand, once,
+# with the production key and proposer neuron of the environment production/swapic_dex, and
+# checks on the IC that the step before it is done before it sends anything.
+.swapic_dex production step:
+  stage: deploy
+  interruptible: false
+  retry: 0
+  resource_group: production
+  variables:
+    TARGET_NETWORK: ic
+    PEM_FILE: "${PEM_FILE_PRODUCTION}"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+    - !reference [.include didc, before_script]
+  environment:
+    name: production/swapic_dex
+    deployment_tier: production
+    action: start
+
+# 1. Hands the empty canister to the ORIGYN SNS: once it checked that the install proposal of
+# this tag can be built (the guardians file and the CHANGELOG section), the pipeline key, one of
+# its controllers, sets its freezing threshold and heap limit, adds SNS root as a controller,
+# and proposes RegisterDappCanisters.
+swapic_dex production hand over:
+  extends: .swapic_dex production step
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+-install$/'
+      when: manual
+  dependencies: []
+  script:
+    - scripts/canister-deploy/swapic_dex-sns-setup.sh hand-over ic
+
+# 3. Once the install proposal has executed (the DEX runs this tag's wasm), proposes the three
+# SNS functions of the DEX that are not registered yet: settings, safety and treasury actions.
+# A later release's pipeline has it too, for a function still missing after an upgrade.
+swapic_dex production register functions:
+  extends: .swapic_dex production step
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
+      when: manual
+  dependencies: ["swapic_dex production build"]
+  script:
+    - scripts/canister-deploy/swapic_dex-sns-setup.sh functions ic
+
+# 4. Once the settings function is registered, proposes the approval of the tokens of the list
+# that the DEX has not approved yet, at most 20 per proposal. At the launch its adoption opens
+# the DEX; in a later release it proposes the tokens added to the list since.
+swapic_dex production approve tokens:
+  extends: .swapic_dex production step
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
+      when: manual
+  dependencies: []
+  script:
+    - scripts/canister-deploy/swapic_dex-sns-setup.sh approve-tokens ic
+
+# Checks the live DEX with the check tool: its event log, state and queries (and, after the
+# first install, its config against the Init argument), its solvency, and its ledgers. It only
+# reads: no key. Run it after each step that changed the DEX, and before a vote.
+swapic_dex production check:
+  extends: .rust template
+  stage: deploy
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
+      when: manual
+      allow_failure: true
+  dependencies: ["swapic_dex production build"]
+  before_script:
+    - command -v jq > /dev/null || (apt-get update && apt-get install -y jq)
+    - cargo --version
+  script:
+    - cargo build --locked --release -p swapic_dex_check
+    - scripts/canister-deploy/swapic_dex-check.sh ic
+
+# Deploys the release wasm of the swapic_dex build to the staging DEX, directly with the staging
+# pipeline key: an upgrade, or with REINSTALL_STAGING=swapic_dex (or all) a reinstall with the
+# Init argument, which wipes the staging DEX's books and makes the pipeline key its governance
+# caller and guardian (scripts/canister-deploy/deploy-swapic_dex.sh).
+swapic_dex staging deploy:
+  stage: deploy
+  interruptible: false
+  resource_group: staging
+  rules:
+    - if: ($REINSTALL_STAGING == "swapic_dex" || $REINSTALL_STAGING == "all") && $CI_COMMIT_TAG == null
+    - if: $REINSTALL_STAGING
+      when: never
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes: *swapic_dex_changes
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_COMMIT_REF_NAME != "develop"
+      changes: *swapic_dex_changes
+      allow_failure: true
+      when: manual
+  needs: ["swapic_dex build"]
+  variables:
+    TARGET_NETWORK: staging
+    PEM_FILE: "${PEM_FILE_STAGING}"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+  script:
+    - . scripts/canister-deploy/deploy-swapic_dex.sh $TARGET_NETWORK
+  environment:
+    name: staging/swapic_dex
+    deployment_tier: staging
+    action: start
+
+# Approves the tokens of scripts/canister-deploy/swapic_dex-tokens-staging.txt on the staging
+# DEX, directly with the staging pipeline key, its governance caller after a staging reinstall.
+swapic_dex staging approve tokens:
+  stage: deploy
+  interruptible: false
+  resource_group: staging
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      when: manual
+      allow_failure: true
+  needs: []
+  variables:
+    TARGET_NETWORK: staging
+    PEM_FILE: "${PEM_FILE_STAGING}"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+    - !reference [.include didc, before_script]
+  script:
+    - scripts/canister-deploy/swapic_dex-sns-setup.sh approve-tokens staging
+  environment:
+    name: staging/swapic_dex
+    deployment_tier: staging
+    action: start
+
+# Checks the staging DEX with the check tool. It only reads: no key.
+swapic_dex staging check:
+  extends: .rust template
+  stage: deploy
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      when: manual
+      allow_failure: true
+  needs: []
+  before_script:
+    - command -v jq > /dev/null || (apt-get update && apt-get install -y jq)
+    - cargo --version
+  script:
+    - cargo build --locked --release -p swapic_dex_check
+    - scripts/canister-deploy/swapic_dex-check.sh staging

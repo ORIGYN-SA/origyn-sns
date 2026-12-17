@@ -159,7 +159,8 @@ release tag is on master:
   before_script:
     - git --version
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^[a-zA-Z0-9_]+-v\d+\.\d+\.\d+(-reinstall)?$/'
+    # (swapic_dex-vX.Y.Z-install: the first install of the empty swapic_dex canister)
+    - if: $CI_COMMIT_TAG =~ '/^([a-zA-Z0-9_]+-v\d+\.\d+\.\d+(-reinstall)?|swapic_dex-v\d+\.\d+\.\d+-install)$/'
     # A change to this file is tried on its merge request. Without a tag the
     # job only reports and never fails.
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

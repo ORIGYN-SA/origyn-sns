@@ -1,0 +1,37 @@
+# The tokens the job "swapic_dex production approve tokens" proposes for approval on ic, one per
+# line: ledger, ledger kind, symbol. The job reads the symbol, decimals and fee from the ledger
+# (the symbol must be the one named here) and its module hash and controllers from
+# canister_info, so the proposal names what the ledger runs when it is made. A token the DEX
+# has approved already is skipped.
+#
+# Ledger kind (the DEX's LedgerKind): Dfinity only for a ledger that runs DFINITY's ledger code,
+# whose lost transfer replies the DEX may send again; Other waits for an SNS upgrade instead,
+# which is always safe. Dfinity here: the ICP ledger, the chain-key ledgers of NNS root and the
+# SNS ledgers (OGY, GOLDAO), checked on 2026-12-17 by module hash (they share the hashes of
+# DFINITY's ledger releases). GLDT and VCHF run other hashes, so they are Other until someone
+# checks their code.
+#
+# Launch tokens (01-rollout 1.4, 14-open 22): ICP, ckBTC, ckETH, every other chain-fusion
+# token (the 12 ckERC20 tokens of the ckETH minter on 2026-12-17, ckDOGE and ckSOL), OGY, GLDT,
+# the Gold DAO token and VCHF.
+ryjl3-tyaaa-aaaaa-aaaba-cai Dfinity ICP
+mxzaz-hqaaa-aaaar-qaada-cai Dfinity ckBTC
+ss2fx-dyaaa-aaaar-qacoq-cai Dfinity ckETH
+xevnm-gaaaa-aaaar-qafnq-cai Dfinity ckUSDC
+cngnf-vqaaa-aaaar-qag4q-cai Dfinity ckUSDT
+g4tto-rqaaa-aaaar-qageq-cai Dfinity ckLINK
+bptq2-faaaa-aaaar-qagxq-cai Dfinity ckWBTC
+j2tuh-yqaaa-aaaar-qahcq-cai Dfinity ckWSTETH
+ilzky-ayaaa-aaaar-qahha-cai Dfinity ckUNI
+etik7-oiaaa-aaaar-qagia-cai Dfinity ckPEPE
+fxffn-xiaaa-aaaar-qagoa-cai Dfinity ckSHIB
+ebo5g-cyaaa-aaaar-qagla-cai Dfinity ckOCT
+pe5t5-diaaa-aaaar-qahwa-cai Dfinity ckEURC
+nza5v-qaaaa-aaaar-qahzq-cai Dfinity ckXAUT
+j7x7x-syaaa-aaaar-qcbea-cai Dfinity ckBAT
+efmc5-wyaaa-aaaar-qb3wa-cai Dfinity ckDOGE
+ls5lp-lqaaa-aaaar-qb5oa-cai Dfinity ckSOL
+lkwrt-vyaaa-aaaaq-aadhq-cai Dfinity OGY
+tyyy3-4aaaa-aaaaq-aab7a-cai Dfinity GOLDAO
+6c7su-kiaaa-aaaar-qaira-cai Other GLDT
+ly36x-wiaaa-aaaai-aqj7q-cai Other VCHF
