@@ -21,6 +21,12 @@ lazy_static! {
     /// build, so its hash is not the mainnet module's.
     pub static ref GLDT_SWAP_2_1_2: CanisterWasm = get_canister_wasm_gz("gldt_swap_v2_1_2");
     pub static ref GOLD_REWARDS: CanisterWasm = get_external_canister_wasm("sns_rewards");
+    // Gold DAO sns_rewards 1.2.0 (gldt-swap commit 1b4795b4), the first version with the
+    // confirmation of participation (Gold DAO SNS motion 428)
+    pub static ref GOLD_REWARDS_PARTICIPATION: CanisterWasm = read_file_from_relative_bin(
+        "../external_canisters/sns_rewards/wasm/sns_rewards_participation_canister.wasm.gz"
+    )
+    .unwrap();
 
     // internal canisters
     pub static ref OGY_TOKEN_SWAP: CanisterWasm = get_internal_canister_wasm("ogy_token_swap");
