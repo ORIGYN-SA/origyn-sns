@@ -1,4 +1,8 @@
 use crate::state::read_state;
+use crate::types::goldao_participation::{
+    self, get_participation_status::MAX_NEURON_IDS, neurons_to_confirm, participation_check,
+    ParticipationCheck,
+};
 use crate::types::neuron_policy::PolicyEnforcementReport;
 use crate::types::neurons::sns_neurons::Neurons;
 use crate::types::sns_neuron_manager::{NeuronConfig, NeuronManager, NeuronRewardsManager};
@@ -10,11 +14,13 @@ use candid::CandidType;
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
 use serde::{Deserialize, Serialize};
+use sns_governance_canister::types::NeuronId;
 use sns_neuron_controller_api_canister::init::TokenParams;
 use sns_neuron_controller_api_canister::neuron_policy::NeuronPolicy;
 use sns_rewards_api_canister::subaccounts::REWARD_POOL_SUB_ACCOUNT_5Y;
 use std::collections::HashMap;
-use types::{CanisterId, TokenSymbol};
+use tracing::{error, info};
+use types::{CanisterId, TimestampMillis, TokenSymbol};
 
 const MIN_THRESHOLD_FEE_MULTIPLIER: u64 = 100;
 
@@ -47,6 +53,9 @@ pub struct GoldaoManager {
     /// Outcome of the last policy enforcement run.
     #[serde(default)]
     pub last_policy_enforcement: Option<PolicyEnforcementReport>,
+    /// Outcome of the last check of the confirmation of participation on Gold DAO.
+    #[serde(default)]
+    pub last_participation_check: Option<ParticipationCheck>,
 }
 
 impl GoldaoManager {
@@ -119,6 +128,7 @@ impl GoldaoManager {
             reward_tokens,
             neuron_policy: None,
             last_policy_enforcement: None,
+            last_participation_check: None,
         }
     }
 
@@ -139,6 +149,96 @@ impl GoldaoManager {
 
     fn get_sns_rewards_canister_id(&self) -> CanisterId {
         self.goldao_sns_rewards_canister_id
+    }
+
+    /// Keeps the cached neurons confirmed on Gold DAO's rewards canister, so they keep
+    /// their full share of the rewards (see `goldao_participation`). Reads their status
+    /// and confirms only when a confirmation made now would last longer than the current
+    /// one. Returns `None` when there are no cached neurons. Failures end up in the
+    /// report and the next daily run tries again; until Gold DAO deploys sns_rewards
+    /// 1.2.0, the report shows that the status call failed.
+    pub async fn renew_participation_confirmation(
+        &self,
+        now: TimestampMillis,
+    ) -> Option<ParticipationCheck> {
+        // One confirmation covers every neuron of the controller, so a status of the
+        // first MAX_NEURON_IDS is enough to decide when to confirm.
+        let neuron_ids: Vec<NeuronId> = self
+            .neurons
+            .all_neurons
+            .iter()
+            .filter_map(|neuron| neuron.id.clone())
+            .take(MAX_NEURON_IDS)
+            .collect();
+        if neuron_ids.is_empty() {
+            return None;
+        }
+        let rewards_canister_id = self.get_sns_rewards_canister_id();
+
+        let status = match goldao_participation::get_participation_status(
+            rewards_canister_id,
+            neuron_ids.clone(),
+        )
+        .await
+        {
+            Ok(status) => status,
+            Err(err) => {
+                let msg = format!("get_participation_status failed: {err}");
+                error!("[participation] {msg}");
+                return Some(ParticipationCheck {
+                    timestamp: now,
+                    neurons_checked: neuron_ids.len() as u32,
+                    error: Some(msg),
+                    ..Default::default()
+                });
+            }
+        };
+
+        let to_confirm = neurons_to_confirm(&status).len();
+        if to_confirm == 0 {
+            return Some(participation_check(&status, now, 0, None));
+        }
+
+        info!("[participation] {to_confirm} neurons need a confirmation, confirming");
+        let mut error = None;
+        let mut neurons_confirmed = 0;
+        match goldao_participation::confirm_participation(rewards_canister_id).await {
+            Ok(Ok(success)) => {
+                neurons_confirmed = success.neuron_ids.len() as u32;
+                info!(
+                    "[participation] {neurons_confirmed} neurons confirmed until {}",
+                    success.confirmed_until
+                );
+            }
+            Ok(Err(refused)) => error = Some(format!("confirm_participation refused: {refused:?}")),
+            Err(err) => error = Some(format!("confirm_participation failed: {err}")),
+        }
+
+        // Read the status again, so the report shows what Gold DAO recorded.
+        let status = if neurons_confirmed > 0 {
+            match goldao_participation::get_participation_status(rewards_canister_id, neuron_ids)
+                .await
+            {
+                Ok(after) => after,
+                Err(err) => {
+                    error = Some(format!(
+                        "get_participation_status after the confirmation failed: {err}"
+                    ));
+                    status
+                }
+            }
+        } else {
+            status
+        };
+
+        let check = participation_check(&status, now, neurons_confirmed, error);
+        if let Some(msg) = &check.error {
+            error!("[participation] {msg}");
+        }
+        for neuron_id in &check.unconfirmed_neuron_ids {
+            error!("[participation] neuron {neuron_id} is not confirmed");
+        }
+        Some(check)
     }
 }
 
@@ -202,6 +302,7 @@ impl From<GoldaoManagerConfig> for GoldaoManager {
             reward_tokens: config.reward_tokens,
             neuron_policy: config.neuron_policy,
             last_policy_enforcement: None,
+            last_participation_check: None,
         }
     }
 }

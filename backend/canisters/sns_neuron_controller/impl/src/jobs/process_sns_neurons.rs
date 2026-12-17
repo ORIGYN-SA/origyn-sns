@@ -93,6 +93,23 @@ pub(crate) async fn fetch_and_process_neurons(neuron_manager: &mut NeuronManager
         neuron_manager.set_last_policy_enforcement(report);
     }
 
+    // --- GOLDAO PARTICIPATION CONFIRMATION (Gold DAO SNS motion 428) ---
+    #[allow(irrefutable_let_patterns)]
+    if let NeuronManagerEnum::GoldaoManager(goldao_manager) = neuron_manager {
+        let now = read_state(|s| s.env.now());
+        if let Some(check) = goldao_manager.renew_participation_confirmation(now).await {
+            info!(
+                "[{}] Participation: {} neurons checked, {} confirmed, earliest confirmation end {:?}, lowest reward share {:?} bps",
+                manager_type,
+                check.neurons_checked,
+                check.neurons_confirmed,
+                check.earliest_confirmed_until,
+                check.lowest_reward_share_bps
+            );
+            goldao_manager.last_participation_check = Some(check);
+        }
+    }
+
     for (token, params) in neuron_manager.get_reward_tokens() {
         let available_rewards = neuron_manager.get_available_rewards(token).await;
 
