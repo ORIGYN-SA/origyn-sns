@@ -116,6 +116,7 @@ pub fn setup_goldao(
 }
 
 /// Installs Gold DAO's rewards canister from `wasm`, in test mode.
+#[allow(clippy::too_many_arguments)]
 pub fn setup_goldao_with_wasm(
     pic: &PocketIc,
     wasm: CanisterWasm,
