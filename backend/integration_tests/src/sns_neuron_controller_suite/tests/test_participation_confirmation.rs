@@ -3,7 +3,7 @@
 //! runs against Gold DAO's sns_rewards 1.2.0, the first version with confirmations.
 
 use crate::client::gold_dao_rewards::get_participation_status;
-use crate::client::sns_neuron_controller::http_request;
+use crate::client::sns_neuron_controller;
 use crate::sns_test_env::sns_test_env::SnsProject;
 use crate::sns_test_env::utils::{generate_5y_neuron_data, generate_neuron_data};
 use crate::test_env::setup_canisters::setup_rewards::{setup_goldao_with_wasm, upgrade_goldao};
@@ -12,7 +12,6 @@ use crate::utils::tick_n_blocks;
 use crate::wasms;
 use candid::Principal;
 use pocket_ic::PocketIc;
-use serde_bytes::ByteBuf;
 use serde_json::Value;
 use sns_governance_canister::types::NeuronId;
 use std::collections::HashMap;
@@ -55,19 +54,7 @@ fn participation_status(
 
 /// The controller's last participation check, as `/metrics` shows it.
 fn last_participation_check(pic: &PocketIc, controller: Principal) -> Value {
-    let response = http_request(
-        pic,
-        Principal::anonymous(),
-        controller,
-        &types::HttpRequest {
-            method: "GET".to_string(),
-            url: "/metrics".to_string(),
-            headers: vec![],
-            body: ByteBuf::new(),
-        },
-    );
-    let metrics: Value = serde_json::from_slice(&response.body).unwrap();
-    metrics["goldao_last_participation_check"].clone()
+    sns_neuron_controller::metrics(pic, controller)["goldao_last_participation_check"].clone()
 }
 
 #[test]

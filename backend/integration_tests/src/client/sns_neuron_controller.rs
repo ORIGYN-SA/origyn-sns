@@ -16,6 +16,22 @@ pub mod http_request {
 generate_pocket_query_call!(list_neurons);
 generate_pocket_query_call!(http_request);
 
+/// The controller's metrics, as `/metrics` shows them.
+pub fn metrics(pic: &pocket_ic::PocketIc, controller: candid::Principal) -> serde_json::Value {
+    let response = http_request(
+        pic,
+        candid::Principal::anonymous(),
+        controller,
+        &types::HttpRequest {
+            method: "GET".to_string(),
+            url: "/metrics".to_string(),
+            headers: vec![],
+            body: serde_bytes::ByteBuf::new(),
+        },
+    );
+    serde_json::from_slice(&response.body).unwrap()
+}
+
 // Updates
 generate_pocket_update_call!(manage_nns_neuron);
 generate_pocket_update_call!(manage_sns_neuron);

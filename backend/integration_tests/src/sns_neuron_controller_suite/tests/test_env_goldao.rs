@@ -237,6 +237,19 @@ fn test_process_goldao_neurons_happy_path() {
         current_sns_rewards_balance,
         initial_neuron_rewards_balance - Nat::from(2u32 * 100_000u32)
     );
+
+    // The sns_rewards of this test predates the confirmation of participation, so the
+    // participation check reports the failed status call; the rest of the job ran, as
+    // the assertions above show.
+    let metrics = crate::client::sns_neuron_controller::metrics(&pic, sns_neuron_controller_id);
+    let check = &metrics["goldao_last_participation_check"];
+    assert!(
+        check["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("get_participation_status failed: ")),
+        "{check}"
+    );
+    assert_eq!(check["neurons_confirmed"], 0, "{check}");
 }
 
 #[test]
