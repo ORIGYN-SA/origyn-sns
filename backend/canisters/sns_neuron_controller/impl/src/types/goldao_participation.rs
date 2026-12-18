@@ -23,6 +23,7 @@ use candid::CandidType;
 use ic_cdk::call::Call;
 use serde::{Deserialize, Serialize};
 use sns_governance_canister::types::NeuronId;
+use tracing::{error, info};
 use types::{CanisterId, TimestampMillis};
 
 pub mod confirm_participation {
@@ -105,6 +106,33 @@ pub async fn confirm_participation(
         .map_err(|err| err.to_string())
 }
 
+/// The two calls the daily check makes to Gold DAO's rewards canister. The job uses
+/// [`GoldDaoRewards`]; the tests use a fake to reach the failures.
+pub(crate) trait RewardsCanister {
+    async fn get_participation_status(
+        &self,
+        neuron_ids: Vec<NeuronId>,
+    ) -> Result<ParticipationStatus, String>;
+
+    async fn confirm_participation(&self) -> Result<confirm_participation::Response, String>;
+}
+
+/// Gold DAO's rewards canister, called with bounded-wait calls.
+pub(crate) struct GoldDaoRewards(pub CanisterId);
+
+impl RewardsCanister for GoldDaoRewards {
+    async fn get_participation_status(
+        &self,
+        neuron_ids: Vec<NeuronId>,
+    ) -> Result<ParticipationStatus, String> {
+        get_participation_status(self.0, neuron_ids).await
+    }
+
+    async fn confirm_participation(&self) -> Result<confirm_participation::Response, String> {
+        confirm_participation(self.0).await
+    }
+}
+
 /// Outcome of the daily participation check, kept for the metrics.
 #[derive(CandidType, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct ParticipationCheck {
@@ -177,10 +205,82 @@ pub fn participation_check(
     }
 }
 
+/// Reads the status of `neuron_ids` and confirms only when a confirmation made now would
+/// last longer than the current one. One confirmation covers every neuron of the
+/// controller, so the first `MAX_NEURON_IDS` neurons are enough to decide. Failures end
+/// up in the report and the next daily run tries again.
+pub(crate) async fn renew_confirmation(
+    rewards: &impl RewardsCanister,
+    neuron_ids: Vec<NeuronId>,
+    now: TimestampMillis,
+) -> ParticipationCheck {
+    let status = match rewards.get_participation_status(neuron_ids.clone()).await {
+        Ok(status) => status,
+        Err(err) => {
+            let msg = format!("get_participation_status failed: {err}");
+            error!("[participation] {msg}");
+            return ParticipationCheck {
+                timestamp: now,
+                neurons_checked: neuron_ids.len() as u32,
+                error: Some(msg),
+                ..Default::default()
+            };
+        }
+    };
+
+    let to_confirm = neurons_to_confirm(&status).len();
+    if to_confirm == 0 {
+        return participation_check(&status, now, 0, None);
+    }
+
+    info!("[participation] {to_confirm} neurons need a confirmation, confirming");
+    let mut error = None;
+    let mut neurons_confirmed = 0;
+    match rewards.confirm_participation().await {
+        Ok(Ok(success)) => {
+            neurons_confirmed = success.neuron_ids.len() as u32;
+            info!(
+                "[participation] {neurons_confirmed} neurons confirmed until {}",
+                success.confirmed_until
+            );
+        }
+        Ok(Err(refused)) => error = Some(format!("confirm_participation refused: {refused:?}")),
+        Err(err) => error = Some(format!("confirm_participation failed: {err}")),
+    }
+
+    // Read the status again, so the report shows what Gold DAO recorded.
+    let status = if neurons_confirmed > 0 {
+        match rewards.get_participation_status(neuron_ids).await {
+            Ok(after) => after,
+            Err(err) => {
+                error = Some(format!(
+                    "get_participation_status after the confirmation failed: {err}"
+                ));
+                status
+            }
+        }
+    } else {
+        status
+    };
+
+    let check = participation_check(&status, now, neurons_confirmed, error);
+    if let Some(msg) = &check.error {
+        error!("[participation] {msg}");
+    }
+    for neuron_id in &check.unconfirmed_neuron_ids {
+        error!("[participation] neuron {neuron_id} is not confirmed");
+    }
+    check
+}
+
 #[cfg(test)]
 mod tests {
+    use super::confirm_participation::{ConfirmParticipationError, ConfirmParticipationSuccess};
     use super::get_participation_status::NeuronParticipation;
     use super::*;
+    use futures::executor::block_on;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
 
     // 2027-04-01 00:00 UTC and 2027-07-01 00:00 UTC
     const END_OF_Q1: TimestampMillis = 1_806_537_600_000;
@@ -272,6 +372,157 @@ mod tests {
         assert_eq!(check.neurons_checked, 2);
         assert_eq!(check.lowest_reward_share_bps, Some(FULL_SHARE_BPS));
         assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q2));
+    }
+
+    /// Stands in for Gold DAO's rewards canister: answers the status calls in order from
+    /// `statuses` and the confirmation with `confirm`, and counts the confirmations.
+    struct FakeRewards {
+        statuses: RefCell<VecDeque<Result<ParticipationStatus, String>>>,
+        confirm: Result<confirm_participation::Response, String>,
+        confirm_calls: Cell<u32>,
+    }
+
+    impl FakeRewards {
+        fn new(
+            statuses: Vec<Result<ParticipationStatus, String>>,
+            confirm: Result<confirm_participation::Response, String>,
+        ) -> Self {
+            Self {
+                statuses: RefCell::new(statuses.into()),
+                confirm,
+                confirm_calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl RewardsCanister for FakeRewards {
+        async fn get_participation_status(
+            &self,
+            _neuron_ids: Vec<NeuronId>,
+        ) -> Result<ParticipationStatus, String> {
+            self.statuses
+                .borrow_mut()
+                .pop_front()
+                .expect("unexpected get_participation_status call")
+        }
+
+        async fn confirm_participation(&self) -> Result<confirm_participation::Response, String> {
+            self.confirm_calls.set(self.confirm_calls.get() + 1);
+            self.confirm.clone()
+        }
+    }
+
+    fn ids(ns: &[u8]) -> Vec<NeuronId> {
+        ns.iter().map(|&n| NeuronId { id: vec![n; 32] }).collect()
+    }
+
+    /// A confirmation call that went through for the neurons `ns`.
+    fn confirmed(
+        ns: &[u8],
+        until: TimestampMillis,
+    ) -> Result<confirm_participation::Response, String> {
+        Ok(Ok(ConfirmParticipationSuccess {
+            neuron_ids: ids(ns),
+            confirmed_until: until,
+        }))
+    }
+
+    /// In the last 14 days of Q1: both neurons are confirmed until the end of Q1, and a
+    /// confirmation made now lasts until the end of Q2.
+    fn renewal_due() -> ParticipationStatus {
+        status(
+            Some(END_OF_Q2),
+            vec![neuron(1, Some(END_OF_Q1)), neuron(2, Some(END_OF_Q1))],
+        )
+    }
+
+    fn renewed() -> ParticipationStatus {
+        status(
+            Some(END_OF_Q2),
+            vec![neuron(1, Some(END_OF_Q2)), neuron(2, Some(END_OF_Q2))],
+        )
+    }
+
+    #[test]
+    fn a_failed_status_call_is_reported_without_confirming() {
+        let rewards = FakeRewards::new(
+            vec![Err("method not found".to_string())],
+            confirmed(&[1, 2], END_OF_Q2),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(rewards.confirm_calls.get(), 0);
+        assert_eq!(check.neurons_checked, 2);
+        assert_eq!(check.neurons_confirmed, 0);
+        assert_eq!(
+            check.error.as_deref(),
+            Some("get_participation_status failed: method not found")
+        );
+    }
+
+    #[test]
+    fn no_confirmation_while_the_current_one_lasts_as_long() {
+        let rewards = FakeRewards::new(vec![Ok(renewed())], confirmed(&[1, 2], END_OF_Q2));
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(rewards.confirm_calls.get(), 0);
+        assert_eq!(check.error, None);
+        assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q2));
+    }
+
+    #[test]
+    fn a_renewal_is_confirmed_and_read_back() {
+        let rewards = FakeRewards::new(
+            vec![Ok(renewal_due()), Ok(renewed())],
+            confirmed(&[1, 2], END_OF_Q2),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(rewards.confirm_calls.get(), 1);
+        assert_eq!(check.error, None);
+        assert_eq!(check.neurons_confirmed, 2);
+        assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q2));
+        assert!(check.unconfirmed_neuron_ids.is_empty());
+    }
+
+    #[test]
+    fn a_refused_confirmation_is_reported() {
+        let rewards = FakeRewards::new(
+            vec![Ok(renewal_due())],
+            Ok(Err(ConfirmParticipationError::RateLimited { retry_at: 99 })),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(rewards.confirm_calls.get(), 1);
+        assert_eq!(check.neurons_confirmed, 0);
+        assert_eq!(
+            check.error.as_deref(),
+            Some("confirm_participation refused: RateLimited { retry_at: 99 }")
+        );
+        assert_eq!(check.unconfirmed_neuron_ids.len(), 2);
+        assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q1));
+    }
+
+    #[test]
+    fn a_failed_confirmation_call_is_reported() {
+        let rewards = FakeRewards::new(
+            vec![Ok(renewal_due())],
+            Err("timeout, the outcome is unknown".to_string()),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(rewards.confirm_calls.get(), 1);
+        assert_eq!(check.neurons_confirmed, 0);
+        assert_eq!(
+            check.error.as_deref(),
+            Some("confirm_participation failed: timeout, the outcome is unknown")
+        );
+        assert_eq!(check.unconfirmed_neuron_ids.len(), 2);
     }
 
     #[test]
