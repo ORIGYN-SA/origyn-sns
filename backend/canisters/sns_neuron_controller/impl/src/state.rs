@@ -1,3 +1,4 @@
+use crate::types::goldao_participation::ParticipationCheck;
 use crate::types::neuron_policy::PolicyEnforcementReport;
 use crate::types::neurons::sns_neurons::SnsNeuronWithMetric;
 use crate::types::sns_neuron_manager::NeuronManager;
@@ -52,6 +53,12 @@ impl RuntimeState {
                 .goldao
                 .last_policy_enforcement
                 .clone(),
+            goldao_last_participation_check: self
+                .data
+                .neuron_managers
+                .goldao
+                .last_participation_check
+                .clone(),
         }
     }
 
@@ -69,6 +76,7 @@ pub struct Metrics {
     pub goldao_manager_reward_tokens: HashMap<TokenSymbol, TokenParams>,
     pub goldao_neuron_policy: Option<NeuronPolicy>,
     pub goldao_last_policy_enforcement: Option<PolicyEnforcementReport>,
+    pub goldao_last_participation_check: Option<ParticipationCheck>,
 }
 
 #[derive(CandidType, Deserialize, Serialize)]

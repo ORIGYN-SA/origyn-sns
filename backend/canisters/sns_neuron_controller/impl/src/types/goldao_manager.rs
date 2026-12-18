@@ -1,4 +1,7 @@
 use crate::state::read_state;
+use crate::types::goldao_participation::{
+    self, get_participation_status::MAX_NEURON_IDS, GoldDaoRewards, ParticipationCheck,
+};
 use crate::types::neuron_policy::PolicyEnforcementReport;
 use crate::types::neurons::sns_neurons::Neurons;
 use crate::types::sns_neuron_manager::{NeuronConfig, NeuronManager, NeuronRewardsManager};
@@ -10,11 +13,12 @@ use candid::CandidType;
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
 use serde::{Deserialize, Serialize};
+use sns_governance_canister::types::NeuronId;
 use sns_neuron_controller_api_canister::init::TokenParams;
 use sns_neuron_controller_api_canister::neuron_policy::NeuronPolicy;
 use sns_rewards_api_canister::subaccounts::REWARD_POOL_SUB_ACCOUNT_5Y;
 use std::collections::HashMap;
-use types::{CanisterId, TokenSymbol};
+use types::{CanisterId, TimestampMillis, TokenSymbol};
 
 const MIN_THRESHOLD_FEE_MULTIPLIER: u64 = 100;
 
@@ -47,6 +51,9 @@ pub struct GoldaoManager {
     /// Outcome of the last policy enforcement run.
     #[serde(default)]
     pub last_policy_enforcement: Option<PolicyEnforcementReport>,
+    /// Outcome of the last check of the confirmation of participation on Gold DAO.
+    #[serde(default)]
+    pub last_participation_check: Option<ParticipationCheck>,
 }
 
 impl GoldaoManager {
@@ -119,6 +126,7 @@ impl GoldaoManager {
             reward_tokens,
             neuron_policy: None,
             last_policy_enforcement: None,
+            last_participation_check: None,
         }
     }
 
@@ -139,6 +147,27 @@ impl GoldaoManager {
 
     fn get_sns_rewards_canister_id(&self) -> CanisterId {
         self.goldao_sns_rewards_canister_id
+    }
+
+    /// Keeps the cached neurons confirmed on Gold DAO's rewards canister, so they keep
+    /// their full share of the rewards (see `goldao_participation::renew_confirmation`).
+    /// Returns `None` when there are no cached neurons.
+    pub async fn renew_participation_confirmation(
+        &self,
+        now: TimestampMillis,
+    ) -> Option<ParticipationCheck> {
+        let neuron_ids: Vec<NeuronId> = self
+            .neurons
+            .all_neurons
+            .iter()
+            .filter_map(|neuron| neuron.id.clone())
+            .take(MAX_NEURON_IDS)
+            .collect();
+        if neuron_ids.is_empty() {
+            return None;
+        }
+        let rewards = GoldDaoRewards(self.get_sns_rewards_canister_id());
+        Some(goldao_participation::renew_confirmation(&rewards, neuron_ids, now).await)
     }
 }
 
@@ -202,6 +231,7 @@ impl From<GoldaoManagerConfig> for GoldaoManager {
             reward_tokens: config.reward_tokens,
             neuron_policy: config.neuron_policy,
             last_policy_enforcement: None,
+            last_participation_check: None,
         }
     }
 }

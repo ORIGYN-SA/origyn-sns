@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### [unreleased]
 
+#### Added
+
+- **Confirmation of participation on Gold DAO** : Gold DAO SNS motion 428 pays a GOLDAO neuron its full share of the weekly OGY, ICP, WTN and GLDT rewards only while the neuron is confirmed for the current quarter. Gold DAO's rewards canister (`iyehc`) runs sns_rewards 1.2.0 since December 2026, with enforcement from 1 February 2027, 00:00 UTC; without a confirmation, a neuron's share falls to zero over 28 days, and what it loses is not paid back after a late confirmation. The daily job now reads the status of the controller's neurons from Gold DAO's rewards canister (`iyehc`, sns_rewards 1.2.0 and later) and calls `confirm_participation` whenever a confirmation made now would last longer than the current one. That happens once a quarter, when Gold DAO's 14-day confirmation window opens, so the confirmation never runs out. One call confirms all of the controller's neurons. ORIGYN's neurons follow the neuron that ORIGYN DAO chose with proposal 199, which is the "I chose the neuron I follow" case of the motion; by adopting this upgrade, ORIGYN DAO confirms that choice every quarter. The first run after this upgrade confirms all 40 neurons until 30 June 2027 (Gold DAO's launch rule for confirmations made before 1 April 2027); the next confirmation follows from 17 June 2027, when the window before the end of the second quarter opens. The check also runs when the sync with Gold DAO's SNS governance fails, because it only needs the neurons of the last successful sync. A failed call is reported and the next daily run tries again. The result of each check is in `/metrics` under `goldao_last_participation_check`.
+
 ### [1.2.1] - 2026-11-19
 
 #### Fixed

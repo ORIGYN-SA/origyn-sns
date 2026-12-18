@@ -2,6 +2,7 @@
 
 pub mod collection_index;
 pub mod gldt_swap;
+pub mod gold_dao_rewards;
 pub mod icrc1;
 pub mod icrc1_icrc2_token;
 pub mod macros;
