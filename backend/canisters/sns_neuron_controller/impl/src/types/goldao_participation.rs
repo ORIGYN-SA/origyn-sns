@@ -80,6 +80,9 @@ pub mod get_participation_status {
 
 use get_participation_status::Response as ParticipationStatus;
 
+/// 100% in basis points.
+const FULL_SHARE_BPS: u16 = 10_000;
+
 /// Calls `get_participation_status` on Gold DAO's rewards canister. The calls in this
 /// module wait at most 300 seconds, so they can't hold up an upgrade of the controller.
 /// Both are safe to repeat: a timeout is reported and the next daily run checks again.
@@ -205,6 +208,31 @@ pub fn participation_check(
     }
 }
 
+/// Applies a confirmation that went through to a status read before it, the way Gold DAO
+/// records it: each confirmed neuron keeps the later of its date and the new one, and a
+/// neuron confirmed beyond `now` counts its full share again.
+fn apply_confirmation(
+    status: &mut ParticipationStatus,
+    success: &confirm_participation::ConfirmParticipationSuccess,
+    now: TimestampMillis,
+) {
+    for neuron in status
+        .neurons
+        .iter_mut()
+        .filter(|neuron| success.neuron_ids.contains(&neuron.neuron_id))
+    {
+        let confirmed_until = neuron
+            .confirmed_until
+            .map_or(success.confirmed_until, |current| {
+                current.max(success.confirmed_until)
+            });
+        neuron.confirmed_until = Some(confirmed_until);
+        if confirmed_until > now {
+            neuron.reward_share_bps = FULL_SHARE_BPS;
+        }
+    }
+}
+
 /// Reads the status of `neuron_ids` and confirms only when a confirmation made now would
 /// last longer than the current one. One confirmation covers every neuron of the
 /// controller, so the first `MAX_NEURON_IDS` neurons are enough to decide. Failures end
@@ -235,32 +263,38 @@ pub(crate) async fn renew_confirmation(
 
     info!("[participation] {to_confirm} neurons need a confirmation, confirming");
     let mut error = None;
-    let mut neurons_confirmed = 0;
+    let mut confirmation = None;
     match rewards.confirm_participation().await {
         Ok(Ok(success)) => {
-            neurons_confirmed = success.neuron_ids.len() as u32;
             info!(
-                "[participation] {neurons_confirmed} neurons confirmed until {}",
+                "[participation] {} neurons confirmed until {}",
+                success.neuron_ids.len(),
                 success.confirmed_until
             );
+            confirmation = Some(success);
         }
         Ok(Err(refused)) => error = Some(format!("confirm_participation refused: {refused:?}")),
         Err(err) => error = Some(format!("confirm_participation failed: {err}")),
     }
+    let neurons_confirmed = confirmation
+        .as_ref()
+        .map_or(0, |success| success.neuron_ids.len() as u32);
 
-    // Read the status again, so the report shows what Gold DAO recorded.
-    let status = if neurons_confirmed > 0 {
-        match rewards.get_participation_status(neuron_ids).await {
+    // Read the status again, so the report shows what Gold DAO recorded. If that fails,
+    // the report takes the confirmation into account on the status read before it.
+    let status = match &confirmation {
+        None => status,
+        Some(success) => match rewards.get_participation_status(neuron_ids).await {
             Ok(after) => after,
             Err(err) => {
                 error = Some(format!(
                     "get_participation_status after the confirmation failed: {err}"
                 ));
+                let mut status = status;
+                apply_confirmation(&mut status, success, now);
                 status
             }
-        }
-    } else {
-        status
+        },
     };
 
     let check = participation_check(&status, now, neurons_confirmed, error);
@@ -286,8 +320,6 @@ mod tests {
     const END_OF_Q1: TimestampMillis = 1_806_537_600_000;
     const END_OF_Q2: TimestampMillis = 1_814_400_000_000;
     const DAY: TimestampMillis = 24 * 60 * 60 * 1000;
-    /// 100% in basis points.
-    const FULL_SHARE_BPS: u16 = 10_000;
 
     fn neuron(n: u8, confirmed_until: Option<TimestampMillis>) -> NeuronParticipation {
         NeuronParticipation {
@@ -523,6 +555,45 @@ mod tests {
             Some("confirm_participation failed: timeout, the outcome is unknown")
         );
         assert_eq!(check.unconfirmed_neuron_ids.len(), 2);
+    }
+
+    #[test]
+    fn a_confirmation_counts_when_the_status_cant_be_read_again() {
+        let rewards = FakeRewards::new(
+            vec![Ok(renewal_due()), Err("timeout".to_string())],
+            confirmed(&[1, 2], END_OF_Q2),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), 7));
+
+        assert_eq!(check.neurons_confirmed, 2);
+        assert_eq!(
+            check.error.as_deref(),
+            Some("get_participation_status after the confirmation failed: timeout")
+        );
+        assert!(check.unconfirmed_neuron_ids.is_empty(), "{check:?}");
+        assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q2));
+    }
+
+    #[test]
+    fn without_a_second_status_only_the_confirmed_neurons_count_as_confirmed() {
+        // Neuron 1 has been losing its share since its confirmation ended; neuron 2 is
+        // not among the neurons Gold DAO confirmed, such as a neuron the controller got
+        // after Gold DAO's last daily update.
+        let mut decaying = neuron(1, Some(END_OF_Q1 - 14 * DAY));
+        decaying.reward_share_bps = 5_000;
+        let status = status(Some(END_OF_Q2), vec![decaying, neuron(2, Some(END_OF_Q1))]);
+        let rewards = FakeRewards::new(
+            vec![Ok(status), Err("timeout".to_string())],
+            confirmed(&[1], END_OF_Q2),
+        );
+
+        let check = block_on(renew_confirmation(&rewards, ids(&[1, 2]), END_OF_Q1 - DAY));
+
+        assert_eq!(check.neurons_confirmed, 1);
+        assert_eq!(check.unconfirmed_neuron_ids, vec![hex::encode([2u8; 32])]);
+        assert_eq!(check.earliest_confirmed_until, Some(END_OF_Q1));
+        assert_eq!(check.lowest_reward_share_bps, Some(FULL_SHARE_BPS));
     }
 
     #[test]
