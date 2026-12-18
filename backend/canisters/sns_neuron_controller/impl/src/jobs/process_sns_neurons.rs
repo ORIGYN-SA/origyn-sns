@@ -50,7 +50,30 @@ async fn run_async() {
         info!("Processing GOLDAO neurons were successful");
     }
 
+    // --- GOLDAO PARTICIPATION CONFIRMATION (Gold DAO SNS motion 428) ---
+    // Runs even when the processing above failed: the confirmation needs nothing from SNS
+    // governance, and the status check uses the neurons of the last successful sync.
+    renew_goldao_participation_confirmation().await;
+
     info!("Finished processing SNS neurons");
+}
+
+async fn renew_goldao_participation_confirmation() {
+    let (goldao_manager, now) =
+        read_state(|state| (state.data.neuron_managers.goldao.clone(), state.env.now()));
+    if let Some(check) = goldao_manager.renew_participation_confirmation(now).await {
+        info!(
+            "[GOLDAO] Participation: {} neurons checked, {} confirmed, earliest confirmation end {:?}, lowest reward share {:?} bps",
+            check.neurons_checked,
+            check.neurons_confirmed,
+            check.earliest_confirmed_until,
+            check.lowest_reward_share_bps
+        );
+        // Only this field, so the rest of the manager keeps what the processing wrote.
+        mutate_state(|state| {
+            state.data.neuron_managers.goldao.last_participation_check = Some(check)
+        });
+    }
 }
 
 pub(crate) async fn fetch_and_process_neurons(neuron_manager: &mut NeuronManagerEnum) -> Result<(), String> {
