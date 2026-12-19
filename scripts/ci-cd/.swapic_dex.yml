@@ -15,23 +15,22 @@
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
 #   no swapic_dex id on ic.
 #
-# The launch on ic is the tag pipeline of swapic_dex-vX.Y.Z-install, whose manual jobs run in
-# this order, each once the proposal of the one before it is adopted (each checks that on the
-# IC first and stops otherwise):
-#   1. swapic_dex production hand over: the pipeline key hands the empty canister to SNS root
-#      and proposes RegisterDappCanisters;
-#   2. swapic_dex production deploy: proposes the install, mode install, with the Init argument
-#      (its one guardian key is the production pipeline key of
-#      scripts/canister-deploy/swapic_dex-guardians-ic.did);
-#   3. swapic_dex production register functions: proposes the three SNS functions of the DEX;
-#   4. swapic_dex production approve tokens: proposes the approval of the tokens of
-#      scripts/canister-deploy/swapic_dex-tokens-ic.txt; its adoption opens the DEX;
-#   and swapic_dex production check, which only reads, after each step that changed the DEX.
-# No step sends a proposal while one of its own is still open. swapic_dex production pause, the
-# pause button, and swapic_dex production unpause, which proposes the vote that unpauses, are in
-# every release tag pipeline. A later release tag
-# swapic_dex-vX.Y.Z proposes an upgrade, any SNS function still missing, and the tokens added to
-# the list.
+# The launch on ic is the tag pipeline of swapic_dex-vX.Y.Z-install, in two rounds of votes
+# (scripts/canister-deploy/swapic_dex-sns-setup.sh):
+#   1. swapic_dex production launch: the pipeline key installs this tag's wasm into the empty
+#      canister with the Init argument (its one guardian key is the production pipeline key of
+#      scripts/canister-deploy/swapic_dex-guardians-ic.did), hands it to SNS root and proposes
+#      RegisterDappCanisters, which is the vote on the code, and the SNS functions settings and
+#      safety;
+#   2. swapic_dex production approve tokens: once those are adopted, proposes the approval of
+#      the tokens of scripts/canister-deploy/swapic_dex-tokens-ic.txt; its adoption opens the
+#      DEX;
+#   and swapic_dex production check, which only reads, after each round.
+# No step sends a proposal while one of its own is still open. Every release tag pipeline has
+# swapic_dex production pause, the pause button, and swapic_dex production unpause, which
+# proposes the vote that unpauses. A later release tag swapic_dex-vX.Y.Z proposes an upgrade and
+# the tokens added to the list; its job swapic_dex production register functions adds the
+# treasury function the day the protocol fee is turned on, or repairs a missing one.
 # The integration-test build and the integration tests of swapic_dex stay in
 # .integration_tests.yml.
 
@@ -180,17 +179,16 @@ swapic_dex github release:
     deployment_tier: production
     action: start
 
-# Submits the SNS proposal that upgrades swapic_dex (a tag swapic_dex-vX.Y.Z), or that installs
-# it into its empty canister (the tag swapic_dex-vX.Y.Z-install, once the hand over is adopted),
-# by hand, after every earlier stage passed, the integration tests included. It runs once: no
-# retry.
+# Submits the SNS proposal that upgrades swapic_dex (a tag swapic_dex-vX.Y.Z), by hand, after
+# every earlier stage passed, the integration tests included. It runs once: no retry.
 swapic_dex production deploy:
   stage: deploy
   interruptible: false
   retry: 0
   resource_group: production
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
+    # The first install is the job swapic_dex production launch, not an install proposal
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+$/'
       when: manual
   variables:
     TARGET_NETWORK: ic
@@ -206,8 +204,6 @@ swapic_dex production deploy:
         exit 1
       fi
     - !reference [.import dfx identity, before_script]
-    # The install argument is encoded with the Candid types of can.did
-    - !reference [.include didc, before_script]
   script:
     # Stop unless the wasm is the one the production build made and gated
     - sha256sum -c backend/canisters/swapic_dex/target/wasm32-unknown-unknown/release/swapic_dex_canister.wasm.gz.sha256
@@ -236,32 +232,36 @@ swapic_dex production deploy:
     deployment_tier: production
     action: start
 
-# 1. Hands the empty canister to the ORIGYN SNS: once it checked that the install proposal of
-# this tag can be built (the guardians file and the CHANGELOG section), the pipeline key, one of
-# its controllers, sets its freezing threshold and heap limit, adds SNS root as a controller,
-# and proposes RegisterDappCanisters.
-swapic_dex production hand over:
+# 1. The launch, round 1: installs this tag's wasm into the empty canister with the pipeline key,
+# sets its freezing threshold and heap limit, adds SNS root as a controller, and proposes
+# RegisterDappCanisters and the SNS functions settings and safety. It checks everything before
+# the first change, and skips what is done already, so it may run again.
+swapic_dex production launch:
   extends: .swapic_dex production step
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+-install$/'
       when: manual
-  dependencies: []
+  dependencies: ["swapic_dex production build"]
   script:
-    - scripts/canister-deploy/swapic_dex-sns-setup.sh hand-over ic
+    - scripts/canister-deploy/swapic_dex-sns-setup.sh launch ic
 
-# 3. Once the install proposal has executed (the DEX runs this tag's wasm), proposes the three
-# SNS functions of the DEX that are not registered yet: settings, safety and treasury actions.
-# A later release's pipeline has it too, for a function still missing after an upgrade.
+# Proposes the SNS functions that SWAPIC_DEX_FUNCTIONS names (settings, safety, treasury) and
+# that are not registered yet, for the code the DEX runs. The launch proposes settings and
+# safety; run this with SWAPIC_DEX_FUNCTIONS=treasury the day the protocol fee is turned on, or
+# to repair a function the launch did not get.
 swapic_dex production register functions:
   extends: .swapic_dex production step
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
       when: manual
   dependencies: ["swapic_dex production build"]
+  variables:
+    SWAPIC_DEX_FUNCTIONS: "settings safety"
   script:
     - scripts/canister-deploy/swapic_dex-sns-setup.sh functions ic
 
-# 4. Once the settings function is registered, proposes the approval of the tokens of the list
+# 2. The launch, round 2: once the DEX is registered (SNS root its only controller, running this
+# tag's wasm) and the settings function exists, proposes the approval of the tokens of the list
 # that the DEX has not approved yet, at most 20 per proposal. At the launch its adoption opens
 # the DEX; in a later release it proposes the tokens added to the list since.
 swapic_dex production approve tokens:
@@ -269,7 +269,7 @@ swapic_dex production approve tokens:
   rules:
     - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
       when: manual
-  dependencies: []
+  dependencies: ["swapic_dex production build"]
   script:
     - scripts/canister-deploy/swapic_dex-sns-setup.sh approve-tokens ic
 

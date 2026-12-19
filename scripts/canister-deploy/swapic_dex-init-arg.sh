@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# Shared by deploy-swapic_dex.sh, which proposes or installs the Init argument, and
-# swapic_dex-check.sh, which checks that the installed config equals it. Both source it after
+# Shared by swapic_dex-sns-setup.sh, whose launch installs the Init argument on ic,
+# deploy-swapic_dex.sh, which installs it on staging, and swapic_dex-check.sh, which checks that
+# the installed config equals it. Both source it after
 # scripts/extract_commit_tag_data_and_commit_sha.sh, which sets BUILD_VERSION and COMMIT_SHA.
 
 # The fee tiers of the first install (01-rollout 1.4): 0.01%, 0.05%, 0.3% and 1%.

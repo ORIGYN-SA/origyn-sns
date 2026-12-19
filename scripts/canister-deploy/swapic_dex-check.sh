@@ -8,7 +8,7 @@
 #   ledgers   each approved ledger's code and controllers against what was approved.
 # On ic, in the tag pipeline of a release, the DEX must also run this tag's wasm with SNS root
 # as its only controller, and after the first install (an -install tag) its config must equal
-# the Init argument the install proposal carried. It fails when any check fails.
+# the Init argument the launch installed. It fails when any check fails.
 
 NETWORK=$1
 TOOL=${SWAPIC_DEX_CHECK:-target/release/swapic_dex_check}
