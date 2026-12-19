@@ -93,6 +93,7 @@ if [[ $DEX_CONTROLLERS != "$SNS_ROOT" ]]; then
 fi
 
 swapic_dex_ic_init_argument
+swapic_dex_guardians_include_pipeline_key
 ARGUMENTS=$IC_INIT_ARGUMENT
 
 # quill encodes Candid text without types: the argument is encoded by didc with the init type

@@ -13,7 +13,8 @@ SWAPIC_DEX_FEE_TIERS='vec {
   }'
 
 # The guardian keys of the first install on ic: one to three principals, reviewed in the merge
-# request that changes the file.
+# request that changes the file. The production pipeline key must be one of them, since the pause
+# button (swapic_dex-pause.sh) signs with it.
 SWAPIC_DEX_GUARDIANS_FILE="scripts/canister-deploy/swapic_dex-guardians-ic.did"
 
 # Prints the Init argument: $1 test_mode, $2 the governance principal, $3 the guardians (a vec).
@@ -54,4 +55,15 @@ swapic_dex_ic_init_argument() {
     exit 1
   fi
   IC_INIT_ARGUMENT=$(swapic_dex_init_argument false "$governance" "$guardians")
+}
+
+# Stops unless the guardians file names the key this job signs with, the production pipeline
+# key: without it the DEX would have no pause the pipeline can press. Call it as a command.
+swapic_dex_guardians_include_pipeline_key() {
+  local pipeline
+  pipeline=$(dfx identity get-principal) || exit 1
+  if ! grep -v '^ *//' "$SWAPIC_DEX_GUARDIANS_FILE" | grep -qF "principal \"$pipeline\""; then
+    echo "Error: $SWAPIC_DEX_GUARDIANS_FILE does not name the pipeline key $pipeline, which the pause button signs with." >&2
+    exit 1
+  fi
 }

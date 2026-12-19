@@ -7,13 +7,13 @@
 # Ledger kind (the DEX's LedgerKind): Dfinity only for a ledger that runs DFINITY's ledger code,
 # whose lost transfer replies the DEX may send again; Other waits for an SNS upgrade instead,
 # which is always safe. Dfinity here: the ICP ledger, the chain-key ledgers of NNS root and the
-# SNS ledgers (OGY, GOLDAO), checked on 2026-12-17 by module hash (they share the hashes of
-# DFINITY's ledger releases). GLDT and VCHF run other hashes, so they are Other until someone
-# checks their code.
+# SNS ledgers (OGY, GOLDAO, and CHAT, OpenChat's token), checked by module hash on 2026-12-17
+# (CHAT on 2026-12-19): they share the hashes of DFINITY's ledger releases. GLDT and VCHF run
+# other hashes, so they are Other until someone checks their code.
 #
 # Launch tokens (01-rollout 1.4, 14-open 22): ICP, ckBTC, ckETH, every other chain-fusion
 # token (the 12 ckERC20 tokens of the ckETH minter on 2026-12-17, ckDOGE and ckSOL), OGY, GLDT,
-# the Gold DAO token and VCHF.
+# the Gold DAO token, VCHF and CHAT.
 ryjl3-tyaaa-aaaaa-aaaba-cai Dfinity ICP
 mxzaz-hqaaa-aaaar-qaada-cai Dfinity ckBTC
 ss2fx-dyaaa-aaaar-qacoq-cai Dfinity ckETH
@@ -33,5 +33,6 @@ efmc5-wyaaa-aaaar-qb3wa-cai Dfinity ckDOGE
 ls5lp-lqaaa-aaaar-qb5oa-cai Dfinity ckSOL
 lkwrt-vyaaa-aaaaq-aadhq-cai Dfinity OGY
 tyyy3-4aaaa-aaaaq-aab7a-cai Dfinity GOLDAO
+2ouva-viaaa-aaaaq-aaamq-cai Dfinity CHAT
 6c7su-kiaaa-aaaar-qaira-cai Other GLDT
 ly36x-wiaaa-aaaai-aqj7q-cai Other VCHF

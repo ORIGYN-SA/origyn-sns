@@ -21,12 +21,14 @@
 #   1. swapic_dex production hand over: the pipeline key hands the empty canister to SNS root
 #      and proposes RegisterDappCanisters;
 #   2. swapic_dex production deploy: proposes the install, mode install, with the Init argument
-#      (the guardian keys of scripts/canister-deploy/swapic_dex-guardians-ic.did);
+#      (its one guardian key is the production pipeline key of
+#      scripts/canister-deploy/swapic_dex-guardians-ic.did);
 #   3. swapic_dex production register functions: proposes the three SNS functions of the DEX;
 #   4. swapic_dex production approve tokens: proposes the approval of the tokens of
 #      scripts/canister-deploy/swapic_dex-tokens-ic.txt; its adoption opens the DEX;
 #   and swapic_dex production check, which only reads, after each step that changed the DEX.
-# No step sends a proposal while one of its own is still open. A later release tag
+# No step sends a proposal while one of its own is still open. swapic_dex production pause, the
+# pause button, is in every release tag pipeline from the first install on. A later release tag
 # swapic_dex-vX.Y.Z proposes an upgrade, any SNS function still missing, and the tokens added to
 # the list.
 # The integration-test build and the integration tests of swapic_dex stay in
@@ -270,6 +272,35 @@ swapic_dex production approve tokens:
   script:
     - scripts/canister-deploy/swapic_dex-sns-setup.sh approve-tokens ic
 
+# The pause button: guardian_pause with the production pipeline key, the DEX's guardian key
+# (scripts/canister-deploy/swapic_dex-pause.sh). By default it pauses the five switches; set
+# SWAPIC_DEX_PAUSE when running it to pause less (switch names, ledger ids or symbols of the
+# token list). It needs only dfx and the key, nothing downloaded. Only an SNS vote unpauses. As
+# with the gldt bridge pause, any release tag's
+# pipeline has it, it waits for no other job and no resource group, its environment action is
+# access (so "Prevent outdated deployment jobs" never blocks an older pipeline's button), and it
+# keeps the runner retry: pausing twice changes nothing.
+swapic_dex production pause:
+  stage: deploy
+  interruptible: false
+  needs: []
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_dex-v\d+\.\d+\.\d+(-install)?$/'
+      when: manual
+      allow_failure: true
+  variables:
+    TARGET_NETWORK: ic
+    PEM_FILE: "${PEM_FILE_PRODUCTION}"
+    SWAPIC_DEX_PAUSE: "all"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+  script:
+    - scripts/canister-deploy/swapic_dex-pause.sh ic
+  environment:
+    name: production/swapic_dex
+    deployment_tier: production
+    action: access
+
 # Checks the live DEX with the check tool: its event log, state and queries (and, after the
 # first install, its config against the Init argument), its solvency, and its ledgers. It only
 # reads: no key. Run it after each step that changed the DEX, and before a vote.
@@ -345,6 +376,31 @@ swapic_dex staging approve tokens:
     name: staging/swapic_dex
     deployment_tier: staging
     action: start
+
+# The pause button of the staging DEX, with the staging pipeline key, its guardian after a
+# staging reinstall: the same script as the production pause, to try the button on staging.
+swapic_dex staging pause:
+  stage: deploy
+  interruptible: false
+  needs: []
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      when: manual
+      allow_failure: true
+  variables:
+    TARGET_NETWORK: staging
+    PEM_FILE: "${PEM_FILE_STAGING}"
+    SWAPIC_DEX_PAUSE: "all"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+  script:
+    - scripts/canister-deploy/swapic_dex-pause.sh staging
+  environment:
+    name: staging/swapic_dex
+    deployment_tier: staging
+    action: access
 
 # Checks the staging DEX with the check tool. It only reads: no key.
 swapic_dex staging check:

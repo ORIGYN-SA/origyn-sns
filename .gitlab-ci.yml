@@ -9,9 +9,9 @@ default:
   # A job runs again after a runner failure, unless it sends an SNS proposal,
   # publishes a release or deploys to production: those jobs set "retry: 0"
   # (h25.1). A rerun after the proposal was sent would submit a second one,
-  # and a production change runs again only by hand. The gldt bridge pause
-  # jobs keep the retry on purpose: a pause must go through, and a second
-  # pause transaction only reverts.
+  # and a production change runs again only by hand. The gldt bridge and
+  # swapic_dex pause jobs keep the retry on purpose: a pause must go
+  # through, and a second pause only reverts or changes nothing.
   retry:
     max: 2
     when:

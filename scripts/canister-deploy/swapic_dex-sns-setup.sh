@@ -69,6 +69,7 @@ hand_over() {
   . ./scripts/extract_commit_tag_data_and_commit_sha.sh swapic_dex ic
   . ./scripts/canister-deploy/swapic_dex-init-arg.sh
   swapic_dex_ic_init_argument
+  swapic_dex_guardians_include_pipeline_key
   ./scripts/parse_changelog.sh swapic_dex "$VERSION" backend || exit 1
   rm -f CHANGELOG.md
 
