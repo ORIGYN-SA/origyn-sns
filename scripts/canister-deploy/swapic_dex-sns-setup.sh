@@ -253,9 +253,15 @@ approve_batch() {
   hex=$(didc encode -d "$DID_FILE" -t "(vec SettingsAction)" "($1)") || exit 1
   didc decode -d "$DID_FILE" -t "(vec SettingsAction)" "$hex" || exit 1
   if [[ $CHAIN_NETWORK == "staging" ]]; then
+    local validation
+    validation=$(dfx canister call "$DEX_ID" validate_settings_actions "$hex" --type raw --network ic --output json --candid "$DID_FILE") || exit 1
+    if ! jq -e '.Ok' <<< "$validation" > /dev/null; then
+      echo "Error: the staging DEX refused the batch: $validation" >&2
+      exit 1
+    fi
     echo "The staging DEX's own check of the batch:"
-    dfx canister call "$DEX_ID" validate_settings_actions "$hex" --type raw --network ic || exit 1
-    dfx canister call "$DEX_ID" settings_actions "$hex" --type raw --network ic || exit 1
+    jq -r '.Ok' <<< "$validation"
+    dfx canister call "$DEX_ID" settings_actions "$hex" --type raw --network ic --candid "$DID_FILE" || exit 1
     return
   fi
   local summary
