@@ -49,7 +49,8 @@ fn open_of(c: &CustodyEnv, token: Token) -> u32 {
 }
 
 /// Checks `measured` against the number this file records for `name`: at most 10% above it.
-/// The numbers were measured on 2026-12-11 with the default limits.
+/// The number was measured in CI on 2026-12-20 (pipeline 66273), after the fix rounds of
+/// 2026-12-16 and 2026-12-17, with the default limits.
 fn recorded(name: &str, measured: u128, recorded: u128) {
     println!("cost: {name}: {measured} instructions (recorded {recorded})");
     assert!(
@@ -206,7 +207,7 @@ fn fix_deposit_cost_does_not_grow_with_waiting_entries() {
         recorded(
             "deposit on another ledger, with its allowance read",
             read_first,
-            1_050_807,
+            1_203_266,
         );
 
         let payers: Vec<Account> = (0..PAYERS).map(|n| payer(10 + n)).collect();

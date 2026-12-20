@@ -36,8 +36,9 @@ const SWAP_STEP_CEILING: u32 = 10_000;
 const QUOTE_STEP_CEILING: u32 = 16_000;
 
 /// Checks `measured` against the number this file records for `name`: at most 10% above it.
-/// The numbers were measured on 2026-12-16 with the default limits, after the deposit-first
-/// wallet swaps.
+/// The numbers of `the_calls_cost_what_they_were_measured_at` were measured in CI on
+/// 2026-12-20 (pipeline 66273), after the fixes of 2026-12-17; the others on 2026-12-16. All
+/// with the default limits, after the deposit-first wallet swaps.
 fn recorded(name: &str, measured: u128, recorded: u128) {
     println!("cost: {name}: {measured} instructions (recorded {recorded})");
     assert!(
@@ -72,12 +73,12 @@ fn the_calls_cost_what_they_were_measured_at() {
         let (reply, cost) =
             c.instructions_of::<_, deposit::Response>(payer.owner, "deposit", &args, 1);
         assert!(reply.is_ok(), "{reply:?}");
-        recorded("deposit", cost, 1_465_634);
+        recorded("deposit", cost, 1_533_023);
         let args = CustodyEnv::withdraw_args(token, 1_000, payer, None);
         let (reply, cost) =
             c.instructions_of::<_, withdraw::Response>(payer.owner, "withdraw", &args, 1);
         assert!(reply.is_ok(), "{reply:?}");
-        recorded("withdraw", cost, 1_629_842);
+        recorded("withdraw", cost, 1_678_325);
 
         // Swaps from and to a DEX balance, at price 1: two loop passes a hop at most.
         c.deposit_ok(tokens[0], payer, 100_000_000);
@@ -91,8 +92,8 @@ fn the_calls_cost_what_they_were_measured_at() {
             assert!(reply.is_ok(), "{reply:?}");
             cost
         };
-        recorded("one-hop swap", swap_cost(1), 1_460_668);
-        recorded("four-hop swap", swap_cost(4), 2_173_173);
+        recorded("one-hop swap", swap_cost(1), 1_503_864);
+        recorded("four-hop swap", swap_cost(4), 2_192_414);
         // The same four hops from a wallet to a wallet: one engine pass, after the deposit,
         // and two ledger calls.
         let path: Vec<(Token, u32)> = tokens[1..].iter().map(|t| (*t, FEE_MEDIUM)).collect();
@@ -101,7 +102,7 @@ fn the_calls_cost_what_they_were_measured_at() {
         let args = swap_args(route, from_wallet(payer), to_wallet(payer));
         let (reply, cost) = c.instructions_of::<_, swap::Response>(payer.owner, "swap", &args, 2);
         assert!(reply.is_ok(), "{reply:?}");
-        recorded("four-hop swap, wallet to wallet", cost, 2_618_921);
+        recorded("four-hop swap, wallet to wallet", cost, 2_705_614);
 
         // Add and remove, from and to a DEX balance.
         let pool = Pool::new(tokens[1], tokens[2], FEE_MEDIUM);
@@ -116,7 +117,7 @@ fn the_calls_cost_what_they_were_measured_at() {
         let (opened, cost) =
             c.instructions_of::<_, open_position::Response>(payer.owner, "open_position", &args, 0);
         let id = opened.expect("the open failed").position_id;
-        recorded("open a position", cost, 3_948_351);
+        recorded("open a position", cost, 4_010_195);
         let args = remove_args(id, None, to_dex(payer));
         let (removed, cost) = c.instructions_of::<_, remove_liquidity::Response>(
             payer.owner,
@@ -125,9 +126,12 @@ fn the_calls_cost_what_they_were_measured_at() {
             0,
         );
         assert!(removed.is_ok(), "{removed:?}");
-        recorded("remove a position", cost, 2_499_305);
+        recorded("remove a position", cost, 2_531_242);
 
         // An event append: a pool's creation less the same call refused once the pool exists.
+        // The refusal comes before the log's exit share is read, so the difference also holds
+        // the two reads of it, before the commit and in it, each over the 255 memory sizes of
+        // the memory manager.
         let pool = Pool::new(tokens[0], tokens[2], FEE_MEDIUM);
         let args = CreatePoolArgs {
             pool: pool.key,
@@ -140,11 +144,11 @@ fn the_calls_cost_what_they_were_measured_at() {
         let (refused, checks) =
             c.instructions_of::<_, create_pool::Response>(creator, "create_pool", &args, 0);
         assert!(refused.is_err(), "{refused:?}");
-        recorded("create_pool", commit, 1_075_626);
+        recorded("create_pool", commit, 1_123_646);
         recorded(
             "event append (create_pool less its refusal)",
             commit - checks,
-            149_586,
+            181_989,
         );
     });
 }
