@@ -71,6 +71,10 @@ integration-test build:
 
 integration tests:
   stage: integration_testing
+  # Above the project's 1 hour. Measured on 2026-12-20 (pipeline 66270, 2 CPUs): the compile
+  # takes 5 minutes, the suites of the other canisters 15, and the swapic_dex suite (179
+  # tests) about 45, so the job needs about 65 to 75 minutes.
+  timeout: 2h
   variables:
     # Measured on 2026-11-16: the tests use between 3.6 and 4.45 GiB. The
     # request has to stay this high, two of these jobs do not fit on the node.
