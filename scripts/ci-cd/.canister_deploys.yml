@@ -62,6 +62,8 @@ $[[ inputs.src-folder ]] staging deploy:
 $[[ inputs.src-folder ]] production deploy:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): a rerun after quill sent the proposal would submit a second one.
+  retry: 0
   resource_group: production
   rules:
     - if: $CI_COMMIT_TAG =~ '/^$[[ inputs.src-folder ]]-v\d+\.\d+\.\d+(-reinstall)?$/'
@@ -91,9 +93,22 @@ $[[ inputs.src-folder ]] production deploy:
     deployment_tier: production
     action: start
 
+# Publishes the GitHub release of a release tag, <canister>-vX.Y.Z or
+# <canister>-vX.Y.Z-reinstall, by hand, with scripts/github-release-canister.sh.
+# It takes the GitHub steps of the swapic_dex release
+# (scripts/github-release-functions.sh). GitLab's mirror copies the tags to
+# ORIGYN-SA/origyn-sns (checked 2026-12-12), the repository GITHUB_REPO must
+# name, and the release takes the mirror's tag, on the commit this pipeline
+# built (h25.2): while the mirror has not copied the tag, nothing is written
+# and the job asks to be run again later. The release is made as a draft on
+# that commit, gets its files, each checked, and is published only if the tag
+# is still on the commit; the job looks at the tag once more after. It deletes
+# only its own draft, never a public release: it asks for a check by hand.
 $[[ inputs.src-folder ]] github release:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): after a failure, a person checks the release on GitHub first.
+  retry: 0
   resource_group: github_release
   rules:
     - if: $CI_COMMIT_TAG =~ '/^$[[ inputs.src-folder ]]-v\d+\.\d+\.\d+(-reinstall)?$/'
@@ -113,66 +128,8 @@ $[[ inputs.src-folder ]] github release:
   before_script:
     - apt-get update && apt-get install -y curl jq
   script:
-    - |
-      if [ -z "$GITHUB_TOKEN" ] || [ -z "$GITHUB_REPO" ]; then
-        echo "GITHUB_TOKEN or GITHUB_REPO is not set, see the comment on this job in scripts/ci-cd/.canister_deploys.yml"
-        exit 1
-      fi
-
-      SRC_FOLDER="$[[ inputs.src-folder ]]"
-      WASM_PATH="backend/canisters/${SRC_FOLDER}/target/wasm32-unknown-unknown/release/${SRC_FOLDER}_canister.wasm.gz"
-      DID_PATH="backend/canisters/${SRC_FOLDER}/api/can.did"
-
-      if [ ! -f "$WASM_PATH" ]; then
-        echo "Wasm file not found: $WASM_PATH"
-        exit 1
-      fi
-
-      if [ ! -f "$DID_PATH" ]; then
-        echo "DID file not found: $DID_PATH — skipping DID upload"
-        HAS_DID=false
-      else
-        HAS_DID=true
-      fi
-
-      RELEASE_NAME="Release $CI_COMMIT_TAG"
-
-      # --fail-with-body: an error answer of GitHub fails the job and is shown.
-      # Without it curl exits with 0 and the job went on with an empty upload URL.
-      RELEASE_RESPONSE=$(curl -sS --fail-with-body -X POST \
-        -H "Authorization: token $GITHUB_TOKEN" \
-        -H "Accept: application/vnd.github.v3+json" \
-        "https://api.github.com/repos/$GITHUB_REPO/releases" \
-        -d "{
-          \"tag_name\": \"$CI_COMMIT_TAG\",
-          \"name\": \"$RELEASE_NAME\",
-          \"body\": \"Release automatic from GitLab CI\",
-          \"draft\": false,
-          \"prerelease\": false
-        }") || { echo "GitHub did not create the release:"; echo "$RELEASE_RESPONSE"; exit 1; }
-
-      UPLOAD_URL=$(echo "$RELEASE_RESPONSE" | jq -r '.upload_url // empty' | sed 's/{?name,label}//')
-      if [ -z "$UPLOAD_URL" ]; then
-        echo "The answer of GitHub has no upload_url:"
-        echo "$RELEASE_RESPONSE"
-        exit 1
-      fi
-
-      echo "Uploading $WASM_PATH..."
-      curl -sS --fail-with-body -X POST \
-        -H "Authorization: token $GITHUB_TOKEN" \
-        -H "Content-Type: application/octet-stream" \
-        --data-binary @"$WASM_PATH" \
-        "$UPLOAD_URL?name=${SRC_FOLDER}_canister.wasm.gz"
-
-      if [ "$HAS_DID" = true ]; then
-        echo "Uploading $DID_PATH..."
-        curl -sS --fail-with-body -X POST \
-          -H "Authorization: token $GITHUB_TOKEN" \
-          -H "Content-Type: application/octet-stream" \
-          --data-binary @"$DID_PATH" \
-          "$UPLOAD_URL?name=can.did"
-      fi
+    # The token reaches curl in a header file, and every call has its timeouts.
+    - scripts/github-release-canister.sh "$[[ inputs.src-folder ]]"
   environment:
     name: github_release
     deployment_tier: production

@@ -31,3 +31,26 @@ rust unit tests:
       changes: *rust_unit_test_changes
   script:
     - cargo test --workspace --exclude integration_tests
+
+# swapic_dex_core holds the DEX's money math. Its tests run a second time in release mode,
+# the mode of the canister build, so an optimization or an overflow check that only release
+# builds have (overflow checks stay on there, see Cargo.toml) cannot hide from them.
+swapic_dex core release tests:
+  stage: test
+  extends: .rust template
+  variables:
+    KUBERNETES_MEMORY_REQUEST: "2Gi"
+    KUBERNETES_MEMORY_LIMIT: "5Gi"
+    KUBERNETES_CPU_REQUEST: "1"
+    KUBERNETES_CPU_LIMIT: "2"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: &swapic_dex_core_changes
+        - "Cargo.{lock,toml}"
+        - "rust-toolchain"
+        - "backend/canisters/swapic_dex/core/**/*.{rs,toml}"
+        - "scripts/ci-cd/.canister_unit_test_coverage.yml"
+    - if: $CI_COMMIT_REF_NAME == "develop"
+      changes: *swapic_dex_core_changes
+  script:
+    - cargo test -p swapic_dex_core --release

@@ -6,6 +6,12 @@ default:
   interruptible: true
   before_script:
     - dfx --version
+  # A job runs again after a runner failure, unless it sends an SNS proposal,
+  # publishes a release or deploys to production: those jobs set "retry: 0"
+  # (h25.1). A rerun after the proposal was sent would submit a second one,
+  # and a production change runs again only by hand. The gldt bridge and
+  # swapic_dex pause jobs keep the retry on purpose: a pause must go
+  # through, and a second pause only reverts or changes nothing.
   retry:
     max: 2
     when:
@@ -75,6 +81,9 @@ include:
   - local: scripts/ci-cd/.canister_builds.yml
     inputs:
       src-folder: gldt_swap
+  # swapic_dex has a CI file of its own: its builds, the export gate of its wasm, the unit
+  # tests of its integration-test code, and its release path from swapic_dex-vX.Y.Z tags.
+  - local: scripts/ci-cd/.swapic_dex.yml
 
   # Canister generate declaration
   # - local: scripts/ci-cd/.generate_declaration.yml
@@ -150,7 +159,8 @@ release tag is on master:
   before_script:
     - git --version
   rules:
-    - if: $CI_COMMIT_TAG =~ '/^[a-zA-Z0-9_]+-v\d+\.\d+\.\d+(-reinstall)?$/'
+    # (swapic_dex-vX.Y.Z-install: the first install of the empty swapic_dex canister)
+    - if: $CI_COMMIT_TAG =~ '/^([a-zA-Z0-9_]+-v\d+\.\d+\.\d+(-reinstall)?|swapic_dex-v\d+\.\d+\.\d+-install)$/'
     # A change to this file is tried on its merge request. Without a tag the
     # job only reports and never fails.
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -196,10 +206,23 @@ rust lint:
 #
 # Every deploy job, frontend or backend, has an environment of its own named
 # "<tier>/<canister>" (staging/, preprod/, production/). The production key and
-# proposer neuron (PEM_FILE_PRODUCTION, SNS_PROPOSER_NEURON_ID_PRODUCTION) can
-# then be limited to the environment scope "production/*" in the GitLab
-# settings, so only the production deploy jobs receive them. Build jobs must
-# keep environment names outside "production/".
+# proposer neuron (PEM_FILE_PRODUCTION, SNS_PROPOSER_NEURON_ID_PRODUCTION) are
+# limited to the environment scope "production/*" in the GitLab settings, so
+# only the production deploy jobs receive them. Build jobs must keep
+# environment names outside "production/".
+#
+# Both variables are also Protected, so only pipelines of protected branches
+# and tags receive them, and they must stay Protected. The environment scope
+# alone does not keep the key from other branches: each branch's own CI file
+# chooses the environment names of its jobs, so a job on any branch can name
+# an environment under "production/".
+#
+# Protected variables still reach every protected branch, develop included: a
+# job that develop's CI file puts under "production/" would get the key. So
+# production/* is also a GitLab Protected Environment whose deployers are
+# restricted to the people who release (owner confirmed 2026-12-12), and it
+# must stay one: only they can run a job under "production/", whatever branch
+# it is on.
 
 ogy dashboard staging:
   stage: deploy
@@ -262,6 +285,9 @@ ogy dashboard preprod:
 ogy dashboard production:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): a rerun after the proposal was sent would
+  # submit a second one.
+  retry: 0
   resource_group: frontend production deployment
   variables:
     CANISTER_NAME: "ogy_dashboard"
@@ -313,6 +339,10 @@ ogy landing page staging:
 ogy landing page production:
   stage: deploy
   interruptible: false
+  # Deploys the site to production on its own when its tag is created, and
+  # sends no proposal. No automatic rerun (h25.1): after a runner failure,
+  # someone runs it again by hand.
+  retry: 0
   resource_group: frontend production deployment
   variables:
     CANISTER_NAME: "origyn_landing_page"

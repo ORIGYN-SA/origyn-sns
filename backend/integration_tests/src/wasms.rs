@@ -37,6 +37,7 @@ lazy_static! {
     pub static ref COLLECTION_INDEX: CanisterWasm = get_internal_canister_wasm("collection_index");
     pub static ref BUYBACK_BURN: CanisterWasm = get_internal_canister_wasm("dex_interaction");
     pub static ref GLDT_SWAP: CanisterWasm = get_internal_canister_wasm("gldt_swap");
+    pub static ref SWAPIC_DEX: CanisterWasm = get_internal_canister_wasm("swapic_dex");
 
     // SNS wasms
     pub static ref SNS_SWAP: CanisterWasm = get_canister_wasm_gz("sns_swap");
