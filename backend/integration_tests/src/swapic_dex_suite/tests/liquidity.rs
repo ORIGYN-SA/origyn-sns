@@ -594,17 +594,13 @@ fn one_of_two_deposits_failing_sends_the_other_back() {
 
         // The DFINITY ledger is stopped: the DEX cannot tell that its deposit did not run, so
         // the deposit waits as after a lost answer and the token closes. The other ledger is
-        // of another kind: its deposit reads the allowance first, then finds a ledger of the
-        // add down and is never sent, so nothing goes back. Once the ledger runs again, the
-        // settle timer's fee read opens the token, the resend lands the deposit, and it goes
-        // back.
+        // of another kind and reads the allowance first; that read answers before the stopped
+        // ledger's reject closes the token, so the other deposit is sent and goes back at
+        // once. Once the ledger runs again, the settle timer's fee read opens the token, the
+        // resend lands the deposit, and it goes back too.
         fund(c, &pool, owner, true, [amount; 2]);
         let before = wallets();
         let (stopped, other) = (c.fake, pool.other(c.fake));
-        let sent = c
-            .fake_ledger(other)
-            .received_through(Method::TransferFrom)
-            .len();
         c.stop_ledger(stopped);
         let reply = c.open_position(owner.owner, &args);
         c.start_ledger(stopped);
@@ -621,29 +617,35 @@ fn one_of_two_deposits_failing_sends_the_other_back() {
         };
         let record = c.transfer(pending).expect("the deposit is open");
         assert_eq!(record.token, stopped.ledger);
-        assert!(refunds.is_empty(), "{refunds:?}");
+        sent_back(&refunds, other, owner, amount);
+        let paid = |token: Token| if token == other { 2 * token.fee } else { 0 };
         assert_eq!(
-            c.fake_ledger(other)
-                .received_through(Method::TransferFrom)
-                .len(),
-            sent
+            wallets(),
+            [before[0] - paid(first), before[1] - paid(second)]
         );
-        assert_eq!(wallets(), before);
         c.run_settle_timer();
         assert!(c.transfer(pending).is_some());
         c.run_settle_timer();
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
-        let paid = |token: Token| if token == stopped { 2 * token.fee } else { 0 };
         assert_eq!(
             wallets(),
-            [before[0] - paid(first), before[1] - paid(second)]
+            [before[0] - 2 * first.fee, before[1] - 2 * second.fee]
         );
 
-        // One answer is lost after its ledger took the deposit: the other deposit goes back at
-        // once, the lost one when the settle timer finds it.
+        // One answer is lost after its ledger took the deposit. The hook loses the answer of
+        // the first transfer call, the DFINITY ledger's: the other ledger reads the allowance
+        // first. The lost answer closes the token before that read answers, so the other
+        // deposit then finds a ledger of the add down and is never sent: nothing goes back at
+        // once. The lost one goes back when the settle timer finds it, after its fee read
+        // opens the token.
         fund(c, &pool, owner, true, [amount; 2]);
         let before = wallets();
+        let (lost_token, other) = (c.fake, pool.other(c.fake));
+        let sent = c
+            .fake_ledger(other)
+            .received_through(Method::TransferFrom)
+            .len();
         c.lose_next_ledger_reply(1);
         let reply = c.open_position(owner.owner, &args);
         let Err(AddLiquidityError::DepositPending {
@@ -657,19 +659,30 @@ fn one_of_two_deposits_failing_sends_the_other_back() {
         let [lost] = transfer_ids[..] else {
             panic!("not one lost deposit: {transfer_ids:?}");
         };
-        let lost_token = c.transfer(lost).expect("the lost deposit is open").token;
-        let other = if lost_token == first.ledger {
-            second
-        } else {
-            first
-        };
-        sent_back(&refunds, other, owner, amount);
+        let record = c.transfer(lost).expect("the lost deposit is open");
+        assert_eq!(record.token, lost_token.ledger);
+        assert!(refunds.is_empty(), "{refunds:?}");
+        assert_eq!(
+            c.fake_ledger(other)
+                .received_through(Method::TransferFrom)
+                .len(),
+            sent
+        );
+        c.run_settle_timer();
+        assert!(c.transfer(lost).is_some());
         c.run_settle_timer();
         c.run_settle_timer();
         assert!(c.transfers().is_empty());
+        let paid = |token: Token| {
+            if token == lost_token {
+                2 * token.fee
+            } else {
+                0
+            }
+        };
         assert_eq!(
             wallets(),
-            [before[0] - 2 * first.fee, before[1] - 2 * second.fee]
+            [before[0] - paid(first), before[1] - paid(second)]
         );
 
         assert_eq!(c.positions_of(owner), vec![]);
