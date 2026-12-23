@@ -1,0 +1,4 @@
+// The guardian key of the first install on ic: the production pipeline key (PEM_FILE_PRODUCTION),
+// the key the button "swapic_dex production pause" signs with. It can pause, never unpause: only
+// an SNS vote unpauses. The launch stops unless the key it signs with is here.
+vec { principal "qcyrp-ublkq-ykj3z-rxtng-p3srx-uhvf4-qolml-dfiib-3vr22-cral2-jqe" }

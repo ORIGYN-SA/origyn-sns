@@ -34,6 +34,7 @@ fi
 
 if $BUILD; then
   ./scripts/build-all-canister.sh -it
+  ./scripts/build-fake-ledger.sh
 fi
 
 ./scripts/init-integration-test-environment.sh

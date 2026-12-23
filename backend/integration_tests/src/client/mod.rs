@@ -16,3 +16,4 @@ pub mod sns_governance;
 pub mod sns_rewards;
 pub mod sns_root_canister;
 pub mod sns_neuron_controller;
+pub mod swapic_dex;

@@ -167,6 +167,9 @@ gldt swap app preprod:
 gldt swap app production:
   stage: deploy
   interruptible: false
+  # No automatic rerun (h25.1): a rerun after the proposal was sent would
+  # submit a second one.
+  retry: 0
   resource_group: frontend production deployment
   variables:
     CANISTER_NAME: "gldt_swap_app"

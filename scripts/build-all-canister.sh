@@ -14,6 +14,9 @@ Options:
 EOF
 }
 
+# Starts empty here, so an INTTEST in the caller's environment never makes integration-test
+# builds without -it.
+INTTEST=""
 
 if [[ $# -gt 0 ]]; then
   while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
@@ -31,7 +34,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # List of canisters to include
-canister_list="dex_interaction canister_jobs collection_index ogy_token_swap sns_neuron_controller sns_rewards gldt_swap"
+canister_list="dex_interaction canister_jobs collection_index ogy_token_swap sns_neuron_controller sns_rewards gldt_swap swapic_dex"
 
 for canister in $canister_list; do
   ./scripts/build-canister.sh -w $INTTEST "$canister"

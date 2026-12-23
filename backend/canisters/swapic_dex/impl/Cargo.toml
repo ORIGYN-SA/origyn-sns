@@ -1,0 +1,41 @@
+[package]
+name = "swapic_dex"
+version = "0.1.0"
+description = "Swapic DEX - canister"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+inttest = []
+
+[dependencies]
+swapic_dex_api_canister = { path = "../api" }
+swapic_dex_core = { path = "../core" }
+alloy-primitives = { workspace = true }
+bity-ic-canister-logger = { workspace = true }
+bity-ic-canister-tracing-macros = { workspace = true }
+bity-ic-types = { workspace = true }
+candid = { workspace = true }
+futures = { workspace = true }
+http_request = { path = "../../../libraries/http_request" }
+ic-cdk = { workspace = true }
+ic-cdk-management-canister = { workspace = true }
+ic-cdk-timers = { workspace = true }
+ic-stable-structures = { workspace = true }
+icrc-ledger-types = { workspace = true }
+minicbor = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+types = { path = "../../../libraries/types" }
+utils = { path = "../../../libraries/utils" }
+
+[dev-dependencies]
+candid_parser = { workspace = true }
+proptest = { workspace = true }
+swapic_dex_core = { path = "../core", features = ["store-suite"] }

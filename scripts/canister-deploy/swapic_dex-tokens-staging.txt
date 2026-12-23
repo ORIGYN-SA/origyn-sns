@@ -1,0 +1,4 @@
+# The tokens the job "swapic_dex staging approve tokens" approves on the staging DEX, in the
+# format of swapic_dex-tokens-ic.txt: the staging GLDT ledger and the staging SNS's OGY ledger.
+6uad6-fqaaa-aaaam-abovq-cai Other GLDT
+j5naj-nqaaa-aaaal-ajc7q-cai Other OGY
