@@ -20,6 +20,20 @@
     - chmod +x /usr/bin/didc
     - didc --version
 
+# quill 0.5.10 signs the SNS proposals of swapic_dex. SNS governance refuses an
+# AddGenericNervousSystemFunction without the function's topic, and a quill older than 0.5.4
+# drops that field without a word (pipeline 66339, 2026-12-24). It replaces the image's quill.
+# The static (musl) build needs nothing from the image.
+.include quill:
+  before_script:
+    - QUILL_BIN=$(command -v quill || echo /usr/local/bin/quill)
+    - curl -fsSL https://github.com/dfinity/quill/releases/download/v0.5.10/quill-linux-x86_64-musl > "$QUILL_BIN"
+    # This job holds the production key: do not run a download that is not the expected file
+    - echo "52d789d2257fa3abc79febc8293be7eb54b57aef41d2f4e01a0e5ba389e25eab  $QUILL_BIN" | sha256sum -c -
+    - chmod +x "$QUILL_BIN"
+    - quill --version
+    - quill --version | grep -q '0\.5\.10' || { echo "Error. The quill on the PATH is not 0.5.10." >&2; exit 1; }
+
 .asset canister staging deploy:
   script:
     - dfx deploy --network $TARGET_NETWORK --no-wallet --mode reinstall -y ${CANISTER_NAME}
