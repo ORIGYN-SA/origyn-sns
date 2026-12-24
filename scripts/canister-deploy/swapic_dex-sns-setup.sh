@@ -99,6 +99,18 @@ pending_functions() {
     fi
     FUNCTION_ENTRIES+=("$entry")
   done
+  if [[ ${#FUNCTION_ENTRIES[@]} -gt 0 ]] && ! quill_keeps_topics; then
+    echo "Error: $(quill --version 2> /dev/null || echo 'no quill') would drop the topic of an SNS function, and SNS governance refuses the proposal without it: quill 0.5.4 or later is needed (the job's .include quill installs it)." >&2
+    exit 1
+  fi
+}
+
+# Whether the quill on the PATH keeps the topic of a GenericNervousSystemFunction: from 0.5.4
+# on. An older quill drops the field from the proposal without a word (pipeline 66339).
+quill_keeps_topics() {
+  local version
+  version=$(quill --version 2> /dev/null | grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -n 1)
+  [[ -n $version && $(printf '%s\n' 0.5.4 "$version" | sort -V | head -n 1) == 0.5.4 ]]
 }
 
 # Proposes AddGenericNervousSystemFunction for each entry of FUNCTION_ENTRIES.
