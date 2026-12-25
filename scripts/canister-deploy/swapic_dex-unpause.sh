@@ -169,7 +169,7 @@ SUMMARY=$(candid_text "Unpauses on the Swapic DEX $DEX_ID:
 $LINES
 
 A guardian key paused them (or the DEX itself paused a token); only a vote unpauses. Check why they were paused, and that the cause is fixed, before you vote.")
-send_sns_proposal "(record {
+send_sns_proposal "record {
   title = \"Unpause the Swapic DEX\";
   url = \"$URL\";
   summary = \"$SUMMARY\";
@@ -177,4 +177,4 @@ send_sns_proposal "(record {
     function_id = $SAFETY_FUNCTION_ID : nat64;
     payload = blob \"$(sed 's/../\\&/g' <<< "$HEX")\";
   } };
-})"
+}"
