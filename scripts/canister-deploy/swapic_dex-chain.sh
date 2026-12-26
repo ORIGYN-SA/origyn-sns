@@ -115,24 +115,48 @@ candid_text() {
   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' <<< "$1" | awk 'BEGIN { ORS = "\\n" } { print }'
 }
 
-# Sends the SNS proposal $1 (Candid text of a Proposal) from the production proposer neuron,
-# and stops the job unless governance answers with a new proposal id.
+# Sends the SNS proposal $1 (Candid text of a Proposal record) from the production proposer
+# neuron, with the job's dfx identity (the production pipeline key, a hotkey of that neuron), and
+# stops the job unless governance answers with a new proposal id. Needs didc.
+#
+# The text is encoded with SNS governance's own Candid interface, read from the canister, and
+# the job sends those bytes as they are. quill typed it with the Rust types of an older IC, and
+# the repo's sns_governance can.did (dfx.json) is as old: neither knows the topic of a function,
+# Candid drops what the type lacks without a word, and SNS governance refused the function
+# (pipelines 66339 and 66342, 2026-12-24 and 25).
 send_sns_proposal() {
-  local response status
-  . ./scripts/prepare_sns_canister_ids.sh ic > /dev/null || exit 1
-  rm -f message.json
-  quill sns --canister-ids-file sns_canister_ids.json --pem-file "$PEM_FILE" \
-    make-proposal "$SNS_PROPOSER_NEURON_ID_PRODUCTION" --proposal "$1" > message.json || {
-    echo "Error: quill could not sign the proposal." >&2
+  local neuron interface hex decoded response status id
+  neuron=$SNS_PROPOSER_NEURON_ID_PRODUCTION
+  if [[ ! $neuron =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "Error: SNS_PROPOSER_NEURON_ID_PRODUCTION is not an SNS neuron id (64 hex digits)." >&2
+    exit 1
+  fi
+  interface=$(mktemp) || exit 1
+  dfx canister metadata "$SNS_GOVERNANCE" candid:service --network ic > "$interface" && [[ -s $interface ]] || {
+    echo "Error: could not read the Candid interface of SNS governance $SNS_GOVERNANCE." >&2
     exit 1
   }
+  hex=$(didc encode -d "$interface" -t '(ManageNeuron)' "(record {
+    subaccount = blob \"$(sed 's/../\\&/g' <<< "$neuron")\";
+    command = opt variant { MakeProposal = $1 };
+  })") || exit 1
+  decoded=$(didc decode -d "$interface" -t '(ManageNeuron)' "$hex") || exit 1
+  echo "SNS governance receives:"
+  echo "$decoded" | cut -c1-500
+  if grep -q 'topic = opt variant' <<< "$1" && ! grep -q 'topic = opt variant' <<< "$decoded"; then
+    echo "Error: SNS governance's Candid interface dropped the topic of the function: nothing was sent." >&2
+    exit 1
+  fi
   status=0
-  response=$(quill send message.json --yes 2>&1) || status=$?
-  rm -f message.json
+  response=$(dfx canister call "$SNS_GOVERNANCE" manage_neuron "$hex" --type raw --candid "$interface" --network ic --output json) || status=$?
+  rm -f "$interface"
   echo "$response" | cut -c1-500
-  # quill exits with 0 even when governance refuses the proposal: only this line means it exists.
-  if [[ $status -ne 0 ]] || ! grep -q "Successfully created new proposal with ID" <<< "$response"; then
+  # dfx exits with 0 when governance answers with an error: only a proposal id means it exists.
+  id=$(jq -r '.command[0].MakeProposal.proposal_id[0].id // empty | tostring | gsub("_"; "")' <<< "$response" 2> /dev/null)
+  if [[ $status -ne 0 || ! $id =~ ^[0-9]+$ ]]; then
+    jq -r '.command[0].Error.error_message // empty' <<< "$response" 2> /dev/null
     echo "Error: SNS governance did not report a new proposal (exit $status). Check the SNS proposals before you run this job again." >&2
     exit 1
   fi
+  echo "Created the SNS proposal $id."
 }

@@ -11,7 +11,7 @@
 #   so an integration-test wasm, which also exports the test hooks, never reaches a proposal;
 # - the GitHub release runs only in the tag pipeline of a release tag, by hand, after
 #   the integration tests passed, and publishes the tagged commit with the wasm's sha256 (h25.2);
-# - no production job retries: a retry after quill sent a proposal would submit a second one;
+# - no production job retries: a retry after a proposal was sent would submit a second one;
 # - the production deploy fails closed, before it loads any key, while canister_ids.json has
 #   no swapic_dex id on ic.
 #
@@ -227,7 +227,6 @@ swapic_dex production deploy:
   before_script:
     - !reference [.import dfx identity, before_script]
     - !reference [.include didc, before_script]
-    - !reference [.include quill, before_script]
   environment:
     name: production/swapic_dex
     deployment_tier: production

@@ -99,18 +99,6 @@ pending_functions() {
     fi
     FUNCTION_ENTRIES+=("$entry")
   done
-  if [[ ${#FUNCTION_ENTRIES[@]} -gt 0 ]] && ! quill_keeps_topics; then
-    echo "Error: $(quill --version 2> /dev/null || echo 'no quill') would drop the topic of an SNS function, and SNS governance refuses the proposal without it: quill 0.5.4 or later is needed (the job's .include quill installs it)." >&2
-    exit 1
-  fi
-}
-
-# Whether the quill on the PATH keeps the topic of a GenericNervousSystemFunction: from 0.5.4
-# on. An older quill drops the field from the proposal without a word (pipeline 66339).
-quill_keeps_topics() {
-  local version
-  version=$(quill --version 2> /dev/null | grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -n 1)
-  [[ -n $version && $(printf '%s\n' 0.5.4 "$version" | sort -V | head -n 1) == 0.5.4 ]]
 }
 
 # Proposes AddGenericNervousSystemFunction for each entry of FUNCTION_ENTRIES.
@@ -122,7 +110,7 @@ propose_functions() {
 
 Target: $target of the Swapic DEX canister $DEX_ID. Validator: $validator of the same canister, which checks each proposal's payload and describes it before the vote. Topic: $topic.")
     echo "Proposing the function $id ($target)"
-    send_sns_proposal "(record {
+    send_sns_proposal "record {
       title = \"Add the SNS function $name\";
       url = \"$URL\";
       summary = \"$summary\";
@@ -138,7 +126,7 @@ Target: $target of the Swapic DEX canister $DEX_ID. Validator: $validator of the
           validator_method_name = opt \"$validator\";
         } };
       } };
-    })"
+    }"
   done
 }
 
@@ -249,12 +237,12 @@ Its Init argument:
 $IC_INIT_ARGUMENT
 
 $changelog")
-      send_sns_proposal "(record {
+      send_sns_proposal "record {
     title = \"Register the Swapic DEX canister (release $VERSION)\";
     url = \"$URL\";
     summary = \"$summary\";
     action = opt variant { RegisterDappCanisters = record { canister_ids = vec { principal \"$DEX_ID\" } } };
-  })"
+  }"
     fi
   else
     echo "$DEX_ID is a dapp canister of the ORIGYN SNS already: no install and no register proposal."
@@ -361,7 +349,7 @@ Each token as its ledger reported it when this proposal was made; the DEX checks
 $TOKEN_LINES
 
 Ledger code Dfinity: a transfer whose reply was lost is sent again. Other: it waits for an SNS upgrade.")
-  send_sns_proposal "(record {
+  send_sns_proposal "record {
     title = \"Approve tokens on the Swapic DEX ($2 of $3)\";
     url = \"$URL\";
     summary = \"$summary\";
@@ -369,7 +357,7 @@ Ledger code Dfinity: a transfer whose reply was lost is sent again. Other: it wa
       function_id = $SETTINGS_FUNCTION_ID : nat64;
       payload = blob \"$(sed 's/../\\&/g' <<< "$hex")\";
     } };
-  })"
+  }"
 }
 
 approve_tokens() {
