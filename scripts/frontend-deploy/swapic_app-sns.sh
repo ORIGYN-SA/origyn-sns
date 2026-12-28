@@ -9,9 +9,10 @@
 #   check     Run by the release job before anything is uploaded. Stops unless that function is
 #             registered with the app's canister as its target, SNS governance holds the Commit
 #             permission there (so that the release proposal can be executed) and the job's key
-#             the Prepare permission, and no one else but a controller may commit, prepare or
-#             manage permissions: a key left from an earlier way of deploying could otherwise put
-#             a build live with no vote.
+#             the Prepare permission, the job's key is not a controller of that canister, and no
+#             one else but a controller may commit, prepare or manage permissions: a key left from
+#             an earlier way of deploying, or a pipeline key made a controller, could otherwise
+#             put a build live with no vote.
 # Everything else is a read. The proposal comes from the production proposer neuron.
 
 set -o pipefail
@@ -129,6 +130,10 @@ check_release() {
   fi
   read_canister_info "$APP_ID"
   key=$(dfx identity get-principal) || exit 1
+  if [[ " $CANISTER_CONTROLLERS " == *" $key "* ]]; then
+    echo "Error: this job's key $key is a controller of $APP_ID, so it could change the app with no vote: remove it from the controllers first. Nothing was uploaded." >&2
+    exit 1
+  fi
   for permission in Commit Prepare ManagePermissions; do
     holders=$(holders_of $permission) || exit 1
     case $permission in
@@ -141,7 +146,7 @@ check_release() {
         ;;
       Prepare)
         allowed=$key
-        if ! jq -e --arg p "$key" 'index($p) != null' <<< "$holders" > /dev/null && [[ " $CANISTER_CONTROLLERS " != *" $key "* ]]; then
+        if ! jq -e --arg p "$key" 'index($p) != null' <<< "$holders" > /dev/null; then
           echo "Error: this job's key $key holds no Prepare permission on $APP_ID, so it could not upload the build. Nothing was uploaded." >&2
           exit 1
         fi
@@ -155,7 +160,7 @@ check_release() {
       exit 1
     fi
   done
-  echo "The SNS function $FID commits batches of $APP_ID. Commit: SNS governance; Prepare: this job's key; ManagePermissions: SNS governance; no one else but the controllers ($CANISTER_CONTROLLERS)."
+  echo "The SNS function $FID commits batches of $APP_ID. Commit: SNS governance; Prepare: this job's key, not a controller; ManagePermissions: SNS governance; no one else but the controllers ($CANISTER_CONTROLLERS)."
 }
 
 case $STEP in
