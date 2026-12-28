@@ -110,6 +110,9 @@ include:
       src-folder: origyn_landing_page
   # gldt_swap_app is a standalone pnpm project: linter, builds and deployments
   - local: scripts/ci-cd/.gldt_swap_app.yml
+  # swapic_app (swapic.xyz) is a standalone pnpm project too: checks, builds, the preprod deploy
+  # and its releases by SNS vote
+  - local: scripts/ci-cd/.swapic_app.yml
   # GLDT bridge contracts: tests on MRs; deploy, check, verify and pause from a gldt_bridge-vX.Y.Z tag
   - local: scripts/ci-cd/.gldt_bridge_evm.yml
 

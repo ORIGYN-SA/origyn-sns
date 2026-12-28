@@ -1,0 +1,538 @@
+[
+  {
+    "path": "tests/fake/scenarios.mjs#permit2PayQuote",
+    "kind": "derived",
+    "source": "tests/fixtures/derived/quote-arb-usdc-to-pol-wbtc-memo.json with gasless closed; priced asks stripped to what the quoter answers for a route not named (reason routeNotNamed); named asks with permit2Pay in the shape of Permit2PayRequest (services quoter, api/answer/mod.rs), in the domain and types of the recorded gasless Permit2 door (tests/fixtures/real/quote/pol-wbtc-to-arb-usdc.json)",
+    "recordedAt": "2026-11-08",
+    "replacedBy": null,
+    "note": "no recording of the field yet: the quoter side was built beside this; replace with a real named answer once it runs on prod"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#needsApproval",
+    "kind": "derived",
+    "source": "tests/fixtures/derived/quote-arb-usdc-to-pol-wbtc-memo.json with needsApproval on its gasless routes (Route in src/lib/api/quoter-types.ts); noCoin is the balances answer with no coin",
+    "recordedAt": "2026-11-07",
+    "replacedBy": null,
+    "note": "no recording of the field yet; the From token stays USDC, which the quoter never marks, because the cards read only the field"
+  },
+  {
+    "path": "tests/fixtures/derived/quote-arb-usdc-to-pol-wbtc-memo.json",
+    "kind": "derived",
+    "source": "tests/fixtures/real/quote/arb-usdc-to-pol-wbtc.json brought to the memo Order by tests/fake/gen-memo-quote.mjs (as load() in forge.fixture.ts)",
+    "recordedAt": "2026-11-06",
+    "replacedBy": null,
+    "note": "what the swap scenarios serve: the raw recording predates the memo field and the guards refuse its order id"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#poolAnswer",
+    "kind": "derived",
+    "source": "contract 5.3 example plus moveFees (PoolAnswer in src/lib/api/quoter-types.ts), $0.10 each way",
+    "recordedAt": "2026-11-06",
+    "replacedBy": null,
+    "note": "the contract example predates moveFees; the app offers no ICP stake or withdrawal without them"
+  },
+  {
+    "path": "tests/fixtures/real/quote/arb-usdc-to-pol-wbtc.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261018T150707Z/gasless/quote.json",
+    "recordedAt": "2026-10-18T15:07:07Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792336070 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/status/arb-usdc-to-pol-wbtc.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261018T150707Z/gasless/status.json",
+    "recordedAt": "2026-10-18T15:07:07Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/submit/accepted.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261018T150707Z/gasless/submit.json",
+    "recordedAt": "2026-10-18T15:07:07Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/quote/eth-usdc-to-base-usdc.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T093157Z/eth-cctp/quote.json",
+    "recordedAt": "2026-10-19T09:31:57Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792402328 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/status/eth-usdc-to-base-usdc.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T093157Z/eth-cctp/status.json",
+    "recordedAt": "2026-10-19T09:31:57Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/quote/arb-usdc-to-base-eth.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T095250Z/eco-swap/quote.json",
+    "recordedAt": "2026-10-19T09:52:50Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792403587 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/status/arb-usdc-to-base-eth.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T095250Z/eco-swap/status.json",
+    "recordedAt": "2026-10-19T09:52:50Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/quote/base-usdc-to-base-eth.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T100322Z/same-chain/quote.json",
+    "recordedAt": "2026-10-19T10:03:22Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792404264 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/quote/base-eth-to-arb-arb.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T100322Z/eco-both/quote.json",
+    "recordedAt": "2026-10-19T10:03:22Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792404217 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/quote/pol-wbtc-to-arb-usdc.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T104636Z/wbtc-gasless/quote.json",
+    "recordedAt": "2026-10-19T10:46:36Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy; quotedAt 1792406810 is the test clock; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/real/submit/reverts.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/canary-20261019T095250Z/polygon-cctp/submit.json",
+    "recordedAt": "2026-10-19T09:52:50Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/submit/halted.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-staging/staging/run/mainnet/halt-drill-20261019T094942Z/gasless-submit.json",
+    "recordedAt": "2026-10-19T09:49:42Z",
+    "replacedBy": null,
+    "note": "mainnet canary against the staging deploy"
+  },
+  {
+    "path": "tests/fixtures/real/quote/base-usdc-to-ckusdc.fork.json",
+    "kind": "real",
+    "source": "/Users/jeff/appic/.superpowers/sdd/2026-10-17-q3-quoter/live/fork_flow4.json",
+    "recordedAt": "2026-10-17",
+    "replacedBy": "plan 4 Task 5 (a staging EVM to ICP quote)",
+    "note": "recorded on a mainnet fork, not mainnet; an EVM to ckUSDC quote; its deadlines are in the past"
+  },
+  {
+    "path": "tests/fixtures/derived/swapic-config.json",
+    "kind": "derived",
+    "source": "the real mainnet quotes above: contracts, tokens, step targets and calldata (plan 1 Task 9 Step 1)",
+    "recordedAt": "2026-10-28",
+    "replacedBy": null,
+    "note": "paired with the mainnet quotes and never replaced; plan 4 Task 5 records staging's own answers into tests/fixtures/real/staging/swapic-config.json, used only with the staging quotes"
+  },
+  {
+    "path": "tests/fixtures/contract/account-history.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.6",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/account.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.5",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/balances.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.1",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/chains.json",
+    "kind": "provisional",
+    "source": "ChainInfo, /Users/jeff/appic/.worktrees/swapic-backend-simplify/services/quoter/src/api/mod.rs:142-177; addresses from the real quotes and config/tokens/*.json",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "shape copied from the Rust struct"
+  },
+  {
+    "path": "tests/fixtures/contract/order-status-delivered.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.8",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/orders-page.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.9",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/payout-queued.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.10",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/pool-activity.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.4",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/pool-history-7d.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.2",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/pool.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.3",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/scanner-latest.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.11",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/scanner-search-none.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.13",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "written from 5.13's nothing found rule"
+  },
+  {
+    "path": "tests/fixtures/contract/scanner-search-tx.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.13",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/scanner-stats.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.12",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/steps-delivered.json",
+    "kind": "contract",
+    "source": "/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md section 5.14",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "copied byte for byte from the section's example"
+  },
+  {
+    "path": "tests/fixtures/contract/tokens-0.json",
+    "kind": "provisional",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-simplify/config/tokens/*.json through scripts/fixtures/tokens-from-config.mjs; TokensAnswer, services/quoter/src/api/tokens.rs:38-87",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "curated list: no logo, no priceUsd (prices are not invented)"
+  },
+  {
+    "path": "tests/fixtures/contract/tokens-1.json",
+    "kind": "provisional",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-simplify/config/tokens/*.json through scripts/fixtures/tokens-from-config.mjs; TokensAnswer, services/quoter/src/api/tokens.rs:38-87",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "curated list: no logo, no priceUsd (prices are not invented)"
+  },
+  {
+    "path": "tests/fixtures/contract/tokens-137.json",
+    "kind": "provisional",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-simplify/config/tokens/*.json through scripts/fixtures/tokens-from-config.mjs; TokensAnswer, services/quoter/src/api/tokens.rs:38-87",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "curated list: no logo, no priceUsd (prices are not invented)"
+  },
+  {
+    "path": "tests/fixtures/contract/tokens-42161.json",
+    "kind": "provisional",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-simplify/config/tokens/*.json through scripts/fixtures/tokens-from-config.mjs; TokensAnswer, services/quoter/src/api/tokens.rs:38-87",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "curated list: no logo, no priceUsd (prices are not invented)"
+  },
+  {
+    "path": "tests/fixtures/contract/tokens-8453.json",
+    "kind": "provisional",
+    "source": "/Users/jeff/appic/.worktrees/swapic-backend-simplify/config/tokens/*.json through scripts/fixtures/tokens-from-config.mjs; TokensAnswer, services/quoter/src/api/tokens.rs:38-87",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "curated list: no logo, no priceUsd (prices are not invented)"
+  },
+  {
+    "path": "tests/fixtures/derived/balances-42161.json",
+    "kind": "derived",
+    "source": "contract 5.1 example (/Users/jeff/appic/docs/superpowers/plans/2026-10-28-frontend-api-contract.md) moved to Arbitrum: chain, Arbitrum USDC 0xaf88…5831",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "the Swap click-through pays from USDC on Arbitrum; the contract example is Base only"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#no-route",
+    "kind": "derived",
+    "source": "quoter error shape, contract 1.4 (no_route 422)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 5 SwapNoRoutesScreen and Task 12"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#icp-paused",
+    "kind": "derived",
+    "source": "services/quoter/src/engine/icp/mod.rs:934-938 joined by Quote::of (contract 5.15)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 12, swaps from ICP paused"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#paused",
+    "kind": "derived",
+    "source": "quoter no_route shape (contract 1.4) with the halt reason errors.ts reads",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 11 SwapPausedScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#pasted",
+    "kind": "derived",
+    "source": "TokensAnswer shape (services/quoter/src/api/tokens.rs:38-87) with the design's sample token WOOF (data.ts unknownToken)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 11 SelectUnknownTokenScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#stakeQuote",
+    "kind": "derived",
+    "source": "StakeQuote shape (services/quoter/src/api/answer/mod.rs stake routes, fees.poolRebalancing) with the design's sample numbers (pool-screens.tsx StakePanel: $0.18 network fee, 0.1% rebalancing share)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 3 Task 4 StakeScreen; no guard data (order, sign, tx): the Stake button is not clicked in e2e"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#withdraw",
+    "kind": "derived",
+    "source": "plan 3 Task 1 test helper answer(): the backend's fixed example record (libraries/common/src/pool_eip712/tests.rs fixed()) with the run's staker, the asked usdc, maxSharesFor at the contract 5.3 price, deadline and expiresAt 6 h after the scenario clock (contract 5.15), tokenOut from the derived get_config, a random nonce, viem's digest",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "no real withdraw quote exists for a key the test holds; a recorded one names Jeff's wallet. /v2/pool/accounts/* answers the 5.5 example with the asking address"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#withdraw-queued",
+    "kind": "derived",
+    "source": "the withdraw scenario's quote with contract 5.15's queue example { place: 2, aheadUsdc: 1200000000, etaAt: clock + 40 min }",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 3 Task 6 WithdrawQueueScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#pool",
+    "kind": "derived",
+    "source": "contract 5.5 example answered for the EVM address, the 5.5 shape with zeros for the ICP principal; clock at contract 5.3 stats.snapshotAt",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 3 Task 3 pool page shots: one stake, its queued withdrawal 40 min out"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#no-stake",
+    "kind": "derived",
+    "source": "contract 5.5 shape with zeros (plan 3 Task 3 Step 2)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "PoolNoPositionScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#both-stakes",
+    "kind": "derived",
+    "source": "contract 5.5 example for the EVM address; the same shape for the ICP principal with waiting []",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 3 Task 8 (provisional): the wallet pick, Receive on, withdraw on ICP, stake from ICP"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#pool-paused",
+    "kind": "derived",
+    "source": "contract 5.3 example with open: false",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 3 Task 8 PoolPausedScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#history",
+    "kind": "derived",
+    "source": "contract 5.11 (scanner-latest), 5.9 (orders-page) and 5.13 (scanner-search-tx) example rows joined into one 5.9 page; steps per row in the 5.14 shape built from each row's own fields (only the delivered 5.14 example exists)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 4 Task 2 HistoryScreen, HistoryOpenScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#history-refund",
+    "kind": "derived",
+    "source": "the 5.13 refunded row alone in a 5.9 page, its steps as in #history",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "HistoryRefundScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#history-empty",
+    "kind": "derived",
+    "source": "5.9 shape with no rows",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "HistoryEmptyScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#scanner",
+    "kind": "derived",
+    "source": "the four contract example rows (5.11, 5.9, 5.13, and a delivered 5.7 row built from 5.8, 5.14 and 5.4's swap line); search by id or source transaction answering q in canonical form (services S4)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 4 Task 3 Scanner shots and Task 4 click-through"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#progress",
+    "kind": "derived",
+    "source": "contract 5.8 delivered status with outcome pending, stage bridging; 5.14 steps with the last two wait and todo",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 10 SwapProgressScreen"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#refunded",
+    "kind": "derived",
+    "source": "contract 5.8 status with the 5.13 row's refund (outcome refunded); steps built from the 5.13 row (not filled, refunded)",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 10 SwapRefundedScreen, Task 12B"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#too-many",
+    "kind": "derived",
+    "source": "contract 1.4 error shape, code rateLimited, on POST /v2/orders",
+    "recordedAt": "2026-10-29",
+    "replacedBy": "plan 4 Task 5",
+    "note": "plan 2 Task 9 TooManyTriesScreen look"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#approve-attacker",
+    "kind": "derived",
+    "source": "the real arb-usdc-to-pol-wbtc quote with its you pay gas approval spender replaced by 0x...dEaD",
+    "recordedAt": "2026-10-29",
+    "replacedBy": null,
+    "note": "the guard (approvalSpender) must keep that route off the screen"
+  },
+  {
+    "path": "tests/fixtures/real/staging/pool.json",
+    "kind": "real",
+    "source": "https://api-test.swapic.xyz/v2/pool",
+    "recordedAt": "2026-10-30T22:25:51Z",
+    "replacedBy": null,
+    "note": "real (staging, 2026-10-31): the brand new, empty pool (no shares yet: sharePrice null, no APY, no activity)"
+  },
+  {
+    "path": "tests/fixtures/real/staging/pool-history-30d.json",
+    "kind": "real",
+    "source": "https://api-test.swapic.xyz/v2/pool/history?range=30d",
+    "recordedAt": "2026-10-30T22:25:51Z",
+    "replacedBy": null,
+    "note": "real (staging, 2026-10-31): the brand new, empty pool (no shares yet: sharePrice null, no APY, no activity)"
+  },
+  {
+    "path": "tests/fixtures/real/staging/pool-history-7d.json",
+    "kind": "real",
+    "source": "https://api-test.swapic.xyz/v2/pool/history?range=7d",
+    "recordedAt": "2026-10-30T22:25:51Z",
+    "replacedBy": null,
+    "note": "real (staging, 2026-10-31): the brand new, empty pool (no shares yet: sharePrice null, no APY, no activity)"
+  },
+  {
+    "path": "tests/fixtures/real/staging/pool-activity.json",
+    "kind": "real",
+    "source": "https://api-test.swapic.xyz/v2/pool/activity",
+    "recordedAt": "2026-10-30T22:25:52Z",
+    "replacedBy": null,
+    "note": "real (staging, 2026-10-31): the brand new, empty pool (no shares yet: sharePrice null, no APY, no activity)"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#empty-pool",
+    "kind": "real",
+    "source": "tests/fixtures/real/staging/pool*.json (staging 2026-10-31); accounts: the 5.5 shape with zeros",
+    "recordedAt": "2026-10-31",
+    "replacedBy": null,
+    "note": "the Pool page on a brand new pool must load (it crashed on sharePrice null)"
+  },
+  {
+    "path": "tests/fake/scenarios.mjs#swap-cap",
+    "kind": "derived",
+    "source": "the quoter's 422 for a swap over the canister cap (services f626a60), body as the lead gave it",
+    "recordedAt": "2026-10-31",
+    "replacedBy": null,
+    "note": "Swap shows the cap line and 'Up to $100 right now'"
+  },
+  {
+    "path": "tests/fixtures/real/kyber/kyber_arb_weth_usdc_pool_2026_11_01.json",
+    "kind": "real",
+    "source": "swapic-backend-fe libraries/onchain/samples/kyber_arb_weth_usdc_pool_2026_11_01.json (KyberSwap's Arbitrum aggregator, 2026-11-01, built for the Arbitrum Runner)",
+    "recordedAt": "2026-11-01",
+    "replacedBy": null,
+    "note": "option B (Jeff 2026-11-01): the input handed straight to a SushiSwap v2 style pool, which now passes"
+  },
+  {
+    "path": "tests/fixtures/real/kyber/kyber_arb_weth_usdc_executor_2026_11_01.json",
+    "kind": "real",
+    "source": "swapic-backend-fe libraries/onchain/samples/kyber_arb_weth_usdc_executor_2026_11_01.json (KyberSwap's Arbitrum aggregator, 2026-11-01, built for the Arbitrum Runner)",
+    "recordedAt": "2026-11-01",
+    "replacedBy": null,
+    "note": "option B (Jeff 2026-11-01): the input handed to KyberSwap's executor, as before"
+  },
+  {
+    "path": "tests/fixtures/golden/interface.json",
+    "kind": "contract",
+    "source": "swapic-core canister/golden/interface.json at 1b94053 (the prod interface, amended)",
+    "recordedAt": "2026-11-02",
+    "replacedBy": null,
+    "note": "copied byte for byte; the Order with its memo, the gasless doors, the memos and the withdrawal, computed independently of the canister"
+  }
+]

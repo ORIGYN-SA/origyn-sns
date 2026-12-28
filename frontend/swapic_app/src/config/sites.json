@@ -1,0 +1,57 @@
+{
+  "test": {
+    "apiBase": "https://api-test.swapic.xyz",
+    "icpHost": "https://icp-api.io",
+    "swapicCanisterId": "hfisl-ayaaa-aaaar-qch3q-cai",
+    "sentryDsn": null,
+    "siteOrigin": "https://test.swapic.xyz",
+    "derivationOrigin": null,
+    "assetCanister": "ib67n-yiaaa-aaaao-qjwca-cai",
+    "domain": "test.swapic.xyz",
+    "dex": null
+  },
+  "preprod": {
+    "apiBase": "https://api.swapic.xyz",
+    "icpHost": "https://icp-api.io",
+    "swapicCanisterId": "x4cav-kaaaa-aaaar-qciya-cai",
+    "sentryDsn": null,
+    "siteOrigin": "https://test.swapic.xyz",
+    "derivationOrigin": null,
+    "assetCanister": "ib67n-yiaaa-aaaao-qjwca-cai",
+    "domain": "test.swapic.xyz",
+    "dex": { "canisterId": "gcykj-wiaaa-aaaam-qjw7q-cai", "host": null, "apiBase": null }
+  },
+  "prod": {
+    "apiBase": "https://api.swapic.xyz",
+    "icpHost": "https://icp-api.io",
+    "swapicCanisterId": "x4cav-kaaaa-aaaar-qciya-cai",
+    "sentryDsn": null,
+    "siteOrigin": "https://swapic.xyz",
+    "derivationOrigin": null,
+    "assetCanister": "dduc6-3yaaa-aaaal-ai63a-cai",
+    "domain": "swapic.xyz",
+    "dex": null
+  },
+  "e2e": {
+    "apiBase": "https://api.e2e.swapic.invalid",
+    "icpHost": "https://icp-api.io",
+    "swapicCanisterId": "hfisl-ayaaa-aaaar-qch3q-cai",
+    "sentryDsn": null,
+    "siteOrigin": "http://localhost:3100",
+    "derivationOrigin": null,
+    "assetCanister": null,
+    "domain": null,
+    "dex": null
+  },
+  "local": {
+    "apiBase": "LOCAL-FROM-NEXT-CONFIG",
+    "icpHost": "https://icp-api.io",
+    "swapicCanisterId": "hfisl-ayaaa-aaaar-qch3q-cai",
+    "sentryDsn": null,
+    "siteOrigin": "http://localhost:3000",
+    "derivationOrigin": null,
+    "assetCanister": null,
+    "domain": null,
+    "dex": null
+  }
+}

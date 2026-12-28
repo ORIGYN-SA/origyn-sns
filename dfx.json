@@ -39,6 +39,15 @@
       "source": ["frontend/gldt_swap_app/dist"],
       "type": "assets"
     },
+    "swapic_app": {
+      "declarations": {
+        "bindings": [],
+        "env_override": null,
+        "output": null
+      },
+      "source": ["frontend/swapic_app/out"],
+      "type": "assets"
+    },
     "ogy_ledger": {
       "build": "",
       "candid": "backend/external_canisters/icrc_ledger/api/can.did",
