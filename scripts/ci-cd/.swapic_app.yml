@@ -1,0 +1,182 @@
+# swapic_app frontend jobs
+#
+# The Swapic web app (swapic.xyz) was moved from Swapic's GitHub repository. It is a Next.js static
+# export and a standalone pnpm project with its own lockfile (frontend/swapic_app/pnpm-lock.yaml),
+# not part of the npm workspaces. Its jobs follow those of gldt_swap_app (.gldt_swap_app.yml):
+#
+# - A merge request: the checks (types, unit tests, copy) and a production build.
+# - develop: the checks and the preprod build, deployed straight to the preprod canister
+#   (test.swapic.xyz) with no vote. Preprod runs on Swapic's production servers, with the
+#   Swapic DEX on.
+# - A swapic_app-vX.Y.Z tag: the checks, the production build and two manual jobs. "swapic_app sns function"
+#   proposes the SNS function 2008, which commits a release; it is needed once, before the first
+#   release. "swapic app production" uploads the build to the canister of swapic.xyz as a proposed
+#   batch and proposes its commit. The version goes live when that proposal is adopted.
+#
+# There is no staging canister. The "changes" lists name the whole app folder, which includes the
+# lockfile. The production jobs have none: GitLab evaluates "changes" to true on every tag
+# pipeline.
+
+.swapic_app template:
+  # Exact versions: the Node of .gldt_swap_app.yml, the pnpm of the app's packageManager field.
+  image: node:24.22.1-alpine3.23
+  cache:
+    - key:
+        files:
+          - frontend/swapic_app/pnpm-lock.yaml
+      paths:
+        - frontend/swapic_app/node_modules/
+  before_script:
+    - npm install -g pnpm@10.28.2
+    - pnpm --dir frontend/swapic_app install --frozen-lockfile
+  variables:
+    # Same values as the .node template, see the note there.
+    KUBERNETES_MEMORY_LIMIT: "5Gi"
+    KUBERNETES_MEMORY_REQUEST: "2Gi"
+
+swapic_app checks:
+  stage: lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "frontend/swapic_app/**/*"
+        # A change to the jobs themselves is tried on its merge request
+        - "scripts/ci-cd/.swapic_app.yml"
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes:
+        - "frontend/swapic_app/**/*"
+    # A release is proposed only for code that passed them
+    - if: $CI_COMMIT_TAG =~ '/^swapic_app-v\d+\.\d+\.\d+$/'
+  extends: .swapic_app template
+  script:
+    - pnpm --dir frontend/swapic_app run typecheck
+    - pnpm --dir frontend/swapic_app exec vitest run
+    - pnpm --dir frontend/swapic_app run check:copy
+
+swapic_app test build:
+  stage: build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "frontend/swapic_app/**/*"
+        - "scripts/ci-cd/.swapic_app.yml"
+  extends: .swapic_app template
+  script:
+    - pnpm --dir frontend/swapic_app run build:prod
+  artifacts:
+    name: "${CI_PROJECT_NAME}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-swapic_app-TEST"
+    paths:
+      - frontend/swapic_app/out
+    expire_in: 1 day
+
+swapic_app preprod build:
+  stage: build
+  rules:
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes:
+        - "frontend/swapic_app/**/*"
+  extends: .swapic_app template
+  script:
+    - pnpm --dir frontend/swapic_app run build:preprod
+  artifacts:
+    name: "${CI_PROJECT_NAME}-${CI_COMMIT_SHORT_SHA}-swapic_app_PREPROD_BUILD"
+    paths:
+      - frontend/swapic_app/out
+    expire_in: 1 day
+  environment:
+    name: swapic_app frontend app preprod
+    deployment_tier: staging
+    action: prepare
+
+swapic_app production build:
+  stage: build
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_app-v\d+\.\d+\.\d+$/'
+  extends: .swapic_app template
+  script:
+    - pnpm --dir frontend/swapic_app run build:prod
+  artifacts:
+    name: "${CI_PROJECT_NAME}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-swapic_app"
+    paths:
+      - frontend/swapic_app/out
+    expire_in: 6 months
+  environment:
+    name: swapic_app frontend app
+    deployment_tier: production
+    action: prepare
+
+# A reinstall with the staging pipeline key, a controller of the preprod canister, as for
+# gldt_swap_app. It waits for the checks of the same pipeline.
+swapic app preprod:
+  stage: deploy
+  interruptible: false
+  resource_group: frontend staging deployment
+  variables:
+    CANISTER_NAME: "swapic_app"
+  rules:
+    - if: $CI_COMMIT_REF_NAME == "develop" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes:
+        - "frontend/swapic_app/**/*"
+      needs: ["swapic_app checks", "swapic_app preprod build"]
+      variables:
+        TARGET_NETWORK: preprod
+        PEM_FILE: "${PEM_FILE_STAGING}"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+  script:
+    - !reference [.asset canister preprod deploy, script]
+  environment:
+    name: preprod/swapic_app
+    deployment_tier: staging
+    url: https://test.swapic.xyz/
+    action: start
+
+.swapic_app production step:
+  stage: deploy
+  interruptible: false
+  # No automatic rerun (h25.1): a rerun after the proposal was sent would submit a second one.
+  retry: 0
+  resource_group: frontend production deployment
+  variables:
+    CANISTER_NAME: "swapic_app"
+    TARGET_NETWORK: ic
+    PEM_FILE: "${PEM_FILE_PRODUCTION}"
+  before_script:
+    - !reference [.import dfx identity, before_script]
+    - !reference [.include didc, before_script]
+
+# Proposes the SNS function 2008 (frontend_config.json) that commits a proposed batch of the
+# canister of swapic.xyz, the way 2004 does for gldt_swap_app. Run it once, before the first
+# release, and wait for its vote. It sends nothing when the function exists already or an open
+# proposal adds it (scripts/frontend-deploy/swapic_app-sns.sh).
+swapic_app sns function:
+  extends: .swapic_app production step
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_app-v\d+\.\d+\.\d+$/'
+      when: manual
+  needs: []
+  script:
+    - scripts/frontend-deploy/swapic_app-sns.sh function
+  environment:
+    name: production/swapic_app
+    deployment_tier: production
+    action: prepare
+
+# The production frontend is governed by the ORIGYN SNS. This job does not put a new version
+# live: it checks that the SNS function 2008 exists and who may change the canister's assets
+# (scripts/frontend-deploy/swapic_app-sns.sh), then uploads the build as a proposed batch and
+# submits the SNS proposal that commits it. The version goes live when the proposal is adopted.
+swapic app production:
+  extends: .swapic_app production step
+  rules:
+    - if: $CI_COMMIT_TAG =~ '/^swapic_app-v\d+\.\d+\.\d+$/'
+      needs: ["swapic_app checks", "swapic_app production build"]
+      when: manual
+  script:
+    - scripts/frontend-deploy/swapic_app-sns.sh check
+    - . scripts/frontend-deploy/sns_frontend_deploy.sh $CANISTER_NAME $TARGET_NETWORK
+  environment:
+    name: production/swapic_app
+    deployment_tier: production
+    url: https://swapic.xyz/
+    action: start

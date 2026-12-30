@@ -1,0 +1,1517 @@
+// AX13 and AX14's bounds: the least and the most a relayer keeps, in millionths of what is
+// deposited (`least_ppm < most_ppm <= 100,000`), and per destination chain an allowance for
+// the arrival's gas, in micro USD.
+type AcrossFeeConfig = record {
+  least_ppm : nat32;
+  most_ppm : nat32;
+  gas_allowance_usd6 : vec record { nat64; nat64 };
+};
+// `check_across_fill`'s answer: what the canister's own read of an Across payout's fill made
+// of the watcher's nudge.
+type AcrossFillCheck = variant {
+  // Not read: one fill wait has not passed since the last early read. Read again no sooner
+  // than `again_at_s` (unix seconds).
+  TooSoon : record { again_at_s : nat64 };
+  // Read filled at an agreed block: the payout is paid.
+  Paid;
+  // No longer delivering (paid, read unfilled, stopped, or undone): nothing to read.
+  NotDelivering;
+  // Read, and not filled at the agreed block (or no agreed block is past the read yet):
+  // nothing changed but the time of this read. Read again no sooner than `again_at_s`
+  // (unix seconds); the read at the fill deadline is the only one that finds it unfilled.
+  NotYet : record { again_at_s : nat64 };
+};
+// Across's contracts on one chain, EVM addresses.
+type AcrossPinsConfig = record {
+  swap_proxy : text;
+  periphery : text;
+  spoke_pool : text;
+  multicall_handler : text;
+};
+// One amount per action the canister signs.
+type ActionAmounts = record {
+  relay_local : nat;
+  complete_ck : nat;
+  relay_cctp : nat;
+  pool_transfer : opt nat;
+  relay_deliver : nat;
+  complete_swap : nat;
+  // The rebalancing's rows, optional as the pool's.
+  pool_move : opt nat;
+  release : nat;
+  // The canister's claim of its own deferred Across refunds, optional as the pool's.
+  across_claim : opt nat;
+  // A controller's sweep, optional as the pool's.
+  sweep : opt nat;
+  pool_ck_deposit : opt nat;
+  pool_approve : opt nat;
+  // Eco's `cancelAndProve` of an unfilled intent, optional as the pool's.
+  eco_rescue : opt nat;
+  // The relay of an order that deposits on Across, optional as the pool's.
+  relay_across : opt nat;
+  // The pool's rows, optional: an absent one refuses its action.
+  pool_payout : opt nat;
+  relay_eco : nat;
+  pool_move_finish : opt nat;
+};
+// One gas limit per action the canister signs.
+type ActionGas = record {
+  relay_local : nat64;
+  complete_ck : nat64;
+  relay_cctp : nat64;
+  pool_transfer : opt nat64;
+  relay_deliver : nat64;
+  complete_swap : nat64;
+  // The rebalancing's rows, optional as the pool's: a move's own order, its CCTP finish
+  // (the limit the watcher finishes the canister's own move with), and a Base to ICP Eco
+  // move's ck deposit on Ethereum.
+  pool_move : opt nat64;
+  release : nat64;
+  // The canister's claim of its own deferred Across refunds, optional as the pool's.
+  across_claim : opt nat64;
+  // A controller's sweep (`sweep_evm`): a native transfer or a `USDC.transfer`, optional
+  // as the pool's.
+  sweep : opt nat64;
+  pool_ck_deposit : opt nat64;
+  pool_approve : opt nat64;
+  // Eco's `cancelAndProve` of an unfilled intent, optional as the pool's.
+  eco_rescue : opt nat64;
+  // The relay of an order that deposits on Across, optional as the pool's.
+  relay_across : opt nat64;
+  // The pool's rows, optional: an absent one refuses its action.
+  pool_payout : opt nat64;
+  relay_eco : nat64;
+  pool_move_finish : opt nat64;
+};
+// Why an event was not appended. Nothing was written.
+type AppendError = variant {
+  LogFull;
+  Transition : TransitionError;
+  IndexMismatch : record { sealed : nat64; log_len : nat64 };
+  OutOfStableMemory : record { current_pages : nat64; delta_pages : nat64 };
+};
+// One chain's book lines and its last balance check. `surplus` is `observed` minus what
+// the lines expect at that check; it is never booked by itself.
+type BookLines = record {
+  // When the last check that read a balance was recorded, IC time in nanoseconds.
+  checked_at_ns : opt nat64;
+  unattributed : nat;
+  observed : opt nat;
+  checked_at_block : opt nat64;
+  pool : nat;
+  surplus : opt int;
+  fee_income : nat;
+  in_flight : nat;
+  // When the last check that could not read the balance was recorded.
+  failed_at_ns : opt nat64;
+};
+// A chain's head and gas price as the watcher read them, handed with the call that makes
+// the canister sign (`relay_gasless`, `finish_cctp`, `pay_payout`). There is no instant on
+// it: the canister stamps what it receives, so nothing a caller sends can date its data
+// forward.
+type ChainData = record {
+  // The base fee of that block.
+  base_fee_wei_per_gas : nat;
+  // The head block the watcher saw.
+  block : nat64;
+  // The tip to pay on top of the base fee.
+  priority_fee_wei_per_gas : nat;
+};
+// One chain's fees, micro USD.
+type ChainFees = record {
+  // Of every fee ever booked here, what users paid in transactions of their own. The rest
+  // of `held + swept` was read off the canister's own relays.
+  user_paid : nat;
+  // What the fee income line holds now: withdrawable.
+  held : nat;
+  // What sweeps took off the fee income line.
+  swept : nat;
+  chain_id : nat64;
+};
+// The chain a signed transaction is for.
+type ChainRef = variant { Evm : nat64; Solana };
+// A controller's answer to a withdrawal through the ck minter (`resolve_ck_withdrawal`).
+type CkResolution = variant {
+  // Its USDC was found paid on Ethereum in this transaction, the minter's word not come.
+  Delivered : record { tx_hash : blob };
+  // A stopped withdrawal read again: nothing moves.
+  Retry;
+  // Its ckUSDC is back in its burn subaccount though the minter never said so: the way
+  // back starts. Refused unless the subaccount holds the whole sum.
+  Reimbursed;
+};
+// The ck minter's slow route, the numbers door and quote read alike.
+type CkSettings = record {
+  // Whether `swap_from_icp_ck` takes new swaps.
+  open : bool;
+  // Micro USDC, the least network fee a swap carries: at or above
+  // `ck_swap_fee_allowance` at ETH's price.
+  min_network_fee : nat;
+  // Wei of ckETH, the most the minter may burn for one swap's gas.
+  ck_swap_fee_allowance : nat;
+};
+// An ICP user's swap through the ck minter, when the pool cannot carry it: USDC on Ethereum,
+// paid by the minter to the recipient.
+type CkSwapTerms = record {
+  // ckUSDC or a listed ICP token.
+  token_in : principal;
+  // Ethereum.
+  dst_chain : nat64;
+  // The least USDC the recipient gets.
+  min_out : nat;
+  // An EVM address: the minter pays it directly.
+  recipient : text;
+  // The least ckUSDC the sale must make: at least `min_out`, `network_fee` and two ckUSDC
+  // ledger fees.
+  min_usdc : nat;
+  from_subaccount : opt blob;
+  // Default: the caller's account.
+  refund_to : opt IcpAccount;
+  // 5 minutes to 1 hour ahead: at its burn the swap is past undoing, and before it the
+  // deadline refunds it.
+  deadline_ns : nat64;
+  // Pulled with `icrc2_transfer_from` from the caller's account.
+  amount_in : nat;
+  // USDC on Ethereum.
+  token_out : text;
+  // Micro USDC: at least the route's least network fee (`payout_settings`).
+  network_fee : nat;
+};
+// Every knob the canister reads at runtime. The rpc urls, the chain table and the key name
+// are what a deploy fills in.
+type Config = record {
+  // The 2 bytes Across credits Swapic's deposits to, as `0x` and 4 hex digits; appended to
+  // the data of every transaction the canister signs with an Across step. Absent: nothing.
+  across_integrator : opt text;
+  confirmations : vec record { nat64; nat64 };
+  // How long the outbox holds signed transactions back to send them together.
+  batch_window_ms : nat64;
+  ecdsa_key_name : text;
+  // The chain the pool's EVM pocket is on, whose books the pool's guard reads. None:
+  // the pool is closed.
+  pool_chain : opt nat64;
+  rpc_urls : vec record { nat64; text };
+  // How often the pool's Base USDC and ICP ckUSDC are checked against the books: 3,600
+  // by default.
+  books_check_interval_s : nat64;
+  // Whether the canister simulates a transaction itself before it signs it. False by
+  // default: the watcher and the submit API simulate before they ask.
+  simulate_before_sign : bool;
+  // How often the engine's backstop drives while a payout, an ICP op or a move is open,
+  // at most 60. Nothing drives on it while no work is open.
+  backstop_interval_s : nat64;
+  // AX13 and AX14's bounds on an Across deposit. Absent: no order with an Across step is
+  // relayed.
+  across_fee : opt AcrossFeeConfig;
+  // Whether the Eco rail may be used. False until its route is designed.
+  eco_enabled : bool;
+  // The chains whose signed transactions the canister never broadcasts itself: the watcher
+  // sends them through its private node. Absent or empty: every chain as today.
+  private_send_chains : opt vec nat64;
+  // The chains whose transactions are final at the chain's own finalized block (the
+  // `finalized` tag) instead of a block count; their depths decide nothing. Only Polygon
+  // (137) and BNB Chain (56) may be named (`NotFinalizable`). Absent or empty: block counts
+  // everywhere.
+  finalized_chains : opt vec nat64;
+  // CCTP's domain id per chain: Circle's own numbering, never a chain id.
+  cctp_domains : vec record { nat64; nat32 };
+  // The minimum fee each chain's `TokenMessengerV2` holds a burn from it to, as Circle
+  // stores it (`minFee()`, in thousandths of a basis point, below 10,000,000). A chain
+  // with no entry is one whose messenger charges none. Every burn offers at least this
+  // much of its amount as its `maxFee`, the Standard path included.
+  cctp_min_fees : vec record { nat64; nat32 };
+  // Every EVM chain the canister signs on (design C). A chain with no entry signs
+  // nothing.
+  evm_chains : vec record { nat64; EvmChainConfig };
+  // How far below what the books expect a balance may read, in micro-USDC, before the
+  // pool pauses.
+  books_tolerance : nat;
+  // Eco's `Portal`, the same address on every chain.
+  eco_portal : opt text;
+  // The crediting depth per chain: how deep money arriving at the canister (a deposit,
+  // a ck minter withdrawal's USDC, the books' balance read) must be before it is
+  // credited. Absent, or a chain with no entry: the chain's `confirmations`, the swap
+  // depth. Ethereum's is refused below 12 (`DepthTooShallow`), and crediting there never
+  // reads below 12 whatever is set.
+  credit_confirmations : opt vec record { nat64; nat64 };
+  max_batch_items : nat32;
+};
+// Why a config was refused, naming the knob at fault.
+type ConfigError = variant {
+  // The canister has already derived its EVM address under the key name it holds, and
+  // the Swapic contracts on every chain name that address.
+  EcdsaKeyNameFixed : record { requested : text; current : text };
+  EmptyEcdsaKeyName;
+  // `across_integrator` is not `0x` and 4 hex digits.
+  NotAnIntegratorId;
+  // `across_fee`: `least_ppm` is not under `most_ppm`, or `most_ppm` is above 100,000.
+  AcrossFeeOutOfRange : record { least_ppm : nat32; most_ppm : nat32 };
+  // `evm_chains[chain_id].block_time_ms` is outside 100 to 60,000.
+  BlockTimeOutOfRange : record { chain_id : nat64; block_time_ms : nat64 };
+  CapOutOfRange : record { cap : nat32; field : text; ceiling : nat32 };
+  // `evm_chains[chain_id].usdc_decimals` is outside 6 to 18.
+  UsdcDecimalsOutOfRange : record { decimals : nat8; chain_id : nat64 };
+  // The text in `field` at `chain_id` is not an EIP-712 domain name or version: 1 to 32
+  // printable ASCII characters.
+  NotDomainText : record { field : text; chain_id : nat64 };
+  // The text in `field` (for a table, at `chain_id`) is not an EVM address.
+  NotAnAddress : record {
+    field : text;
+    chain_id : opt nat64;
+    reason : EvmAddressError;
+  };
+  // The crediting depth configured for `chain_id` (`credit_confirmations`) is below the
+  // floor a reorg on that chain makes necessary, so money arriving there could be
+  // credited and then leave the chain.
+  DepthTooShallow : record { floor : nat64; chain_id : nat64; depth : nat64 };
+  RedactedRpcUrl : record { chain_id : nat64 };
+  // In milliseconds, like the cap: the knob is below the least it may be.
+  DurationBelowFloor : record {
+    field : text;
+    duration_ms : nat64;
+    floor_ms : nat64;
+  };
+  TimerIntervalTooLong : record { field : text; interval_s : nat64 };
+  // `finalized_chains` names a chain that may not wait for a finalized block.
+  NotFinalizable : record { chain_id : nat64 };
+  // The minimum fee listed for `chain_id` is at or above `ceiling`, the whole amount in
+  // Circle's units, which Circle's own setter refuses.
+  CctpMinFeeTooHigh : record {
+    ceiling : nat32;
+    min_fee : nat32;
+    chain_id : nat64;
+  };
+  // In milliseconds, so the one knob set in milliseconds is reported as it was set.
+  DurationAboveCap : record {
+    field : text;
+    cap_ms : nat64;
+    duration_ms : nat64;
+  };
+  AmountTooLarge : record { field : text };
+  DurationTooLong : record { field : text };
+  EmptyRpcUrl : record { chain_id : nat64 };
+};
+// `icrc21_consent_info`.
+type ConsentInfo = record {
+  metadata : ConsentMessageMetadata;
+  consent_message : ConsentMessage;
+};
+// `icrc21_consent_message`.
+type ConsentMessage = variant {
+  FieldsDisplayMessage : FieldsDisplay;
+  GenericDisplayMessage : text;
+};
+// `icrc21_consent_message_metadata`.
+type ConsentMessageMetadata = record {
+  // Minutes east of UTC. In a request, None is UTC; in an answer, None says the message
+  // holds no local time.
+  utc_offset_minutes : opt int16;
+  // A BCP-47 language tag.
+  language : text;
+};
+// `icrc21_consent_message_request`: the call a signer is about to make.
+type ConsentMessageRequest = record {
+  // Its candid argument, byte for byte as the signer would send it.
+  arg : blob;
+  // The method the signer would call on this canister.
+  method : text;
+  user_preferences : ConsentMessageSpec;
+};
+// `icrc21_consent_message_response`. A variant of its own rather than a `Result`, so the
+// did gains no `Result_N` and every existing one keeps its number.
+type ConsentMessageResponse = variant { Ok : ConsentInfo; Err : Icrc21Error };
+// `icrc21_consent_message_spec`.
+type ConsentMessageSpec = record {
+  metadata : ConsentMessageMetadata;
+  // None: the canister picks (this one: the generic display).
+  device_spec : opt DeviceSpec;
+};
+// A controller's answer to a deposit held for a human (`resolve_deposit`): back to its
+// payout with fresh attempts, what arrived back to its payer on Base, or its transfer found
+// landed in ledger block `block`.
+type DepositResolution = variant {
+  Refund;
+  MarkPaid : record { block : nat64 };
+  Retry;
+};
+// The display a signer shows a message on.
+type DeviceSpec = variant {
+  // Markdown, no external resources.
+  GenericDisplay;
+  // Titled fields of plain text.
+  FieldsDisplay;
+};
+// Why a key or a signature is not one this canister can use. A refused management call is
+// reported rather than trapped: the interface specification says a rejected signing
+// request may leave the signature in the system anyway, so a caller that retries has to
+// know it is retrying.
+type EcdsaError = variant {
+  NoParityRecovers;
+  UnreadableSignature;
+  UnreadablePublicKey;
+  Signature : record { message : text };
+  PublicKey : record { message : text };
+};
+// `icrc21_error_info`: a description for developers, never shown to the user.
+type ErrorInfo = record { description : text };
+// One entry of the log, kept forever. `index` counts from zero with no gap; `time_ns` is
+// IC time in nanoseconds.
+type Event = record { index : nat64; time_ns : nat64; payload : EventType };
+// What happened. A `Flow`, `Books` or `Pool` line carries its step as `step_bytes`, the
+// step's minicbor encoding, with `step` its name and `detail` a readable rendering.
+type EventType = variant {
+  // A controller's sweep, its amount taken off the books it came from as it was signed
+  // (EVM) or asked of the ledger (ICP). `amount` is in the asset's smallest unit.
+  Swept : record {
+    id : nat64;
+    to : SweepTarget;
+    asset : SweepAsset;
+    // Of `amount`, what came off the chain books' `fee_income`. Zero but for USDC.
+    from_fee_income : nat;
+    // Of `amount`, what came off the pool ledger's fee line: `fees_base` for USDC on
+    // the pool chain, `fees_icp` for ckUSDC. Zero for native gas, ckETH and ICP.
+    from_pool_fees : nat;
+    amount : nat;
+  };
+  // A step of a flow: a gasless relay, or a CCTP finish.
+  Flow : record {
+    quote_hash : blob;
+    step : text;
+    detail : text;
+    step_bytes : blob;
+  };
+  // A nonce that was allocated and never signed for was spent by a zero-value
+  // self-transfer, so the chain is never left with a gap it cannot mine past.
+  TxCancelled : record {
+    chain_id : nat64;
+    nonce : nat64;
+    raw_tx : blob;
+    tx_hash : blob;
+  };
+  // A transaction the canister signed reached its end: mined at the depth the outbox
+  // waits for (`tx_hash` the one that landed), or its nonce spent by a cancel.
+  TxFinal : record {
+    chain_id : nat64;
+    nonce : nat64;
+    tx_hash : blob;
+    outcome : TxOutcome;
+    purpose : TxPurpose;
+  };
+  // A step of the pool.
+  Pool : record { step : text; detail : text; step_bytes : blob };
+  // A step of a chain's USDC books: a fee earned, a check that found a shortfall or a
+  // new surplus, a pause.
+  Books : record {
+    step : text;
+    detail : text;
+    step_bytes : blob;
+    chain_id : nat64;
+  };
+  // A sweep that moved nothing (reverted, cancelled, or refused by the ledger): its
+  // amount is back on the books it came from.
+  SweepReverted : record { id : nat64; why : text };
+  // Principals as text, so the line reads without a decoder.
+  RolesChanged : record { watcher : text; quoter : text };
+  // `json` is the public view of the config written: JSON of `Config` with every rpc url
+  // as `"***"`.
+  ConfigChanged : record { json : text };
+  // A nonce was allocated to an outbound transaction, before the signature was asked
+  // for. `to` is an EIP-55 address.
+  TxCreated : record {
+    to : text;
+    max_priority_fee_wei_per_gas : nat;
+    // The gas action whose budget the transaction is held to (`relay_cctp`,
+    // `complete_swap`, `sweep`, ...).
+    action : opt text;
+    data : blob;
+    max_fee_wei_per_gas : nat;
+    chain_id : nat64;
+    nonce : nat64;
+    value_wei : nat;
+    gas_limit : nat;
+    purpose : TxPurpose;
+  };
+  // An open transaction was re-sent at the same nonce with a higher fee, with the bytes
+  // that were broadcast.
+  TxReplaced : record {
+    max_priority_fee_wei_per_gas : nat;
+    max_fee_wei_per_gas : nat;
+    chain_id : nat64;
+    nonce : nat64;
+    raw_tx : blob;
+    tx_hash : blob;
+    purpose : TxPurpose;
+  };
+};
+// Why a text is not an EVM address. Mirrors `types::evm::EvmAddressError` so a caller
+// replaying a log is told which of the four rules the text broke, rather than being told
+// something that is false for three of them.
+type EvmAddressError = variant {
+  BadChecksum;
+  WrongLength : record { len : nat64 };
+  NoPrefix;
+  NotHex;
+};
+// One EVM chain as design C runs on it: its Swapic deployment, CCTP v2, its USDC, its
+// block time, and per action the gas limit, the gas budget and the least fee. Addresses
+// are EVM addresses.
+type EvmChainConfig = record {
+  // Across's contracts here. Absent: no Across step from, to or on this chain is relayed.
+  across : opt AcrossPinsConfig;
+  // The mint recipient and destination caller of every Swap and CkDeposit arriving here.
+  cctp_receiver : text;
+  // CCTP v2's `TokenMessengerV2`.
+  token_messenger : text;
+  // The one shared Runner: it makes this chain's burns.
+  runner : text;
+  usdc : text;
+  // USDC's EIP-712 domain version on this chain, as its contract answers `version()`.
+  // None: "2". 1 to 32 printable ASCII characters.
+  usdc_domain_version : opt text;
+  // The decimals of `usdc`, 6 to 18. Absent: 6. BNB Chain's (Binance's) USDC: 18.
+  usdc_decimals : opt nat8;
+  // The least fee step, in USDC units, each action needs.
+  min_network_fee : ActionAmounts;
+  // USDC's EIP-712 domain name on this chain, as its contract answers `name()`: what a
+  // 3009 authorization is signed under. None: "USD Coin". 1 to 32 printable ASCII
+  // characters.
+  usdc_domain_name : opt text;
+  // The most each action's transaction may cost in wei (`gas_limit * max_fee_per_gas`):
+  // the gas rule. Above it the canister signs nothing and the caller tries again.
+  gas_budget_wei : ActionAmounts;
+  // The most gas the canister gives each action's transaction. `relay_gasless` and
+  // `finish_cctp` sign with exactly the limit they are given and refuse one above this,
+  // but a release, which is signed at this when it is asked for more.
+  gas_limit : ActionGas;
+  // The door users approve, and the EIP-712 verifying contract of every order here.
+  swapic : text;
+  // How often the chain makes a block, 100 to 60,000: the outbox reads a transaction's
+  // receipt at this pace.
+  block_time_ms : nat64;
+  // CCTP v2's `MessageTransmitterV2`.
+  message_transmitter : text;
+};
+// What `sweep_evm` sends from the canister's address on an EVM chain.
+type EvmSweepAsset = variant {
+  // USDC fee income booked on the chain, in micro USDC.
+  FeeUsdc;
+  // The chain's native gas, in wei.
+  Native;
+};
+// An EVM staker's withdrawal, signed by the staker (EIP-712).
+type EvmWithdrawal = record {
+  // The EVM address owning the shares, the EIP-712 signer.
+  staker : text;
+  max_shares : nat;
+  // Micro USDC taken out of the pool (shares burned = `ceil(usdc * S / A)`).
+  usdc : nat;
+  // Once per staker.
+  nonce : nat64;
+  // Micro USDC out of `usdc`, Swapic's: the payout's own gas.
+  network_fee : nat;
+  payout : PayoutTerms;
+  // Micro USDC out of `usdc`, Swapic's: the cost of one ICP to Base move at live gas, as
+  // the quoter priced it.
+  move_fee : nat;
+};
+// Everything the canister has earned, by where it is held, micro USD.
+type FeesView = record {
+  // The pool's fee line on Base: move fees and network fees on what the pool pays out.
+  pool_base : nat;
+  // What sweeps took off the pool's Base and ICP fee lines.
+  pool_base_swept : nat;
+  chains : vec ChainFees;
+  // The pool's fee line on ICP, in ckUSDC.
+  pool_icp : nat;
+  pool_icp_swept : nat;
+};
+// A fields display's message: its intent and its titled values.
+type FieldsDisplay = record {
+  fields : vec record { text; Value };
+  intent : text;
+};
+// A chain that waits for its finalized block, as the outbox last read it.
+type FinalizedSeen = record {
+  // It has stood still ten minutes or more while something on the chain waits: nothing
+  // on it closes until it moves. An idle chain is never stalled.
+  stalled : bool;
+  // When it last moved, IC time in nanoseconds (or when its clock last started).
+  moved_at_ns : nat64;
+  // The last finalized block a read gave; none before any did.
+  number : opt nat64;
+};
+// Why a flow door refused. Nothing moved.
+type FlowCallError = variant {
+  // The request is not one the canister acts on: the field and the reason.
+  Invalid : text;
+  Guard : GuardError;
+  // A rule refused it: the reason.
+  Refused : text;
+  // A chain or a canister did not answer usably; the caller may try again.
+  Unavailable : text;
+};
+// What the flows and the rebalancing read at runtime, beside `Config`. Set by a controller.
+type FlowSettings = record {
+  // The ckETH ledger, when the minter charges the withdrawal's gas in ckETH: the
+  // canister approves the minter for `cketh_fee_allowance` of it before a withdrawal.
+  cketh_ledger : opt principal;
+  cketh_fee_allowance : nat;
+  // The ckETH minter, which withdraws ckERC20 tokens too: an ICP to Base move's ckUSDC
+  // leaves ICP through it.
+  ck_minter : opt principal;
+  // Eco's prover, the one a rebalance proposal's intent may name: an intent proven by
+  // any other pays its reward to whoever that prover says.
+  eco_prover : opt text;
+  // The furthest ahead a relayed order's deadline may be.
+  relay_window_s : nat64;
+  // The ck minter's ERC-20 deposit helper on Ethereum (`depositErc20` with subaccounts):
+  // a Base to ICP rebalance move filled by Eco is deposited through it.
+  ck_helper : opt text;
+};
+// Why a caller was refused before anything ran. A refusal names the role and never a
+// principal.
+type GuardError = variant {
+  NotController;
+  RolesNotSet;
+  CallerNotRole : Role;
+  CallerNotWatcherOrController;
+  // Neither service principal, and not a controller either: the claim's door, which ops
+  // may open by hand.
+  CallerNotQuoterWatcherOrController;
+  CallerNotQuoterOrWatcher;
+  Halted;
+  RoleNotSet : Role;
+};
+type IcpAccount = record { owner : principal; subaccount : opt blob };
+type IcpRoute = record { via : IcpRouteVia; ledger : principal };
+// The token/ckUSDC pool, the token/ICP pool, or the token's pool against a hub, a token listed
+// Direct whose own ckUSDC pool ends the route.
+type IcpRouteVia = variant {
+  Hub : record { hub : principal; pool : principal };
+  Icp : principal;
+  Direct : principal;
+};
+// `icp_routes`' answer.
+type IcpRoutesView = record {
+  icp_ckusdc_pool : opt principal;
+  routes : vec IcpRoute;
+};
+// An ICP user's swap to an EVM token through the pool.
+type IcpSwapTerms = record {
+  // ckUSDC or a listed ICP token.
+  token_in : principal;
+  plan : PayoutPlan;
+  // At most 500: half of it is the sale's on ICP, the rest the plan's own swap.
+  slippage_bps : nat16;
+  from_subaccount : opt blob;
+  // Default: the caller's account.
+  refund_to : opt IcpAccount;
+  // 5 minutes to 1 hour ahead: after it nothing is signed and the swap is undone.
+  deadline_ns : nat64;
+  // Pulled with `icrc2_transfer_from` from the caller's account.
+  amount_in : nat;
+};
+// What `sweep_icp` sends from the canister's ICP accounts.
+type IcpSweepAsset = variant {
+  // The canister's ICP, in e8s.
+  Icp;
+  // The pool's ICP fee line, in micro ckUSDC.
+  CkUsdcFees;
+  // The canister's ckETH, in wei.
+  CkEth;
+};
+type IcpTokenEntry = record { ledger : principal; icpswap_pool : principal };
+// `icrc21_error`, the two cases this canister answers.
+type Icrc21Error = variant {
+  // A call the canister refuses: another method, or an argument its door would not take.
+  UnsupportedCanisterCall : ErrorInfo;
+  // A call the canister cannot describe now: what reading it needs is not set yet.
+  ConsentMessageUnavailable : ErrorInfo;
+};
+// What an install starts from: the whole config and both service roles, so a canister is
+// never live on default knobs or without its quoter and watcher. Each is validated as
+// `set_config` and `set_roles` validate it, and anything invalid fails the install.
+type InitArg = record {
+  watcher : principal;
+  config : Config;
+  quoter : principal;
+};
+type MoveDirection = variant { IcpToBase; BaseToIcp };
+// The controller's answer to a stuck move (`resolve_move`): send it on from where it
+// stands, or write it off with why.
+type MoveResolution = variant { Lost : text; Retry };
+// Where a move stands. `Signed` is the id of its transaction in `signed_txs`.
+type MoveStatus = variant {
+  Routed;
+  Arrived;
+  Burned;
+  Stuck : text;
+  Open;
+  Landed;
+  Signed : nat64;
+};
+// One move.
+type MoveView = record {
+  id : nat64;
+  // The move's ref (32 bytes): the `Order.ref` and envelope ref of any route for it.
+  ref : blob;
+  status : MoveStatus;
+  direction : MoveDirection;
+  arrived : opt nat;
+  // Micro USDC, the canister's own CCTP route estimate.
+  own_route_cost : nat;
+  opened_at_ns : nat64;
+  // Proposals are accepted until then; none for an urgent move.
+  window_ends_ns : opt nat64;
+  urgent : bool;
+  // Micro USDC.
+  amount : nat;
+};
+// What a controller does with an orphan.
+type OrphanAction = variant {
+  // Booked to the Base books' unattributed line.
+  Book;
+  // Sent back on Base, less the least network fee.
+  Refund : record { to : text };
+};
+// An orphan held for a controller: its credit key (48 bytes: chain, transaction, log
+// index), what arrived, the block, its payer where the chain showed it, and why no deposit
+// took it.
+type OrphanView = record {
+  key : blob;
+  why : text;
+  block : nat64;
+  payer : opt text;
+  amount : nat;
+};
+// `pay_payout`'s answer: the signed transaction's id in `signed_txs`.
+type PayPayoutOk = record { tx_id : nat64 };
+type PayoutKind = variant { IcpSwap; Withdrawal };
+// The payout plan: the quoter's ready-made Swapic order for the expected
+// payout (its `amountIn`), as `abi.encode(order)`, and the gas it is signed with, as
+// `pay_payout` takes them. Its one delivery names the chain, the recipient, the token and
+// the least out.
+type PayoutPlan = record { order : blob; gas_limit : nat64 };
+// A controller's answer to a payout stopped for a human (`resolve_payout`): its money back to
+// its user (an ICP swap's refund, a withdrawal's shares minted back), or its signed order
+// found paid.
+type PayoutResolution = variant {
+  Refund;
+  MarkPaid;
+  // Back on the path it stopped on: stopped legs quoted again, a ck withdrawal read again.
+  Retry;
+};
+type PayoutSettings = record {
+  // The ck minter's slow route. None: off.
+  ck : opt CkSettings;
+  // Micro USDC, the most the Across payouts in flight may hold together (signed,
+  // delivering, or owed back by Across). None: no Across payout is signed.
+  across_in_flight_max : opt nat;
+  // Micro USDC, the least a payout's network fee may be.
+  min_network_fee : nat;
+  // How long a waiting payout waits for a valid order before it is retried, then undone
+  // at its deadline.
+  order_wait_s : nat64;
+  // Whether a payout may leave Base over CCTP. Its least network fee per destination is
+  // the pool chain's `min_network_fee.relay_cctp` plus the destination's
+  // `min_network_fee.complete_swap` (a token out) or `relay_deliver` (USDC out).
+  cctp_payouts : bool;
+  // The most gas a payout order may be signed with on Base.
+  max_payout_gas : nat64;
+};
+type PayoutStatus = variant {
+  Queued;
+  // Its refund is on its way, with why: a revert, an Eco intent never filled, or its
+  // deadline (nothing is signed for it again).
+  Refunding : text;
+  Failed : text;
+  // Its order ran on Base and published an Eco intent or made an Across deposit: paid once
+  // its fill is read.
+  Delivering;
+  // Through the ck minter: its withdrawal is on its way, nothing burned yet.
+  CkWithdrawing;
+  Paid;
+  Pulling;
+  Swapping;
+  // Through the ck minter: burned. Its USDC reaches the recipient from the minter directly.
+  CkWithdrawn;
+  Undone : text;
+  Waiting;
+  Signed : nat64;
+};
+// Where and how a payout pays the user.
+type PayoutTerms = record {
+  // A chain the canister signs on, Base included.
+  dst_chain : nat64;
+  // In `token_out`'s units.
+  min_out : nat;
+  // An EVM address.
+  recipient : text;
+  // After this, nothing is signed and the payout is undone.
+  deadline_ns : nat64;
+  // An EVM token address, or `0xEeee...EEeE` for the native coin.
+  token_out : text;
+};
+type PayoutView = record {
+  id : nat64;
+  status : PayoutStatus;
+  terms : PayoutTerms;
+  kind : PayoutKind;
+  // The plan's amount (`amountIn`), for a swap opened with a plan.
+  planned : opt nat;
+  // Through the ck minter: what it burns and pays, once its withdrawal began.
+  ck_amount : opt nat;
+  order_id : opt blob;
+  // Through the ck minter: the minter's id of its withdrawal, once burned.
+  ck_withdrawal_id : opt nat64;
+  tx_hash : opt blob;
+  // The exact USDC the payout order must spend on Base.
+  amount : opt nat;
+  // The ckUSDC the swap made on ICP, once known.
+  received : opt nat;
+};
+type PayoutWaiting = record {
+  id : nat64;
+  terms : PayoutTerms;
+  kind : PayoutKind;
+  amount : nat;
+  // Micro USDC, the payout's own network fee: the watcher chooses CCTP only when it
+  // covers the canister's CCTP costs.
+  network_fee : opt nat;
+};
+type PocketView = record { free : nat; "reserved" : nat; in_flight : nat };
+// Who owns shares.
+type PoolAccount = variant {
+  // An EIP-55 or lowercase 0x address.
+  Evm : text;
+  Icp : IcpAccount;
+};
+type PoolAccountView = record { value_usdc : nat; shares : nat };
+// A report of USDC that reached the canister's Base address in `base_tx`.
+type PoolArrival = record {
+  base_tx : blob;
+  // The order's memo, the deposit's encoded terms: taken only when its keccak is the ref
+  // the transfer's proof carries. None: the canister reads it from the order's
+  // `OrderStarted` itself.
+  memo : opt blob;
+  // The chain the order ran on: the pool chain for a same-chain deposit.
+  src_chain : nat64;
+  // The order's own transaction on `src_chain`; empty when it is `base_tx`.
+  src_tx : blob;
+};
+type PoolArrivalOutcome = variant {
+  // The payout follows on the canister's timer.
+  Credited : record { ref : blob; amount : nat };
+  Unattributed : record { why : text; amount : nat };
+};
+type PoolDepositKind = variant {
+  Stake : record { owner : PoolAccount };
+  // `token_out`: a ledger in `pool_settings.icp_tokens`, ckUSDC itself included.
+  Swap : record {
+    min_out : nat;
+    recipient : IcpAccount;
+    token_out : principal;
+  };
+};
+type PoolDepositStatus = variant {
+  Arrived;
+  Paying;
+  // A controller sent what arrived back to its payer on Base (`resolve_deposit`): an
+  // orphan under its transfer's key (`pool_orphans`) until its refund is signed.
+  Refunded;
+  Paid;
+  Unattributed;
+  PayoutFailed : text;
+  Registered;
+  Expired;
+};
+type PoolDepositView = record {
+  ref : blob;
+  status : PoolDepositStatus;
+  shares_minted : opt nat;
+  base_tx : opt blob;
+  premium : nat;
+  arrived : opt nat;
+  kind : PoolDepositKind;
+  paid : opt nat;
+  rail : PoolRail;
+  min_usdc : nat;
+  src_chain : nat64;
+  payout_block : opt nat64;
+  move_fee : nat;
+};
+type PoolError = variant {
+  NotDeep : record { have : nat64; needed : nat64 };
+  Sanctioned : text;
+  TokenNotListed : principal;
+  // The role guard, or an argument the canister does not take.
+  NotAllowed : text;
+  // `require_pool_open`'s reason.
+  Closed : text;
+  AlreadyCredited;
+  AboveTvlCap : record { cap : nat; would_be : nat };
+  // No longer answered: the canister enforces no per swap cap; kept, the wire
+  // being append-only.
+  AboveSwapCap : record { cap : nat };
+  // The ref is registered already.
+  Known;
+  // The ref does not match section 2.
+  BadRef;
+  // No registration under this ref.
+  Unknown;
+  // An ICRC or ICPSwap call failed.
+  Ledger : text;
+  BadSettings : text;
+  // An outcall failed: ask again.
+  Unavailable : text;
+  // The proof failed: why.
+  BadArrival : text;
+  Halted;
+  PremiumTooLow : record { least : nat };
+  Expired;
+  ShortShares : record { have : nat; need : nat };
+};
+type PoolRail = variant {
+  Eco;
+  Cctp;
+  // An Across deposit from another chain, filled to the canister on the pool chain.
+  Across;
+  SameChain;
+};
+type PoolSettings = record {
+  // Micro USDC, launch 1_000_000_000 ($1,000): the quoter's per swap cap, which the
+  // canister stores and shows but enforces nowhere.
+  per_swap_cap : nat;
+  ckusdc_ledger : principal;
+  // Launch 10.
+  premium_bps : nat16;
+  // Micro USDC, launch 10_000_000_000 ($10,000).
+  tvl_cap : nat;
+  icp_tokens : vec IcpTokenEntry;
+  // Micro USDC, the least move fee of an EVM stake and of an ICP withdrawal (each pays
+  // for one Base to ICP move). Absent: 0.
+  least_move_fee_base_to_icp : opt nat;
+  // The pool chain's blocks a large deposit waits. Absent: 6.
+  large_deposit_confirmations : opt nat64;
+  // Off until a controller opens the pool for swaps.
+  pool_open_for_swaps : bool;
+  // How often the canister reads Base itself, its backup of the reports (default 3,600).
+  arrival_backup_s : nat64;
+  // Micro USDC, what every use of the pool leaves in it on top of its other fees: a swap
+  // through it, a stake, a withdrawal. Absent: 0.
+  pool_fee : opt nat;
+  // Micro USDC: a deposit whose one transfer is above this waits
+  // `large_deposit_confirmations` blocks before it is credited. Absent: 1_000_000_000
+  // ($1,000).
+  large_deposit_usdc : opt nat;
+  // Micro USDC, the least move fee of an ICP stake and of an EVM withdrawal (each pays
+  // for one ICP to Base move). Absent: 0.
+  least_move_fee_icp_to_base : opt nat;
+};
+type PoolStateView = record {
+  icp : PocketView;
+  // The quoter's per swap cap, as the canister stores it: enforced nowhere by the canister.
+  per_swap_cap : nat;
+  base : PocketView;
+  open : bool;
+  total_shares : nat;
+  premium_bps : nat16;
+  tvl_cap : nat;
+  total_assets : nat;
+  closed_reason : opt text;
+};
+// A pull a door made before writing anything whose outcome nobody could tell (audit C15):
+// nothing is written of it, so a human checks `ledger` for a transfer from `from` with this
+// memo and gives back what moved. The watcher alerts each once.
+type PullToCheck = record {
+  why : text;
+  at_ns : nat64;
+  from : IcpAccount;
+  memo : blob;
+  // The door, and whether its pull or its give-back ended unclear.
+  what : text;
+  ledger : principal;
+  amount : nat;
+};
+type RebalanceSettings = record {
+  max_move : nat;
+  standard_when_idle : bool;
+  daily_cap : nat;
+  proposal_window_s : nat64;
+  min_move : nat;
+  band_bps : nat16;
+  target_icp_bps : nat16;
+  max_proposal_fee_bps : nat16;
+};
+// The arrival swap a CCTP Swap completes with (ABI v3 `Recipe`): `target` is called with
+// `data` paying the Runner, rescaled to what arrived by `scaler` when one is named.
+// Addresses are EVM addresses.
+type Recipe = record { scaler : opt text; data : blob; target : text };
+type Result = variant { Ok : AcrossFillCheck; Err : PoolError };
+type Result_1 = variant { Ok : nat64; Err : text };
+type Result_10 = variant { Ok; Err : FlowCallError };
+type Result_11 = variant { Ok; Err : GuardError };
+type Result_12 = variant { Ok; Err : text };
+type Result_13 = variant { Ok; Err : SetRolesError };
+type Result_14 = variant { Ok : nat64; Err : SetSanctionedError };
+type Result_15 = variant { Ok : StakeIcpOk; Err : PoolError };
+type Result_16 = variant { Ok : SwapFromIcpOk; Err : PoolError };
+type Result_17 = variant { Ok : SweepEvmOk; Err : SweepError };
+type Result_18 = variant { Ok : SweepIcpOk; Err : SweepError };
+type Result_19 = variant { Ok : WithdrawEvmOk; Err : PoolError };
+type Result_2 = variant { Ok : text; Err : SignError };
+type Result_20 = variant { Ok : WithdrawIcpOk; Err : PoolError };
+type Result_3 = variant { Ok : Config; Err : GuardError };
+type Result_4 = variant { Ok : PoolArrivalOutcome; Err : PoolError };
+type Result_5 = variant { Ok : PayPayoutOk; Err : PoolError };
+type Result_6 = variant { Ok; Err : PoolError };
+type Result_7 = variant { Ok : vec PullToCheck; Err : text };
+type Result_8 = variant { Ok : PayPayoutOk; Err : text };
+type Result_9 = variant { Ok; Err : SetConfigError };
+// A service role the canister hands out.
+type Role = variant { Quoter; Watcher };
+// Why `set_config` wrote nothing.
+type SetConfigError = variant {
+  InvalidConfig : ConfigError;
+  Guard : GuardError;
+  Append : AppendError;
+};
+// Why `set_roles` wrote nothing.
+type SetRolesError = variant {
+  Guard : GuardError;
+  AnonymousRole : Role;
+  Append : AppendError;
+};
+// Why `set_sanctioned` changed nothing.
+type SetSanctionedError = variant {
+  // The text at `index` of `list` (`"add"` or `"remove"`) is above the 256-byte cap.
+  TextTooLong : record { len : nat64; list : text; index : nat64 };
+  Guard : GuardError;
+  // The set would grow past its cap; nothing of the call landed.
+  SetFull : record { capacity : nat64 };
+};
+// Why a call that needs the canister's threshold key answered nothing.
+type SignError = variant { Guard : GuardError; Ecdsa : EcdsaError };
+// A transaction the canister signed, for the watcher to broadcast. `id` orders them and
+// is the cursor `signed_txs` pages by.
+type SignedTx = record {
+  id : nat64;
+  raw : blob;
+  hash : blob;
+  chain : ChainRef;
+  signed_at_ns : nat64;
+};
+type StakeIcpArgs = record {
+  owner : PoolAccount;
+  from_subaccount : opt blob;
+  amount : nat;
+  // Micro ckUSDC out of `amount`, Swapic's: the cost of one ICP to Base move at live gas,
+  // as the quoter priced it. Shares are minted on the rest.
+  move_fee : nat;
+};
+type StakeIcpOk = record { shares : nat };
+// A controller's answer to an ICP stake whose pull's answer was lost past the ledger's
+// deduplication window (`resolve_stake`): the pull landed in ledger block `block`, or it
+// never landed.
+type StakeResolution = variant { NotPulled; Pulled : record { block : nat64 } };
+// One standard `icrc10_supported_standards` lists.
+type SupportedStandard = record { url : text; name : text };
+// `swap_from_icp`'s answer: the payout's id, and where it stands as the call returns
+// (`Signed` when its plan fitted; `Waiting` when it waits for an order).
+type SwapFromIcpOk = record { id : nat64; status : PayoutStatus };
+// What a logged sweep sent.
+type SweepAsset = variant { Icp; FeeUsdc; CkUsdcFees; Native; CkEth };
+// Why a sweep sent nothing.
+type SweepError = variant {
+  // An argument the door does not take: the field and why.
+  Invalid : text;
+  // The destination is sanctioned.
+  Sanctioned;
+  // Open work may still need the asset: what is open.
+  Busy : text;
+  Guard : GuardError;
+  // More than the books allow: what they allow now.
+  AboveBooks : record { available : nat };
+  // The ledger refused the transfer: why. Nothing left the books.
+  Ledger : text;
+  // A chain or a ledger did not answer usably: ask again.
+  Unavailable : text;
+};
+type SweepEvmArgs = record {
+  // An EVM address: never the canister's own, the zero address or a sanctioned one.
+  to : text;
+  asset : EvmSweepAsset;
+  chain_id : nat64;
+  // In the asset's smallest unit.
+  amount : nat;
+};
+// `sweep_evm`'s answer: the sweep's id, and its signed transaction's id in `signed_txs`.
+type SweepEvmOk = record { id : nat64; tx_id : nat64 };
+type SweepIcpArgs = record {
+  // Never the canister's own account.
+  to : IcpAccount;
+  asset : IcpSweepAsset;
+  // In the asset's smallest unit; the ledger's fee is paid on top, from the same account.
+  amount : nat;
+};
+// `sweep_icp`'s answer: the sweep's id, and the ledger block of its transfer.
+type SweepIcpOk = record { id : nat64; block : nat };
+// Where a logged sweep sent to.
+type SweepTarget = variant {
+  // An EIP-55 address on `chain_id`.
+  Evm : record { to : text; chain_id : nat64 };
+  Icp : IcpAccount;
+};
+type TextValue = record { content : text };
+// Unix seconds, which the signer writes in its user's zone.
+type TimestampSeconds = record { amount : nat64 };
+// Why an event cannot move the state it was offered to.
+type TransitionError = variant {
+  NonceNeverAllocated : record {
+    next : nat64;
+    chain_id : nat64;
+    nonce : nat64;
+  };
+  // A flow step refused, with the domain's reason.
+  Flow : text;
+  Pool : text;
+  Books : text;
+  NonceStillUnsigned : blob;
+  NonceOutOfSequence : record {
+    expected : nat64;
+    chain_id : nat64;
+    nonce : nat64;
+  };
+  NonceExhausted : record { chain_id : nat64 };
+  NonceNotUnsigned : record { chain_id : nat64; nonce : nat64 };
+};
+// How a transaction the canister signed ended.
+type TxOutcome = variant {
+  Reverted : record { block : nat64 };
+  Succeeded : record { block : nat64 };
+  // Its nonce was spent by a cancel: it never ran.
+  Cancelled;
+};
+// Why an outbound transaction exists.
+type TxPurpose = variant {
+  // A pool payout from the canister's Base pocket, by its payout id.
+  PoolPayout : nat64;
+  // A controller's sweep, by its id.
+  Sweep : nat64;
+  // Eco's `cancelAndProve` of an unfilled intent, by the order id that published it.
+  EcoRescue : blob;
+  // The canister's claim of its own deferred Across refunds on that chain.
+  AcrossClaim : nat64;
+  // The canister's standing USDC allowance to Swapic.
+  PoolApprove;
+  // A gasless order relayed, by its relay key.
+  Relay : blob;
+  // An orphan sent back, by the hash of its credit key.
+  PoolTransfer : blob;
+  // A rebalance move's own transaction, by the move's id.
+  PoolMove : nat64;
+  // A CCTP arrival finished, by its finish key.
+  Finish : blob;
+  // A same-nonce zero-value self-transfer on that chain.
+  Cancel : nat64;
+};
+// A field's value: the standard's `Value` less `TokenAmount` and `DurationSeconds`, which
+// this canister never sends (an amount is text it wrote exactly; no message holds a
+// duration).
+type Value = variant { Text : TextValue; TimestampSeconds : TimestampSeconds };
+// `withdraw_evm`'s answer: the payout's id and the shares burned.
+type WithdrawEvmOk = record { id : nat64; burned : nat };
+type WithdrawIcpArgs = record {
+  to : IcpAccount;
+  max_shares : nat;
+  // The caller's subaccount owning the shares.
+  from : opt blob;
+  min_out : nat;
+  usdc : nat;
+  token_out : principal;
+  // Micro ckUSDC out of `usdc`, Swapic's: the cost of one Base to ICP move at live gas,
+  // as the quoter priced it.
+  move_fee : nat;
+};
+type WithdrawIcpOk = record { paid : nat; burned : nat };
+service : (InitArg) -> {
+  // The book lines of every chain, in micro-USDC, with the last balance read.
+  books : () -> (vec record { nat64; BookLines }) query;
+  // The watcher or a controller, refused while halted: the watcher saw the fill of payout
+  // `id`'s Across deposit on its destination, and the canister reads it once itself, at an
+  // agreed block, as its queue would. Filled: the payout is paid (`Paid`). Anything else (open,
+  // no agreed block past it yet) changes nothing but the time of the read (`NotYet`); the
+  // canister's own read at the fill deadline is the only one that finds a deposit unfilled.
+  // At most one read per fill wait (`TooSoon`); a payout no longer delivering is not read
+  // (`NotDelivering`). An outcall that failed answers `Unavailable`: ask again.
+  check_across_fill : (nat64) -> (Result);
+  // Controller-only, refused while halted: claims what Across's SpokePool on the pool chain
+  // (`chain_id`) holds back for the canister (BSC design 6.2.9), once its
+  // `getRelayerRefund(USDC, canister)` reads above zero, signed with the chain's
+  // `across_claim` gas row. One claim at a time on the chain. The USDC it brings is credited
+  // as any Across refund to the canister, to the payouts Across owes back first. Answers the
+  // signed transaction's id in `signed_txs`.
+  claim_across_refund : (nat64) -> (Result_1);
+  // Controller-only. Derives the canister's EVM address from its threshold key and caches
+  // it, or answers the cached one. Deploy needs this before anything else: the Swapic
+  // contracts are configured with this address and it has to be funded for gas, and neither
+  // can wait for the first transaction to derive it.
+  derive_evm_address : () -> (Result_2);
+  event_count : () -> (nat64) query;
+  // `len` is capped server-side; ask for the count first and page through. A page may be
+  // shorter than asked (its size): read on until a page comes back empty.
+  events_page : (nat64, nat64) -> (vec Event) query;
+  // The EVM address this canister signs from, in its EIP-55 checksum, or nothing before it
+  // has been derived. World-readable: it is the canister the Swapic contracts on every chain
+  // name, and ops fund it before the first transaction.
+  // 
+  // Derived once from the canister's threshold key and then read from stable memory, so it
+  // is fixed for the life of the canister. `derive_evm_address` is the door that derives it.
+  evm_address : () -> (opt text) query;
+  // Every fee the canister has earned, in one read: per chain what it holds and what users paid
+  // in transactions of their own, the pool's two fee lines, and what sweeps took off each.
+  fees : () -> (FeesView) query;
+  // Each chain that waits for its finalized block: the last finalized block a read gave, when
+  // it last moved (IC time in nanoseconds, or when its clock last started), and whether it has
+  // stood still long enough, while something waits, to be a stall. Nothing on a stalled chain
+  // closes until it moves.
+  finalized_seen : () -> (vec record { nat64; FinalizedSeen }) query;
+  // Watcher-only, refused while halted. Finishes a CCTP arrival on `chain_id`, the
+  // destination. `message` and `attestation` are Circle's, the message 696 bytes with the
+  // v3 envelope as its hook data; `src_tx_hash` is the source transaction that burned it,
+  // which the watcher has proven paid the canister's fee (I-3.4); `gas_limit` is the limit
+  // the quoter charged for. From the envelope and the clock: a Deliver is received on the
+  // message transmitter; a Swap (with `recipe`, required) or a CkDeposit (with none) is
+  // completed on the CctpReceiver before its deadline, and released after it. Signed with
+  // exactly `gas_limit` and refused above the chain's maximum for the action, but a release,
+  // which is signed at that maximum; held to the gas rule; once per arrival (the burn, by
+  // its source domain and Circle's nonce, so a re-attested message is the same arrival)
+  // and action, and one arrival per source transaction.
+  // Answers the signed transaction's id in `signed_txs`.
+  // 
+  // `reading`, when given, is `chain_id`'s head and gas price the watcher priced the finish
+  // on, stored right after the role and the halt; an invalid one refuses the call. With none
+  // the canister reads the gas price itself. A reading whose block is not above the stored
+  // one's is kept out.
+  finish_cctp : (nat64, blob, blob, opt Recipe, blob, nat64, opt ChainData) -> (
+      Result_1,
+    );
+  // Public, so it answers with the redacted view; `get_config_full` is the ops door onto
+  // the real thing.
+  get_config : () -> (Config) query;
+  // The unredacted config, for ops. Controller-only, because `rpc_urls` holds api keys.
+  get_config_full : () -> (Result_3) query;
+  // The flows' settings.
+  get_flow_settings : () -> (FlowSettings) query;
+  // True once a controller stopped the canister with `set_halted`. While it is set nothing
+  // is signed, sent or paid. Nothing clears it but a controller.
+  halted : () -> (bool) query;
+  // The ICP routes every ICP path of the pool reads: the ICP/ckUSDC pool, and each listed
+  // token's route. Empty while none are set.
+  icp_routes : () -> (IcpRoutesView) query;
+  // ICRC-10: the standards this canister implements, ICRC-10 itself and ICRC-21.
+  icrc10_supported_standards : () -> (vec SupportedStandard) query;
+  // ICRC-21: a plain-words description of a call to `swap_from_icp`, `swap_from_icp_ck`, `stake_icp`,
+  // `withdraw_icp` or `withdraw_evm`, read from its argument exactly as that door reads it,
+  // for a wallet to show its user before it signs; an ICRC-21 error for any other call or an
+  // argument the door would not take. Any caller, anonymous included; never halted; writes
+  // nothing and awaits nothing. An update, as ICRC-21 declares it.
+  icrc21_canister_call_consent_message : (ConsentMessageRequest) -> (
+      ConsentMessageResponse,
+    );
+  // Anyone (the watcher), refused while halted: an ICP to Base move's USDC reached the
+  // canister's Base address in `base_tx` (and, for an Eco route, the order's `src_tx` on
+  // `src_chain`; an empty `src_tx` names none). The canister reads the receipts itself, proves
+  // the transfer carries the move's own ref (its CCTP envelope, or the Eco source's
+  // `OrderStarted`), and credits the move once. A caller other than the watcher is held to 10
+  // reports a minute in total and 3 an hour per `base_tx`, refused `Unavailable` before
+  // any outcall.
+  note_move_arrival : (nat64, blob, nat64, blob) -> (Result_4);
+  // Any caller (the watcher, or the user's app as a backup), refused while halted. A USDC
+  // transfer to the canister's Base address in `base_tx` pays the deposit its order's memo
+  // describes: the order ran in `base_tx` (same chain) or in `src_tx` on `src_chain` (CCTP,
+  // Eco). The canister reads the receipts itself at the crediting depth, proves every
+  // transfer to it against its rail, takes the memo (the one handed over, or the one in the
+  // order's `OrderStarted`) only when its keccak is the ref the proof carries, and credits
+  // the transfer at most once, and only when it brings at least the memo's `min_usdc`:
+  // `Credited` (the payout follows on the canister's timer), or `Unattributed` with why,
+  // held for a controller. `BadArrival` when no transfer carries the memo's ref. The
+  // canister trusts only the chain and the hash. A caller other than the watcher and the
+  // controllers is held to 2 reports a minute and 20 an hour in total and 3 an hour per
+  // `base_tx`, refused `Unavailable` before any outcall; a report bringing the terms of a
+  // transfer the canister already awaits is held only to its own 3 an hour per `base_tx`. While
+  // the pool is closed a report with terms answers `Closed`, with nothing read or recorded.
+  note_pool_arrival : (PoolArrival) -> (Result_4);
+  // Watcher-only, refused while halted and while the pool is closed: the order the quoter
+  // built for waiting payout `id` at its exact amount (`abi.encode` of an Order, its memo
+  // empty), and the gas limit to sign it with. The canister checks the untrusted order
+  // against the payout's own terms (payer the canister, Base USDC in, exactly the payout's
+  // amount, no fee step, a CCTP burn only while CCTP payouts are on and the payout's network
+  // fee covers the destination's floor, one delivery paying the recipient at least their
+  // minimum of their token on their chain, an Eco intent's reward refunding the canister, a
+  // deadline at least 60 s away and within the payout's, no sanctioned party, the gas within
+  // `max_payout_gas`) and signs `Swapic.run(order)` from its own Base pocket. A payout signed
+  // already answers its transaction's id; a retry after a revert signs only the order it
+  // pinned.
+  // 
+  // `reading`, when given, is the pool chain's head and gas price the watcher priced the
+  // payout on; with none the canister reads the gas price itself. A reading whose block is
+  // not above the stored one's is kept out.
+  pay_payout : (nat64, blob, nat64, opt ChainData) -> (Result_5);
+  // A payout from the Base pocket by its id, if one was opened under it.
+  payout : (nat64) -> (opt PayoutView) query;
+  // The Base payouts' knobs; the launch defaults while none are set.
+  payout_settings : () -> (PayoutSettings) query;
+  // The payouts waiting for an order, the longest waiting first, at most 50: what the watcher
+  // asks the quoter for, each at its exact amount.
+  payouts_waiting : () -> (vec PayoutWaiting) query;
+  // An account's shares and what they are worth now. An account that is no account (an
+  // address that is none, a subaccount that is not 32 bytes) traps with the reason.
+  pool_account : (PoolAccount) -> (PoolAccountView) query;
+  // Controller-only, refused while halted, once per deploy: the canister's standing USDC
+  // allowance to the ck minter's deposit helper on Ethereum (flow settings' `ck_helper`), which
+  // a move to ICP by Eco deposits through. An allowance in place answers `Known`.
+  pool_approve_ck_helper : () -> (Result_5);
+  // Controller-only, refused while halted, once per deploy and chain (Base, and Ethereum for
+  // the moves to Base): reads the canister's USDC allowance to Swapic on `chain_id` and,
+  // below 2^255, signs `USDC.approve(Swapic, 2^256 - 1)`, so every pool payout and move is one
+  // signature of `Swapic.run`. Safe because `run` pulls only from `payer == msg.sender`. An
+  // allowance already in place answers `Known`; an approval on its way answers `Unavailable`.
+  pool_approve_swapic : (nat64) -> (Result_5);
+  // A deposit by its ref, if one is registered under it.
+  pool_deposit : (blob) -> (opt PoolDepositView) query;
+  // The orphans held for a controller: USDC at the canister's Base address no deposit could
+  // take (no memo that hashes to its ref, below the memo's `min_usdc`, a ref credited
+  // already, terms the pool refused), not refunded or booked yet.
+  pool_orphans : () -> (vec OrphanView) query;
+  // The pool's knobs; the launch defaults while none are set.
+  pool_settings : () -> (PoolSettings) query;
+  // Whether the pool is open and why not, both pockets' lines, the stakers' assets and the
+  // shares outstanding, and the caps.
+  pool_state : () -> (PoolStateView) query;
+  // Watcher-only, refused while halted and while the pool is closed: an order (`abi.encode` of
+  // an Order) for move `id`, signed with `gas_limit` if its route is taken. Checked as
+  // untrusted input, every rule of the spec's section 3.4; taken only within the move's window
+  // and when cheaper than any taken before: the cheapest at the window's end wins.
+  propose_rebalance : (nat64, blob, nat64) -> (Result_6);
+  // The doors' pulls whose outcome nobody could tell, oldest first, for the watcher's alert and
+  // a controller's check (audit C15: nothing is written of a pull before its money is in). Any
+  // other caller is refused.
+  pulls_to_check : () -> (Result_7) query;
+  // The open and in-flight moves, in id order.
+  rebalance_moves : () -> (vec MoveView) query;
+  // The rebalancing's knobs; the defaults while none are set.
+  rebalance_settings : () -> (RebalanceSettings) query;
+  // The moves stopped for a controller, held where they are (in flight where they left).
+  rebalance_stuck : () -> (vec MoveView) query;
+  // Watcher-only (the submit API runs as the watcher), refused while halted. Relays a
+  // user's gasless order through Swapic on `chain_id` as `runFor(order, auth)`: `order` is
+  // `abi.encode(Order)` of ABI v3 and `auth` is `abi.encode(GaslessAuth)`, each one dynamic
+  // tuple with its leading offset word, as viem's `encodeAbiParameters` writes it. The
+  // order id is recomputed from the order and the chain's Swapic (the 3009 door's nonce
+  // must be it); the order must pay this canister exactly one fee step of at least the
+  // chain's `min_network_fee` for its rail, plus on CCTP the destination's for the arrival;
+  // it is signed with exactly `gas_limit` (the limit the quoter charged for), refused when
+  // that is above the chain's maximum for the action, and held to the gas rule. Signed
+  // once per order id: a second call answers the first one's id. An order whose memo is
+  // longer than 256 bytes is refused. Answers the signed transaction's id in `signed_txs`.
+  // 
+  // `reading`, when given, is `chain_id`'s head and gas price the watcher priced the relay
+  // on, stored right after the role and the halt; an invalid one refuses the call. With none
+  // the canister reads the gas price itself. A reading whose block is not above the stored
+  // one's is kept out.
+  relay_gasless : (nat64, blob, blob, nat64, opt ChainData) -> (Result_1);
+  // Watcher-only, refused while halted: for the Eco intent the order `order_id` published (a
+  // relayed order's, a pool payout's or a move's: one the canister signed for), once its fill
+  // deadline passed with no fill, the canister reads the order's own transaction and the
+  // intent's destination Portal itself and signs `cancelAndProve` there, paying the proof's
+  // fee (the `eco_rescue` gas row bounds both); Eco refunds the reward's creator on the source
+  // by itself. One rescue per order: a second call answers the first one's id. Every rescue
+  // is logged.
+  rescue_eco_intent : (blob) -> (Result_8);
+  // Controller-only, refused while halted. A withdrawal through the ck minter that the canister
+  // stopped, or that the minter leaves open: `Retry` reads a stopped one again, `Delivered`
+  // closes one found paid on Ethereum, `Reimbursed` starts the way back for one whose ckUSDC is
+  // back in its subaccount without the minter's word (a quarantined reimbursement), and only
+  // then. Nothing here refunds on a controller's word alone.
+  resolve_ck_withdrawal : (nat64, CkResolution) -> (Result_6);
+  // Controller-only, refused while halted: an EVM to ICP deposit held for a
+  // human (`PayoutFailed`: a payout stopped after its tenth failure, a queued one that never
+  // started, a stake whose mint kept failing), resolved once by its ref (its 32 bytes).
+  // `Retry`: back to its payout with fresh attempts. A started one whose transfer cannot land
+  // twice (never asked, or refused by the ledger for sure with no answer of it ever lost) is
+  // asked afresh, whatever it pays, at any time; one whose transfer may have landed keeps its
+  // own dedup pair, so a transfer that landed is answered `Duplicate` and recorded paid once:
+  // only on the ckUSDC ledger it started with, and with an hour of the ledger's
+  // deduplication (23 hours) left. `Refund`: only when the canister knows nothing of its
+  // payout went out (never started, or no ICPSwap leg moved money and its transfer never
+  // asked or refused by the ledger for sure with no answer of it ever lost), refused while
+  // the pool is closed and for a sanctioned or zero payer;
+  // what arrived is held as an orphan under its transfer's key and the canister signs
+  // `USDC.transfer(payer, amount - min_network_fee)` on Base, the fee kept for its gas. A
+  // signature that fails answers `Unavailable`, the orphan held for `resolve_orphan`.
+  // `MarkPaid { block }`: its transfer landed in that block; the canister reads it on the
+  // transfer's ledger, the read chosen by what the ledger is (the ICP ledger the routes name
+  // by its own `query_blocks`; `icrc3_get_blocks` when it lists ICRC-3 among its standards;
+  // else `get_transactions`; each on the ledger or its archive, a read not answering in its
+  // own shape falling to the next), and books the deposit paid only on exactly the transfer
+  // its payout asked (from the canister to the recipient, of what it sent, its memo and
+  // `created_at_time`); a ledger not read now (none of its reads answering) answers
+  // `Unavailable` naming it, to be asked again. A refusal names what to search the ledger
+  // for.
+  resolve_deposit : (blob, DepositResolution) -> (Result_6);
+  // Controller-only, refused while halted: a stuck move sent on from where it stands
+  // (`Retry`: a reverted order signed again, the same one; a minter's call a controller found
+  // never ran asked again; a wait read again), or written off with why (`Lost`).
+  resolve_move : (nat64, MoveResolution) -> (Result_6);
+  // Controller-only, refused while halted (orphans are ALWAYS held for a
+  // controller): resolves the orphan under `key` (its 48 bytes, as `pool_orphans` lists it)
+  // once. `Refund { to }` signs `USDC.transfer(to, amount - min_network_fee)` on Base, the
+  // fee kept for its gas; `Book` books it to the Base books' unattributed line.
+  resolve_orphan : (blob, OrphanAction) -> (Result_6);
+  // Controller-only, refused while halted: a payout stopped for a human
+  // (`Failed`), resolved once. `Refund`: back on its undo, an ICP swap's refund asked next (all
+  // its ckUSDC less one ledger fee, or its token), a withdrawal's shares minted back at once;
+  // the controller checked no refund went out before. `MarkPaid`: its signed order ran after
+  // all, and its paid line is booked.
+  resolve_payout : (nat64, PayoutResolution) -> (Result_6);
+  // Controller-only, refused while halted: an ICP stake whose pull's answer
+  // was lost, past the ledger's deduplication window (23 hours after it started; the canister
+  // stops asking its pull again then), resolved once by its op id (its 32 bytes, as its
+  // `StakeStarted` line names it). `Pulled { block }`: the controller saw the pull in that
+  // ckUSDC ledger block; the canister reads the block (as `resolve_deposit`'s `MarkPaid`
+  // does) and mints the stake's shares at the pool's price now only when it is the stake's
+  // own pull (from its account to the canister's, by the canister, its amount, its op id as
+  // the memo, its start as `created_at_time`), one block for one stake; a ledger not reached
+  // now answers `Unavailable`, to be asked again. `NotPulled`: it never landed (on the
+  // controller's word: no read proves a pull absent), and it is dropped, its room freed.
+  resolve_stake : (blob, StakeResolution) -> (Result_6);
+  // Controller-only, and it takes the whole record, so editing one knob is a
+  // read-modify-write: read with `get_config_full`, never with the redacted `get_config`,
+  // or the write puts "***" into `rpc_urls` and is refused.
+  set_config : (Config) -> (Result_9);
+  // Controller-only. The ck canisters, the relay window and the rebalancing's addresses.
+  set_flow_settings : (FlowSettings) -> (Result_10);
+  // Controller-only, both ways: `true` is an emergency stop, `false` lifts it.
+  // 
+  // Lifting the halt wakes the outbox and the engine's backstop: neither re-arms itself on a
+  // halted canister, so this is what puts them back when a queued transaction, an allocation
+  // waiting for its cancel or an open payout was held back by the halt.
+  set_halted : (bool) -> (Result_11);
+  // Controller-only, refused while halted. Sets the ICP routes (interface section 3c): the
+  // ICP/ckUSDC pool, and each listed token's route, directly through its ckUSDC pool or
+  // through ICP. Reads the ICP ledger off the ICP/ckUSDC pool and every route ledger's fee.
+  // No token has a size cap of its own: the pool's per swap cap applies.
+  set_icp_routes : (opt principal, vec IcpRoute) -> (Result_6);
+  // Controller-only, refused while halted. Sets the Base payouts' knobs: the least network
+  // fee, how long a waiting payout waits for an order, the most gas a payout order is signed
+  // with, whether a payout may leave Base over CCTP, and the ck route. Settings that name no ck
+  // route shut its door and keep its numbers.
+  set_payout_settings : (PayoutSettings) -> (Result_6);
+  // Controller-only. Pauses the pool (`true`), or reopens it (`false`), which also clears a
+  // shortfall the last balance check latched, once someone has looked at it. Recorded in
+  // the log on the pool chain's books; the pool's guard reads it.
+  set_pool_paused : (bool) -> (Result_12);
+  // Controller-only, refused while halted. Sets the pool's knobs after reading the ckUSDC
+  // ledger's fee and every listed token's (`icrc1_fee`), which the ICP fees' floor at an
+  // arrival reads.
+  set_pool_settings : (PoolSettings) -> (Result_6);
+  // Controller-only, refused while halted: the rebalancing's knobs, held together.
+  set_rebalance_settings : (RebalanceSettings) -> (Result_6);
+  // Controller-only, and it sets both roles at once: a deploy hands out the pair, and
+  // there is no path that leaves one of them stale.
+  set_roles : (principal, principal) -> (Result_13);
+  // The watcher's, or a controller's. Adds `add` to the sanctions set and then removes
+  // `remove` from it, and answers how many addresses the set holds after. An EVM address is
+  // held by its bytes, so any spelling of it is the same entry; other text is held exactly.
+  // Compliance data, not money, so the halt switch does not gate it: ops halting on a
+  // divergence still want the list current.
+  // 
+  // The set is bounded, and a call that would take it past the bound is refused whole, with
+  // nothing of it written. Every text is held to the 256-byte cap and a longer one is refused
+  // by its position, also with nothing written.
+  set_sanctioned : (vec text, vec text) -> (Result_14);
+  // Every transaction the canister signed after `after_id`, oldest first, at most `limit`
+  // of them (capped). The watcher broadcasts them; the canister's own broadcast is the
+  // backup.
+  signed_txs : (nat64, nat64) -> (vec SignedTx) query;
+  // Any caller but the anonymous one, refused while halted, while the pool is closed, and for
+  // a sanctioned party; the pull comes before anything is written (audit C15).
+  // Stakes `amount` of the caller's own ckUSDC (from `from_subaccount`), pulled with
+  // `icrc2_transfer_from` on the caller's approval of the canister (its main account; the
+  // approval covers `amount` and the ledger's fee), for `owner`, within the TVL cap: books
+  // `move_fee` to Swapic's ICP fee line and mints shares on the rest at the pool's price
+  // before it. A pull whose outcome is unclear answers `Unavailable` with nothing written, and
+  // is kept in `pulls_to_check` for a human to check and give back.
+  stake_icp : (StakeIcpArgs) -> (Result_15);
+  // Any caller but the anonymous one, refused while halted, while the pool is closed, and for a
+  // sanctioned party; the pull comes before anything is written (audit C15): an
+  // ICP user swaps `amount_in` of ckUSDC or a listed ICP token (pulled with
+  // `icrc2_transfer_from` on the caller's approval of the canister) to any token on an EVM
+  // chain, with the quoter's payout plan (the order for the payout it expects, its gas) and
+  // one slippage of at most 500 bps; the recipient, token, chain and least out are the plan's.
+  // Opened only while the Base pocket can pay it. The token reaches ckUSDC through its route
+  // (at least the sale floor, half the slippage below what the plan needs, or it is refunded
+  // to `refund_to`); the payout from the Base pocket is the ckUSDC less the pool's premium on
+  // it and the flat network fee, paid with an order built at that exact amount. Answers the
+  // payout's id and where it stands; a pull the ledger refused answers its refusal.
+  swap_from_icp : (IcpSwapTerms) -> (Result_16);
+  // Any caller but the anonymous one, refused while halted, while the pool is closed, while the
+  // route's switch is off, short of ckETH, and for a sanctioned party; the pull comes before
+  // anything is written (audit C15): an
+  // ICP user swaps `amount_in` of ckUSDC or a listed ICP token to USDC on Ethereum through the
+  // ck minter, when the pool cannot carry it. The minter pays the recipient directly.
+  // `network_fee` is at least the route's floor (`payout_settings`), no premium is taken, and
+  // both ckUSDC ledger fees of the way out are the user's: at least `min_usdc` must come of the
+  // sale, or it is refunded. The recipient gets what the sale made less those, at least
+  // `min_out`, or a refund on ICP, all or nothing; a refund after the minter burned keeps the
+  // network fee. Answers like `swap_from_icp`, and `payout(id)` tells where it stands.
+  swap_from_icp_ck : (CkSwapTerms) -> (Result_16);
+  // Controller-only, refused while halted. Sends `amount` of the canister's own `asset` on
+  // `chain_id` to `to`, signed from the canister's address with the chain's `sweep` gas row
+  // at a gas price the canister reads itself:
+  // 
+  // - `Native`: the chain's gas coin, refused while any transaction of the canister on that
+  // chain is still open (it may need the gas for a fee bump), and past the balance less the
+  // sweep's own gas (the chain's `sweep` budget, or the worst L2 cost if that is more).
+  // - `FeeUsdc`: `USDC.transfer` of booked fee income only: at most the chain books' fee
+  // income, plus the pool's Base fee line on the pool chain. The amount leaves the books
+  // as the transaction is signed and comes back if it reverts or is cancelled.
+  // 
+  // Refused for the canister's own address, the zero address and a sanctioned one. Answers
+  // the sweep's id and its transaction's id in `signed_txs`.
+  sweep_evm : (SweepEvmArgs) -> (Result_17);
+  // Controller-only, refused while halted. Sends `amount` of the canister's own `asset` on
+  // ICP to `to`, the ledger's fee paid on top from the same account:
+  // 
+  // - `CkUsdcFees`: at most the pool's ICP fee line, never the ICP pocket's ckUSDC.
+  // - `CkEth`: refused while a rebalancing move is open (its minter withdrawal spends
+  // ckETH).
+  // - `Icp`: refused while an ICP swap or withdrawal is open (a route through ICP holds
+  // the user's ICP between its legs).
+  // 
+  // The amount leaves the books before the transfer is asked and comes back if the ledger
+  // refuses it. Refused for the canister's own account. Answers the sweep's id and the
+  // ledger block of its transfer.
+  sweep_icp : (SweepIcpArgs) -> (Result_18);
+  version : () -> (text) query;
+  // The canister's cycles balance, for the watcher's low cycles alert alone: a balance anyone
+  // could read would tell an outsider how far the canister is from freezing. Any other caller is
+  // refused. The balance saturates at `u64::MAX` (about 18 million T), far above any real one.
+  watcher_cycles_balance : () -> (Result_1) query;
+  // Any caller (the 65-byte EIP-712 signature proves the staker; the watcher's
+  // `POST /v2/withdraw` forwards here), refused while halted, while the pool is closed, and for
+  // a sanctioned party. Burns the shares `usdc` is worth (rounded up, at most `max_shares` and
+  // the staker's own), books the move fee and the network fee to Swapic's Base fee line, and
+  // opens a payout of the rest from the Base pocket, waiting for its order or queued while the
+  // pocket is short. One nonce per staker, once. Answers the payout's id and the shares burned.
+  withdraw_evm : (EvmWithdrawal, blob) -> (Result_19);
+  // The ICP owner of the shares (the caller, at its subaccount `from`), refused while halted,
+  // while the pool is closed, and for a sanctioned party. Burns the shares `usdc` is worth
+  // (rounded up, at most `max_shares`), books `move_fee` to Swapic's ICP fee line, and pays
+  // `to` the rest as `token_out` (ckUSDC, or a listed token through its ICPSwap pool, at
+  // least `min_out`; below it, all of it as ckUSDC), every ledger fee out of it. Refused when
+  // the ICP pocket's free ckUSDC is short. A payout that does not finish in this call
+  // answers `Unavailable` with the shares burned, and the canister's timer finishes it.
+  withdraw_icp : (WithdrawIcpArgs) -> (Result_20);
+}
