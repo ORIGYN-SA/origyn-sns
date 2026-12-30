@@ -33,7 +33,8 @@ const NATIVE_LOGOS: Record<string, string> = {
 };
 
 /** The other listed ICP tokens: most ledgers' own logos are too heavy for the quoter's list or missing, so one small image
- *  per ledger (each ledger's `icrc1:logo`, or its SNS logo for CHAT, MOTOKO and GOLDAO, as 96 px WebP). */
+ *  per ledger (each ledger's `icrc1:logo`, or its SNS logo for CHAT, MOTOKO and GOLDAO, as 96 px WebP). The ck tokens
+ *  below keep their ledger's own `icrc1:logo` SVG. */
 const ICP_LEDGERS = [
   'nza5v-qaaaa-aaaar-qahzq-cai',
   'ly36x-wiaaa-aaaai-aqj7q-cai', 'l3iu2-tyaaa-aaaal-qxm4q-cai', 'buwm7-7yaaa-aaaar-qagva-cai', '2ouva-viaaa-aaaaq-aaamq-cai',
@@ -41,7 +42,7 @@ const ICP_LEDGERS = [
   '6c7su-kiaaa-aaaar-qaira-cai', 'ca6gz-lqaaa-aaaaq-aacwa-cai', 'hvgxa-wqaaa-aaaaq-aacia-cai', 'lkwrt-vyaaa-aaaaq-aadhq-cai',
   'd4oh6-cyaaa-aaaal-qxnkq-cai', 'igtdr-qyaaa-aaaac-qhjka-cai', 'gpmim-niaaa-aaaaj-qsnhq-cai', 'rh2pm-ryaaa-aaaan-qeniq-cai',
   'pcj6u-uaaaa-aaaak-aewnq-cai', 'tyyy3-4aaaa-aaaaq-aab7a-cai', 'k45jy-aiaaa-aaaaq-aadcq-cai', 'druyg-tyaaa-aaaaq-aactq-cai',
-  '4c4fd-caaaa-aaaaq-aaa3a-cai',
+  '4c4fd-caaaa-aaaaq-aaa3a-cai', 'jcmow-hyaaa-aaaaq-aadlq-cai',
 ];
 
 /** Other tokens by `${chain}|${address}` (EVM addresses in lower case). */
@@ -52,6 +53,17 @@ const TOKEN_LOGOS: Record<string, string> = {
   [`${ICP_CHAIN}|ss2fx-dyaaa-aaaar-qacoq-cai`]: `${T}/cketh.svg`,
   [`${ICP_CHAIN}|xevnm-gaaaa-aaaar-qafnq-cai`]: `${T}/ckusdc.svg`,
   [`${ICP_CHAIN}|cngnf-vqaaa-aaaar-qag4q-cai`]: `${T}/ckusdt.svg`,
+  [`${ICP_CHAIN}|g4tto-rqaaa-aaaar-qageq-cai`]: `${T}/cklink.svg`,
+  [`${ICP_CHAIN}|bptq2-faaaa-aaaar-qagxq-cai`]: `${T}/ckwbtc.svg`,
+  [`${ICP_CHAIN}|j2tuh-yqaaa-aaaar-qahcq-cai`]: `${T}/ckwsteth.svg`,
+  [`${ICP_CHAIN}|ilzky-ayaaa-aaaar-qahha-cai`]: `${T}/ckuni.svg`,
+  [`${ICP_CHAIN}|etik7-oiaaa-aaaar-qagia-cai`]: `${T}/ckpepe.svg`,
+  [`${ICP_CHAIN}|fxffn-xiaaa-aaaar-qagoa-cai`]: `${T}/ckshib.svg`,
+  [`${ICP_CHAIN}|ebo5g-cyaaa-aaaar-qagla-cai`]: `${T}/ckoct.svg`,
+  [`${ICP_CHAIN}|pe5t5-diaaa-aaaar-qahwa-cai`]: `${T}/ckeurc.svg`,
+  [`${ICP_CHAIN}|j7x7x-syaaa-aaaar-qcbea-cai`]: `${T}/ckbat.svg`,
+  [`${ICP_CHAIN}|efmc5-wyaaa-aaaar-qb3wa-cai`]: `${T}/ckdoge.svg`,
+  [`${ICP_CHAIN}|ls5lp-lqaaa-aaaar-qb5oa-cai`]: `${T}/cksol.svg`,
   'eip155:999|0x9fdbda0a5e284c32744d2f17ee5c74b284993463': `${T}/ubtc.svg`,
   'eip155:999|0xbe6727b535545c67d5caa73dea54865b92cf7907': `${T}/ueth.svg`,
   'eip155:9745|0x9895d81bb462a195b4922ed7de0e3acd007c32cb': `${T}/weth.png`,
