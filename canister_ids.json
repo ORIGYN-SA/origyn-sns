@@ -82,6 +82,10 @@
     "ic": "van23-gaaaa-aaaar-qajmq-cai",
     "staging": "yx6zg-byaaa-aaaak-qucpq-cai"
   },
+  "swapic_app": {
+    "ic": "dduc6-3yaaa-aaaal-ai63a-cai",
+    "preprod": "ib67n-yiaaa-aaaao-qjwca-cai"
+  },
   "swapic_dex": {
     "ic": "gcykj-wiaaa-aaaam-qjw7q-cai",
     "staging": "ym6om-byaaa-aaaac-qhs6a-cai"

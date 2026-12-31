@@ -4,6 +4,11 @@
     "url": "https://gldt.org",
     "sns_function_id": 2004
   },
+  "swapic_app": {
+    "name": "Swapic app frontend",
+    "url": "https://swapic.xyz",
+    "sns_function_id": 2008
+  },
   "ogy_dashboard": {
     "name": "OGY dashboard frontend",
     "url": "https://dashboard.origyn.com",
