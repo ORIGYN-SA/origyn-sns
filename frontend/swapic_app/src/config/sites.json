@@ -30,7 +30,7 @@
     "derivationOrigin": null,
     "assetCanister": "dduc6-3yaaa-aaaal-ai63a-cai",
     "domain": "swapic.xyz",
-    "dex": null
+    "dex": { "canisterId": "gcykj-wiaaa-aaaam-qjw7q-cai", "host": null, "apiBase": null }
   },
   "e2e": {
     "apiBase": "https://api.e2e.swapic.invalid",
