@@ -35,7 +35,7 @@ describe('the CSP', () => {
     expect([preprod.domain, preprod.assetCanister]).toEqual(['test.swapic.xyz', 'ib67n-yiaaa-aaaao-qjwca-cai']);
     expect([preprod.apiBase, preprod.swapicCanisterId]).toEqual([siteFor('prod').apiBase, siteFor('prod').swapicCanisterId]);
     expect(preprod.dex.canisterId).toBe('gcykj-wiaaa-aaaam-qjw7q-cai');
-    expect(siteFor('prod').dex).toBeNull();
+    expect(siteFor('prod').dex).toEqual(preprod.dex);
     const connect = cspFor({ ...preprod, dex: { ...preprod.dex, host: 'https://dex.example', apiBase: null } }, []).split('; ').find((d) => d.startsWith('connect-src'));
     expect(connect).toContain('https://dex.example');
     expect(connect.split(' ').filter((h) => h === 'https://api.swapic.xyz')).toHaveLength(1);
